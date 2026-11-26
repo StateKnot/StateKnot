@@ -527,7 +527,7 @@ async fn update_gate(
     let fence = plan.fence();
     let frame = scope.frame.as_ref();
     let root = scope.root.head();
-    let updated = query_scalar::<_, DateTime<Utc>>(UPDATE_GATE)
+    let updated = query_scalar::<_, OffsetDateTime>(UPDATE_GATE)
         .bind(fence.tenant_id().as_str())
         .bind(*fence.run_id().as_uuid())
         .bind(*fence.attempt_id().as_uuid())
