@@ -18,12 +18,13 @@ DROP FUNCTION IF EXISTS stateknot.put_run_retention_policy(text,uuid,bigint,inte
 DROP FUNCTION IF EXISTS stateknot.place_run_legal_hold(text,uuid,uuid);
 DROP FUNCTION IF EXISTS stateknot.release_run_legal_hold(text,uuid,uuid,uuid);
 DROP FUNCTION IF EXISTS stateknot.retire_run(text,uuid,uuid,bigint);
+DROP FUNCTION IF EXISTS stateknot.run_is_retired(text,uuid);
 DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, stateknot.run_retention_policies;
 DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.require_new_run_retention_operation(text,uuid);
-DELETE FROM _sqlx_migrations WHERE version=40;
+DELETE FROM _sqlx_migrations WHERE version IN (40, 41);
 
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.

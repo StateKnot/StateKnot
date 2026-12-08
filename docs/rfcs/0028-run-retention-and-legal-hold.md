@@ -62,13 +62,18 @@ operation reuse, `55000` an unmet eligibility or hold precondition, and
 
 ## Visibility and archival
 
-The marker establishes the durable boundary for a consumer visibility gate.
-That gate must check the marker in the same snapshot as each authorized Run or
-activity read, including service polling and recovery by the submission key.
-A repeated submission must continue to resolve its original mapping.
-Trusted replay, verified archival and audit reads use the retained original
-facts. Until the consumer gate is qualified, treat this as operator retirement
-metadata and keep the existing application visibility contract.
+Schema 41 exposes a Boolean retirement check to the trusted runtime. The
+application authorizes access first. Run status, recovery by submission key
+and activity pages check the marker in the same database snapshot as their
+reads. New stream connections and periodic polling use the same activity
+read. A read whose snapshot predates retirement may return that snapshot.
+
+After retirement, requests through the Agent service for the Run, its activity
+or its original submission key receive the standard not-found response. A
+submission retry resolves its original mapping before interpreting the request
+intent. An existing retired mapping stays reserved and cannot create a second
+Run. Trusted replay, archival verification and audit use the retained original
+facts.
 
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and
@@ -78,8 +83,9 @@ also validate shared references and in-flight object publication. Any destructiv
 
 ## Migration and validation
 
-Migration 40 adds only its retention tables and functions. Restore and validate
-a populated backup before the maintenance window, drain all earlier writers,
+Migration 40 adds the retention tables and operator functions. Migration 41
+adds the runtime visibility function. Restore and validate a populated backup
+before the maintenance window, drain all earlier writers,
 then apply migration and its matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
 40 writes begin, use a forward repair or a restore procedure that preserves those
@@ -91,6 +97,7 @@ cross-tenant key mismatch, an active Run refusal, and a lost-ack replay with the
 same operation ID. Verify the runtime and reservation cleanup credentials
 cannot use these commands. Verify that the dedicated operator can invoke the
 four functions and has no direct retention-table or core-ledger mutation
-grants. R2 exit additionally requires the consumer visibility gate, archival,
-reference-aware bounded GC, crash recovery, backup compatibility and growth
-evidence.
+grants. Qualify application visibility against the same migration and role
+profile, including submission retry and activity streaming. R2 exit also
+requires archival, reference-aware bounded GC, crash recovery, backup
+compatibility and growth evidence.

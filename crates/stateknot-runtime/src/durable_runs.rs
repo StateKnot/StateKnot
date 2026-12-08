@@ -471,7 +471,7 @@ impl DurableAgentRuns {
         &self,
         request: DurableAgentAdmissionRequest,
     ) -> Result<AgentRunAdmissionOutcome, DurableAgentRunsError> {
-        let outcome = self.admission.admit(request).await?;
+        let outcome = self.admission.admit_visible(request).await?;
         let committed = match &outcome {
             AgentAdmissionCommitOutcome::Committed(_) => true,
             AgentAdmissionCommitOutcome::Idempotent(_) => false,
@@ -494,14 +494,16 @@ impl DurableAgentRuns {
     ///
     /// # Errors
     ///
-    /// Reusing a key for changed content returns a durable conflict. Deployment,
-    /// schema, integrity, and database failures remain closed and payload-safe.
+    /// Reusing a visible run's key for changed content returns a durable
+    /// conflict. A retired run returns not found and retains its original key
+    /// mapping. Deployment, schema, integrity, and database failures remain
+    /// closed and payload-safe.
     pub async fn submit(
         &self,
         key: &AgentSubmissionKey,
         request: DurableAgentAdmissionRequest,
     ) -> Result<AgentRunAdmissionOutcome, DurableAgentRunsError> {
-        let outcome = self.admission.submit(key, request).await?;
+        let outcome = self.admission.submit_visible(key, request).await?;
         let committed = match &outcome {
             AgentSubmissionCommitOutcome::Committed(_) => true,
             AgentSubmissionCommitOutcome::Idempotent(_) => false,
@@ -529,7 +531,10 @@ impl DurableAgentRuns {
         tenant_id: &TenantId,
         run_id: RunId,
     ) -> Result<AgentRunSnapshot, DurableAgentRunsError> {
-        let stored = self.store.load_agent_admission(tenant_id, run_id).await?;
+        let stored = self
+            .store
+            .load_visible_agent_admission(tenant_id, run_id)
+            .await?;
         self.snapshot(&stored)
     }
 
@@ -537,18 +542,22 @@ impl DurableAgentRuns {
     ///
     /// # Errors
     ///
-    /// Returns key-not-found, corruption, deployment drift, schema rejection,
-    /// invalid terminal result, or database failures.
+    /// Returns not found for a missing key or retired run. Other failures
+    /// include corruption, deployment drift, schema rejection, invalid
+    /// terminal results, and database failures.
     pub async fn load_by_key(
         &self,
         tenant_id: &TenantId,
         key: &AgentSubmissionKey,
     ) -> Result<AgentRunSnapshot, DurableAgentRunsError> {
-        let stored = self.store.load_agent_submission(tenant_id, key).await?;
+        let stored = self
+            .store
+            .load_visible_agent_submission(tenant_id, key)
+            .await?;
         self.snapshot(stored.admission())
     }
 
-    fn snapshot(
+    pub(crate) fn snapshot(
         &self,
         stored: &StoredAgentAdmission,
     ) -> Result<AgentRunSnapshot, DurableAgentRunsError> {

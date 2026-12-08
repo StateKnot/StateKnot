@@ -28,7 +28,10 @@ published-crate, or production-support guarantee yet.
   `AgentSubmissionKey` and never starts model or Tool execution inline;
 - the same logical submission key and content recover the original Run after a
   timeout or lost acknowledgement; changed content fails closed as a conflict;
-- Run and submission-key reads return fully revalidated public snapshots;
+- Run and submission-key reads return fully revalidated public snapshots. Once
+  a Run has been retired, status, cancellation, activity and submission retries
+  return Run not found. The original tenant-scoped key remains bound to the
+  retained Run.
 - cancellation binds both caller-retained `AgentCancellationIds`, records an
   authoritative PostgreSQL clock observation and immutable policy-decision
   digests, and returns `Committed` or `Idempotent`;

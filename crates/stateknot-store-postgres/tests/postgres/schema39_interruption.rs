@@ -192,7 +192,7 @@ async fn verify_case(db: &PgPool, url: &str, phase: Phase) {
         .await
         .unwrap();
     let recovered = migration_ledger(db).await;
-    assert_eq!(recovered.len(), 40);
+    assert_eq!(recovered.len(), 41);
     assert_eq!(&recovered[..after.len()], after.as_slice());
     schema39_is_durable(db, true).await;
     assert_eq!(original_facts(db).await, facts);

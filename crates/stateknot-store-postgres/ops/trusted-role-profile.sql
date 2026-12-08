@@ -1,6 +1,6 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema-40 trusted-server ACL profiles. Apply and audit use the same grants.
+-- Schema-41 trusted-server ACL profiles. Apply and audit use the same grants.
 -- Execute in one transaction with search_path=pg_catalog (see .psql wrapper).
 DO $profile$
 DECLARE
@@ -20,6 +20,7 @@ DECLARE
         to_regprocedure('stateknot.release_run_legal_hold(text,uuid,uuid,uuid)')::oid,
         to_regprocedure('stateknot.retire_run(text,uuid,uuid,bigint)')::oid
     ];
+    visibility_routine constant oid := to_regprocedure('stateknot.run_is_retired(text,uuid)')::oid;
     tables text[] := ARRAY[
         'agent_admissions', 'agent_submission_keys', 'artifact_parents', 'artifacts',
         'child_run_budget_accounts', 'child_run_cancellation_receipts', 'child_run_cancellations',
@@ -114,14 +115,14 @@ BEGIN
         END IF;
     END LOOP;
     IF (SELECT array_agg(version ORDER BY version) FROM public._sqlx_migrations WHERE success)
-       IS DISTINCT FROM ARRAY(SELECT generate_series(1,40)::bigint)
-       OR (SELECT count(*) FROM public._sqlx_migrations) <> 40 THEN
-        RAISE EXCEPTION 'profile requires exact schema version 40';
+       IS DISTINCT FROM ARRAY(SELECT generate_series(1,41)::bigint)
+       OR (SELECT count(*) FROM public._sqlx_migrations) <> 41 THEN
+        RAISE EXCEPTION 'profile requires exact schema version 41';
     END IF;
     SELECT array_agg(relname::text ORDER BY relname COLLATE "C") INTO actual_tables
       FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relkind IN ('r','p','v','m','f','S');
     IF actual_tables IS DISTINCT FROM tables THEN
-        RAISE EXCEPTION 'profile table inventory does not match schema 40';
+        RAISE EXCEPTION 'profile table inventory does not match schema 41';
     END IF;
     IF array_position(operator_routines,NULL::oid) IS NOT NULL
        OR EXISTS (
@@ -130,10 +131,18 @@ BEGIN
        ) THEN
         RAISE EXCEPTION 'profile requires the exact schema-40 retention operator functions';
     END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_proc WHERE oid=visibility_routine AND prokind='f'
+          AND prosecdef AND provolatile='s' AND NOT proretset AND prorettype='boolean'::regtype
+          AND proconfig=ARRAY['search_path=pg_catalog']
+    ) THEN
+        RAISE EXCEPTION 'profile requires the exact Run retirement visibility function';
+    END IF;
     IF EXISTS (SELECT FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relowner<>owner_id)
        OR EXISTS (
            SELECT FROM pg_proc WHERE pronamespace='stateknot'::regnamespace
-             AND (proowner<>owner_id OR (prosecdef AND NOT oid=ANY(operator_routines)))
+             AND (proowner<>owner_id
+                  OR (prosecdef AND oid<>visibility_routine AND NOT oid=ANY(operator_routines)))
        ) THEN
         RAISE EXCEPTION 'profile requires owner-controlled objects and only allowlisted definer functions';
     END IF;
@@ -160,7 +169,8 @@ BEGIN
             EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM PUBLIC,%I,%I',column_list,relation.oid::regclass,runtime_name,retention_name);
         END LOOP;
         EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stateknot FROM PUBLIC,%I,%I',runtime_name,retention_name);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION stateknot.is_uuid_v7(uuid) TO %I',runtime_name);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION stateknot.is_uuid_v7(uuid),
+            stateknot.run_is_retired(text,uuid) TO %I',runtime_name);
         EXECUTE format('GRANT SELECT ON public._sqlx_migrations TO %I,%I',runtime_name,retention_name);
         FOREACH table_name IN ARRAY tables LOOP
             IF NOT table_name=ANY(operator_tables) THEN
@@ -308,7 +318,8 @@ BEGIN
         LOOP
             allowed := CASE
                 WHEN is_operator THEN routine.oid=ANY(operator_routines)
-                ELSE is_runtime AND routine.oid='stateknot.is_uuid_v7(uuid)'::regprocedure
+                ELSE is_runtime AND routine.oid IN ('stateknot.is_uuid_v7(uuid)'::regprocedure::oid,
+                                                    visibility_routine)
             END;
             IF has_function_privilege(principal.oid,routine.oid,'EXECUTE') <> allowed
                OR has_function_privilege(principal.oid,routine.oid,'EXECUTE WITH GRANT OPTION') THEN
