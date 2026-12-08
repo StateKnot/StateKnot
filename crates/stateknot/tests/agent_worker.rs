@@ -452,7 +452,8 @@ async fn postgres_worker_drop_reclaims_nested_nodes() {
     .await
     .unwrap();
     let health = worker.health();
-    until(|| health.active_nodes() == 1).await;
+    // A registered node future may still be waiting for its first poll.
+    until(|| health.active_nodes() == 1 && f.node_calls.load(Ordering::SeqCst) == 1).await;
     drop(worker);
     until(|| {
         health.status() == AgentWorkerStatus::Stopped
