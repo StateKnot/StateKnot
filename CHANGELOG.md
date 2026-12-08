@@ -12,6 +12,14 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Add read-only verification of an immutable retired-Run backup version in
+  native Amazon S3. Bind the authenticated object key, VersionId, byte count,
+  and SHA-256 to a signed read with the expected bucket owner. Verify the
+  configured SSE-KMS key and fixed COMPLIANCE deadline before recording object
+  evidence. Independent isolated recovery and live AWS qualification remain
+  part of the archival procedure. See the [operator guide](docs/artifact-storage.md#verify-an-immutable-backup-object-on-amazon-s3)
+  and [Chinese guide](docs/artifact-storage.zh-CN.md#验证-amazon-s3-中的不可变备份对象).
+
 - Contain panics while constructing or polling fresh generic `failure_evidence`
   as the existing `GraphLifecycleEvidenceError::Unavailable`. The Agent Loop
   retains bounded exact-fence lease cleanup while preserving the parent

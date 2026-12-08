@@ -81,7 +81,21 @@ can verify the source evidence on a same-major isolated restore. This profile
 checks root Checkpoint lineage and the database records needed to validate
 the Run's exact Journal and retention state. Whole-database archives require
 operator authorization, integrity protection, and a storage policy for the
-entire database. [Backup and restore procedure](../postgresql-configuration.md#retired-run-backup-evidence)
+entire database. [Backup and restore procedure](../postgresql-configuration.md#verify-a-postgresql-backup-against-a-retired-run)
+
+The initial immutable storage profile uses a general-purpose S3 bucket in the
+commercial AWS partition, a configured bucket owner, and a concrete regional
+SSE-KMS key ARN. An authenticated manifest supplies the exact key, non-null
+VersionId, length, and SHA-256. An independent read-only STS session signs a GET
+for that version and binds the bucket owner. Verification requires the full
+response and exact metadata, independently hashes the bounded byte stream, and
+checks the fixed COMPLIANCE retention deadline against the configured minimum
+and synchronized UTC. Invalid metadata, content, an active event hold, or
+inadequate retention fails verification. Signed URLs and credentials stay
+inside the verifier. Qualify this profile on an existing locked historical
+version in AWS whose key has a different current version, with positive and
+negative checks under the independent role.
+[Archive verification procedure](../artifact-storage.md#verify-an-immutable-backup-object-on-amazon-s3)
 
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and

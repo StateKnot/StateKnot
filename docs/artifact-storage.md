@@ -177,6 +177,76 @@ verify it. Until general retention and a registry-aware orphan collector ship,
 operators must inventory that final prefix and reconcile suspected orphans
 against PostgreSQL before deletion.
 
+## Verify an immutable backup object on Amazon S3
+
+Run the verifier from a trusted backup job. Use a general-purpose S3 bucket in the
+commercial AWS partition with Object Lock enabled and an existing archive version encrypted with
+the approved customer-managed KMS key. Supply the native AWS region, the
+12-digit expected bucket owner, and the exact KMS key ARN from trusted
+deployment configuration. Use the concrete key ARN returned by SSE-KMS
+(`aws:kms`). Object reads use native AWS HTTPS endpoints, with proxies and
+redirects disabled.
+
+Use an independent, short-lived verifier role. Give it `s3:GetObjectVersion`
+and `s3:GetObjectRetention` on the archive prefix and the KMS permissions
+required to read the object with that key. Keep upload, retention-change, and
+delete permissions with their respective operator roles. Obtain a short-lived
+AWS STS session through the trusted workload identity before constructing the
+verifier. Inject its `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and
+`AWS_SESSION_TOKEN` into the verifier process. The verifier requires all three
+values and uses them directly. Credential acquisition stays in the workload
+launcher, without a metadata or credential-network fallback in the verifier.
+Use temporary session credentials for every invocation. See [S3 Object Lock permissions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)
+and [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html).
+
+Authenticate the operator's backup manifest before taking the expected object
+key, VersionId, byte length, and SHA-256 from it. Use a minimum retain-until
+timestamp from the deployment's retention policy as a `Timestamp`. Use a
+portable ASCII object key and an explicit non-null VersionId. Size and maximum
+bytes use `NonZeroU64`. Set a positive, bounded `Duration` for the entire
+verification. The internal signed request has a 60-second lifetime. Keep the
+verification host's UTC clock synchronized for the retention checks before and
+after download.
+
+```rust,ignore
+use stateknot_artifact_store::{S3ArchiveVerifier, S3ArchiveVersion};
+
+let verifier = S3ArchiveVerifier::from_env(
+    bucket,
+    region,
+    expected_bucket_owner,
+    expected_kms_key,
+    maximum_bytes,
+    timeout,
+)?;
+let version = S3ArchiveVersion::new(object_key, version_id, size, digest)?;
+let verified = verifier.verify(&version, retain_at_least_until).await?;
+```
+
+A successful `VerifiedS3ArchiveVersion` binds the exact VersionId and the
+provider-observed fixed `COMPLIANCE` retention deadline. The deadline must be
+in the future and meet the requested minimum. An active event hold fails this
+fixed-retention check. Verification checks the bucket owner and SSE-KMS key,
+then independently counts and hashes the streamed bytes with SHA-256 before
+discarding them. The result carries no provider URL. It provides
+`retain_until()` and `verified_at()` for the evidence record. Restore by reading
+the same checked version and applying the [isolated PostgreSQL verification procedure](postgresql-configuration.md#verify-a-postgresql-backup-against-a-retired-run).
+Source receipt publication and deletion each require their own authorization
+and verification.
+
+### Live AWS qualification
+
+Use a preprovisioned archive version in an approved AWS account with the
+independent verifier credential. Use a historical version whose key also has a
+different current version to exercise exact version selection. Run the code
+above with the authenticated manifest and approved minimum retention deadline.
+Repeat against that version with an altered expected digest and with a minimum
+deadline later than the version's retention. Both checks must fail. Store the
+verifier build revision, UTC execution time, manifest digest, and pass/fail
+outcomes in restricted evidence. Keep credentials and signed URLs out of logs.
+The procedure reads existing objects throughout. Live qualification requires
+actual AWS execution with these prerequisites.
+
 ## Executable evidence and release boundary
 
 ```console
