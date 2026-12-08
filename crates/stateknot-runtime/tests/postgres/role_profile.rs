@@ -2136,6 +2136,28 @@ async fn release_concurrent_publications(
     gate.commit().await.unwrap();
 }
 
+async fn qualify_retirement_extensions(
+    fixture: &Fixture,
+    store: &PostgresStore,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    retirement: uuid::Uuid,
+    event_id: EventId,
+) {
+    Box::pin(qualify_populated_archive_upgrade(
+        fixture, tenant_id, run_id,
+    ))
+    .await;
+    Box::pin(check_archive_receipt(
+        fixture, tenant_id, run_id, retirement,
+    ))
+    .await;
+    Box::pin(qualify_artifact_publication(
+        fixture, store, tenant_id, run_id, event_id,
+    ))
+    .await;
+}
+
 async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     let operator = &fixture.operator;
     // Use the ordinary successful graph created with the standalone runtime LOGIN above.
@@ -2191,19 +2213,12 @@ async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     let head = original.journal_head().unwrap();
     assert_eq!(receipt["journal_sequence"], head.sequence().get());
     assert_eq!(receipt["journal_event_id"], head.event_id().to_string());
-    Box::pin(qualify_populated_archive_upgrade(
-        fixture, &tenant_id, run_id,
-    ))
-    .await;
-    Box::pin(check_archive_receipt(
-        fixture, &tenant_id, run_id, operation,
-    ))
-    .await;
-    Box::pin(qualify_artifact_publication(
+    Box::pin(qualify_retirement_extensions(
         fixture,
         store,
         &tenant_id,
         run_id,
+        operation,
         head.event_id(),
     ))
     .await;
