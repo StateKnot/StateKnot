@@ -131,14 +131,12 @@ fn loopback_verifier(origin: &str, maximum_bytes: NonZeroU64) -> S3ArchiveVerifi
 }
 
 async fn archive_request(mut server: JoinHandle<String>) -> String {
-    match timeout(TEST_TIMEOUT, &mut server).await {
-        Ok(request) => request.unwrap(),
-        Err(_) => {
-            server.abort();
-            assert!(server.await.unwrap_err().is_cancelled());
-            panic!("archive verifier did not reach the loopback server");
-        }
+    if let Ok(request) = timeout(TEST_TIMEOUT, &mut server).await {
+        return request.unwrap();
     }
+    server.abort();
+    let _ = server.await;
+    panic!("archive verifier did not reach the loopback server");
 }
 
 fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
