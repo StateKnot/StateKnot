@@ -37,10 +37,11 @@
 //! across node, model, tool, remote-agent, or human work.
 //!
 //! This pre-alpha slice assumes a trusted server-side pool. Do not distribute
-//! its database credentials to untrusted workers. The schema-41 trusted-server
+//! its database credentials to untrusted workers. The schema-42 trusted-server
 //! profile in `ops/trusted-role-profile.psql` separates migration, runtime and
 //! fairness-reservation credentials. Deployments that operate Run retention
 //! apply and audit `ops/run-retention-operator.psql` for the dedicated LOGIN.
+//! Archive jobs provision a dedicated LOGIN with `ops/run-archive-writer.psql`.
 //! Connecting a pool validates schema, not that ACL profile. Worker-only procedures and
 //! the final worker/control-plane service boundary remain release blockers.
 

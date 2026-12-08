@@ -273,6 +273,77 @@ restored
 Journal 边界来自制作备份时的同一份证据。见
 [PostgreSQL 备份恢复流程](postgresql-configuration.zh-CN.md#用退役-run-验证-postgresql-备份)。
 
+### 写入归档收据
+
+写入 schema 42 收据时，在源库导出的快照上制作备份。源库观察和隔离恢复使用相同
+的 Store 构建、确切迁移历史和 PostgreSQL 主版本。在受信工作流启动前分配并持久保存
+一个 UUIDv7 操作 ID。将原始清单和其中包含或引用的源库证据字节存入受保护的任务记录。
+
+`pg_restore` 成功消费 `download_for_restore` 交付的标准输入，并在同一恢复库通过
+`verify_retired_run_backup` 后，才构造收据证明。分别对已经验真的完整清单原始字节和
+恢复时使用的原始 `RetiredRunBackupEvidence` 字节计算 SHA-256。反序列化时保留原始
+字节，计算摘要时避免将任一 JSON 文档重新序列化。
+
+```rust,ignore
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use stateknot_core::{Digest, Timestamp};
+
+let elapsed = SystemTime::now().duration_since(UNIX_EPOCH)?;
+let restored_at = Timestamp::from_unix_micros(i64::try_from(elapsed.as_micros())?)?;
+let object = verified.version();
+let proof = serde_json::json!({
+    "manifest_sha256": Digest::sha256(authenticated_manifest_bytes).to_string(),
+    "backup_evidence_sha256": Digest::sha256(authenticated_run_evidence_bytes).to_string(),
+    "bucket": verified.bucket(),
+    "bucket_owner": verified.expected_bucket_owner(),
+    "key": object.key(),
+    "version_id": object.version_id(),
+    "byte_length": i64::try_from(object.length().get())?,
+    "object_sha256": object.digest().to_string(),
+    "kms_key_arn": verified.kms_key_arn(),
+    "verified_at": verified.verified_at(),
+    "restored_at": restored_at,
+    "retention_required_until": retain_at_least_until,
+    "retain_until": verified.retain_until(),
+});
+```
+
+证明仅含上述字段。`byte_length` 是 PostgreSQL `bigint` 范围内的正 JSON 整数。
+时间均为有六位小数、以 `Z` 结尾的 UTC 字符串。保持 S3 验证进程、恢复任务和数据库
+的时钟同步。
+
+用 [`ops/run-archive-writer.psql`](../crates/stateknot-store-postgres/ops/run-archive-writer.psql)
+将专用 `archive_writer` 登录角色作为 `archive_writer_role` 配置，再用此角色连接
+备份对应的源库写入或读取收据。备份读取、
+隔离库恢复所有者和 S3 访问使用独立凭证。租户及 Run 取自同一份源库证据。以
+`RetiredRunBackupEvidence::retirement_operation_id()` 取得退休 UUID，以
+`RetiredRunBackupEvidence::authority_digest().as_bytes()` 取得原始 32 字节授权摘要。
+使用 `psql` 时，把这 32 字节编码为无前缀的 64 位十六进制字符，赋给
+`source_authority_hex`。`max_hold_records` 取源库 hold 观察所用的正
+PostgreSQL `integer` 上限，`proof_json` 取紧凑的 JSON 证明。
+
+```sql
+SELECT * FROM stateknot.record_run_archive(
+    :'tenant',
+    :'run_id'::uuid,
+    :'operation_id'::uuid,
+    :'retirement_operation_id'::uuid,
+    pg_catalog.decode(:'source_authority_hex', 'hex'),
+    :'max_hold_records'::integer,
+    :'proof_json'::jsonb
+);
+
+SELECT * FROM stateknot.get_run_archive_receipt(:'tenant', :'operation_id'::uuid);
+```
+
+第一条语句使用 READ COMMITTED。数据库在保留操作锁内重新核对确切退休标记、
+Journal 边界、源授权摘要、最新策略、hold 和未决依赖，并按数据库时钟检查验证时间、
+恢复时间及剩余保留期限。将原始请求和收据存入受保护的工作流记录。若提交确认丢失，
+先按原租户和操作 ID 查询。若尚无记录且仍符合条件，用相同参数重试。相同请求返回
+原收据，冲突的复用请求失败。收据记录该 Run 的归档和恢复证据。物理删除需要单独
+授权及验收。
+
 ### 真实 AWS 验收
 
 托管的 S3 测试使用受控 HTTP 响应，PostgreSQL 备份恢复夹具在隔离的 PostgreSQL 16
@@ -280,10 +351,11 @@ Journal 边界来自制作备份时的同一份证据。见
 独立验证凭证和同主版本的隔离恢复库。
 
 选取一个有不同当前版本的历史归档版本。依据验真的清单和批准的最低保留期限，依次执行
-`download_for_restore`、原生 `pg_restore` 和 `verify_retired_run_backup`。
-再分别使用修改过的预期摘要，以及晚于对象实际保留截止时间的最低期限重试，两次均须在
-启动 `pg_restore` 前失败。将构建版本、执行 UTC 时间、清单摘要和结果保存到受限的
-验收记录。日志中不得包含凭证或签名 URL。
+`download_for_restore`、原生 `pg_restore`、`verify_retired_run_backup` 和
+schema 42 收据写入，再以原操作 ID 读回收据。随后分别用修改过的预期摘要和晚于对象
+实际保留截止时间的最低期限重试验证，两次均须在启动 `pg_restore` 前失败。将构建
+版本、执行 UTC 时间、清单摘要和结果保存到受限的验收记录。日志中不得包含凭证或
+签名 URL。
 
 ## 可执行证据与发布边界
 

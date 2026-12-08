@@ -10,7 +10,7 @@ use std::{
 };
 
 use futures_util::FutureExt;
-use serde_json::json;
+use serde_json::{Value, json};
 use stateknot_core::{
     AgentResultProvenance, BoundedJson, BudgetUsage, CapabilityIdentity, CapabilityName,
     CapabilityReference, CheckpointId, CheckpointState, CheckpointWrite, CompiledGraph, Digest,
@@ -18,7 +18,7 @@ use stateknot_core::{
     GraphExecutionLimits, GraphNode, GraphReducerReference, GraphRoutes, InvocationId,
     JournalAppend, JournalEventIntent, JournalEventKind, JournalExpectation, JournalPayload,
     NodeId, PrincipalIdentity, ReadyNodes, RetryAdvice, RunCancellationRequest, RunId, RunStatus,
-    RunTransition, SchemaReference, Superstep, TenantId, ThreadId, Version,
+    RunTransition, SchemaReference, Superstep, TenantId, ThreadId, Timestamp, Version,
 };
 use stateknot_store_postgres::{
     JournalPageSize, PostgresStore, PostgresStoreOptions, PostgresTransportSecurity,
@@ -28,7 +28,8 @@ use uuid::Uuid;
 
 use super::{
     ArtifactStoreErrorKind, KEY, MINIMUM_RETENTION, OWNER, S3ArchiveVersion, VERSION_ID,
-    archive_request, loopback_verifier, object_response, request_header, serve_archive_once,
+    VerifiedS3ArchiveVersion, archive_request, loopback_verifier, object_response, request_header,
+    serve_archive_once,
 };
 
 const REQUIRE_ENV: &str = "STATEKNOT_REQUIRE_ARCHIVE_RESTORE_TESTS";
@@ -151,6 +152,7 @@ impl DockerPostgres {
                     "--no-align",
                     "--tuples-only",
                     "--set=ON_ERROR_STOP=1",
+                    "--set=VERBOSITY=verbose",
                     "--username=postgres",
                     "--dbname",
                     database,
@@ -327,7 +329,7 @@ async fn complete_run(store: &PostgresStore, tenant: &TenantId, run: RunId) {
     assert!(terminal.checkpoint().is_some() && terminal.lease().is_none());
 }
 
-fn check_archive_request(request: &str) {
+fn check_archive_request(request: &str, version_id: &str) {
     let mut parts = request.lines().next().unwrap().split_whitespace();
     assert_eq!(parts.next(), Some("GET"));
     let uri = reqwest::Url::parse(&format!("http://localhost{}", parts.next().unwrap())).unwrap();
@@ -335,7 +337,7 @@ fn check_archive_request(request: &str) {
     let mut versions = uri.query_pairs().filter(|(key, _)| key == "versionId");
     assert_eq!(
         versions.next().map(|(_, value)| value).as_deref(),
-        Some(VERSION_ID)
+        Some(version_id)
     );
     assert!(versions.next().is_none());
     assert_eq!(
@@ -350,6 +352,12 @@ struct ExportedRunArchive {
     postgres_major: u32,
 }
 
+#[derive(Clone, Copy)]
+enum SourceAfterSnapshot {
+    LegalHold,
+    Stable,
+}
+
 fn postgres_options() -> PostgresStoreOptions {
     PostgresStoreOptions::default()
         .with_transport_security(PostgresTransportSecurity::Disabled)
@@ -361,6 +369,7 @@ async fn export_retired_run(
     fixture: &DockerPostgres,
     source_name: &str,
     limit: NonZeroU32,
+    source_after_snapshot: SourceAfterSnapshot,
 ) -> ExportedRunArchive {
     let postgres_major = fixture
         .sql(
@@ -398,20 +407,23 @@ async fn export_retired_run(
         .await
         .unwrap();
     let expected = backup.evidence().clone();
+    assert_eq!(expected.retirement_operation_id(), operation.to_string());
     assert_eq!(expected.checkpoints(), 1);
     assert_eq!(expected.journal_entries(), 3);
-    let hold = Uuid::now_v7();
-    fixture
-        .sql(
-            source_name,
-            &format!("SELECT stateknot.place_run_legal_hold('{tenant}', '{run}', '{hold}')"),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        source.verify_retired_run_backup(&expected, limit).await,
-        Err(StoreError::RetiredRunBackupMismatch)
-    ));
+    if let SourceAfterSnapshot::LegalHold = source_after_snapshot {
+        let hold = Uuid::now_v7();
+        fixture
+            .sql(
+                source_name,
+                &format!("SELECT stateknot.place_run_legal_hold('{tenant}', '{run}', '{hold}')"),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            source.verify_retired_run_backup(&expected, limit).await,
+            Err(StoreError::RetiredRunBackupMismatch)
+        ));
+    }
 
     let archive = fixture
         .command(
@@ -445,23 +457,31 @@ async fn download_archive_for_restore(
     fixture: &DockerPostgres,
     target_name: &str,
     archive: Vec<u8>,
-) -> (Stdio, Digest, NonZeroU64) {
+    version_id: &str,
+) -> (VerifiedS3ArchiveVersion, Stdio) {
     let size = NonZeroU64::new(u64::try_from(archive.len()).unwrap()).unwrap();
     let digest = Digest::sha256(&archive);
     let length = size.to_string();
-    let response = object_response("200 OK", &archive, &[("content-length", Some(&length))]);
+    let response = object_response(
+        "200 OK",
+        &archive,
+        &[
+            ("content-length", Some(&length)),
+            ("x-amz-version-id", Some(version_id)),
+        ],
+    );
     drop(archive);
 
     let staging = tempfile::tempdir().unwrap();
     let minimum = MINIMUM_RETENTION.parse().unwrap();
     let alternate =
-        S3ArchiveVersion::new(KEY, VERSION_ID, size, Digest::sha256(b"altered manifest")).unwrap();
+        S3ArchiveVersion::new(KEY, version_id, size, Digest::sha256(b"altered manifest")).unwrap();
     let (origin, server) = serve_archive_once(response.clone()).await;
     let wrong_result = loopback_verifier(&origin, size)
         .download_for_restore(&alternate, minimum, staging.path())
         .await;
     let request = archive_request(server).await;
-    check_archive_request(&request);
+    check_archive_request(&request, version_id);
     assert!(
         matches!(wrong_result, Err(error) if error.kind() == ArtifactStoreErrorKind::Integrity)
     );
@@ -477,32 +497,146 @@ async fn download_archive_for_restore(
         "t"
     );
 
-    let version = S3ArchiveVersion::new(KEY, VERSION_ID, size, digest).unwrap();
+    let version = S3ArchiveVersion::new(KEY, version_id, size, digest).unwrap();
     let (origin, server) = serve_archive_once(response).await;
     let verified = loopback_verifier(&origin, size)
         .download_for_restore(&version, minimum, staging.path())
         .await;
     let request = archive_request(server).await;
-    check_archive_request(&request);
+    check_archive_request(&request, version_id);
     let (proof, input) = verified.unwrap().into_parts();
     assert_eq!(proof.version(), &version);
     assert!(staging.path().read_dir().unwrap().next().is_none());
     staging.close().unwrap();
-    (input, digest, size)
+    (proof, input)
+}
+
+fn archive_receipt_proof(
+    evidence: &RetiredRunBackupEvidence,
+    verified: &VerifiedS3ArchiveVersion,
+    restored_at: Timestamp,
+) -> Value {
+    let object = verified.version();
+    let backup_evidence = serde_json::to_vec(evidence).unwrap();
+    let minimum: Timestamp = MINIMUM_RETENTION.parse().unwrap();
+    assert!(verified.verified_at() <= restored_at);
+    assert!(restored_at < minimum && minimum <= verified.retain_until());
+    let mut proof = json!({
+        "backup_evidence_sha256": Digest::sha256(backup_evidence),
+        "bucket": verified.bucket(),
+        "bucket_owner": verified.expected_bucket_owner(),
+        "key": object.key(),
+        "version_id": object.version_id(),
+        "byte_length": object.length().get(),
+        "object_sha256": object.digest(),
+        "kms_key_arn": verified.kms_key_arn(),
+        "verified_at": verified.verified_at(),
+        "retention_required_until": minimum,
+        "retain_until": verified.retain_until(),
+    });
+    // The fixture supplies the trusted manifest from the exact source snapshot
+    // and verified object. The later restore observation is recorded separately.
+    let manifest = serde_json::to_vec(&json!({
+        "source_backup": evidence,
+        "archive": &proof,
+    }))
+    .unwrap();
+    proof["manifest_sha256"] = json!(Digest::sha256(manifest));
+    proof["restored_at"] = json!(restored_at);
+    proof
+}
+
+async fn check_source_archive_receipt(
+    fixture: &DockerPostgres,
+    source_name: &str,
+    evidence: &RetiredRunBackupEvidence,
+    verified: &VerifiedS3ArchiveVersion,
+    limit: NonZeroU32,
+    source_after_snapshot: SourceAfterSnapshot,
+) {
+    let db_utc = fixture
+        .sql(
+            source_name,
+            r#"SELECT pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
+        )
+        .await
+        .unwrap();
+    let restored_at: Timestamp = db_utc.parse().unwrap();
+    assert_eq!(db_utc, restored_at.to_string());
+    let proof = archive_receipt_proof(evidence, verified, restored_at);
+    let encoded = serde_json::to_string(&proof).unwrap();
+    assert!(!encoded.contains("$archive_proof$"));
+
+    let tenant = evidence.tenant_id();
+    let run = evidence.run_id();
+    let operation = Uuid::now_v7();
+    let retirement = Uuid::parse_str(evidence.retirement_operation_id()).unwrap();
+    let authority = evidence.authority_digest().to_string();
+    let authority_hex = authority.strip_prefix("sha256:").unwrap();
+    let sql = format!(
+        r"SELECT pg_catalog.to_jsonb(stateknot.record_run_archive(
+           '{tenant}', '{run}', '{operation}', '{retirement}',
+           pg_catalog.decode('{authority_hex}', 'hex'), {limit},
+           $archive_proof${encoded}$archive_proof$::jsonb))"
+    );
+    let getter = format!(
+        "SELECT pg_catalog.to_jsonb(receipt)
+         FROM stateknot.get_run_archive_receipt('{tenant}', '{operation}') receipt"
+    );
+    match source_after_snapshot {
+        SourceAfterSnapshot::LegalHold => {
+            let error = fixture
+                .sql(source_name, &sql)
+                .await
+                .expect_err("a successful isolated restore cannot bypass a current source hold");
+            assert!(
+                error.contains("55000: Run archive is blocked by a hold or unresolved dependency"),
+                "{error}"
+            );
+            assert!(fixture.sql(source_name, &getter).await.unwrap().is_empty());
+        }
+        SourceAfterSnapshot::Stable => {
+            let recorded: Value =
+                serde_json::from_str(&fixture.sql(source_name, &sql).await.unwrap()).unwrap();
+            let read_back: Value =
+                serde_json::from_str(&fixture.sql(source_name, &getter).await.unwrap()).unwrap();
+            assert_eq!(read_back, recorded);
+            assert_eq!(recorded["tenant_id"], tenant.as_str());
+            assert_eq!(recorded["run_id"], run.to_string());
+            assert_eq!(recorded["operation_id"], operation.to_string());
+            assert_eq!(recorded["retirement_operation_id"], retirement.to_string());
+            assert_eq!(
+                recorded["source_authority_digest"],
+                format!("\\x{authority_hex}")
+            );
+            assert_eq!(recorded["policy_revision"], 1);
+            assert_eq!(recorded["recorded_by"], "postgres");
+            assert_eq!(recorded["proof"], proof);
+        }
+    }
 }
 
 async fn qualify_restore(
     fixture: &DockerPostgres,
     source_name: &str,
     target_name: &str,
+    source_after_snapshot: SourceAfterSnapshot,
 ) -> (u32, Digest, NonZeroU64) {
     let limit = NonZeroU32::new(64).unwrap();
     let ExportedRunArchive {
         evidence: expected,
         bytes,
         postgres_major,
-    } = Box::pin(export_retired_run(fixture, source_name, limit)).await;
-    let (input, digest, size) = download_archive_for_restore(fixture, target_name, bytes).await;
+    } = Box::pin(export_retired_run(
+        fixture,
+        source_name,
+        limit,
+        source_after_snapshot,
+    ))
+    .await;
+    let version_id = format!("{VERSION_ID}{}", expected.retirement_operation_id());
+    let (verified, input) =
+        download_archive_for_restore(fixture, target_name, bytes, &version_id).await;
     fixture
         .command(
             "pg_restore",
@@ -546,7 +680,20 @@ async fn qualify_restore(
         "SELECT count(*) FROM stateknot.run_legal_holds WHERE tenant_id = '{tenant}' AND run_id = '{run}'"
     )).await.unwrap(), "0");
     restored.close().await;
-    (postgres_major, digest, size)
+    check_source_archive_receipt(
+        fixture,
+        source_name,
+        &expected,
+        &verified,
+        limit,
+        source_after_snapshot,
+    )
+    .await;
+    (
+        postgres_major,
+        verified.version().digest(),
+        verified.version().length(),
+    )
 }
 
 #[tokio::test]
@@ -557,6 +704,7 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
     let identifier = Uuid::now_v7().simple().to_string();
     let source = format!("verified_archive_source_{identifier}");
     let target = format!("verified_archive_target_{identifier}");
+    let stable_target = format!("verified_archive_stable_{identifier}");
     let outcome = AssertUnwindSafe(async {
         fixture
             .sql("postgres", &format!("CREATE DATABASE {source}"))
@@ -566,27 +714,48 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
             .sql("postgres", &format!("CREATE DATABASE {target}"))
             .await
             .unwrap();
-        Box::pin(qualify_restore(&fixture, &source, &target)).await
+        let late_hold = Box::pin(qualify_restore(
+            &fixture,
+            &source,
+            &target,
+            SourceAfterSnapshot::LegalHold,
+        ))
+        .await;
+        fixture
+            .sql("postgres", &format!("CREATE DATABASE {stable_target}"))
+            .await
+            .unwrap();
+        let stable = Box::pin(qualify_restore(
+            &fixture,
+            &source,
+            &stable_target,
+            SourceAfterSnapshot::Stable,
+        ))
+        .await;
+        assert_eq!(late_hold.0, stable.0);
+        assert_ne!(late_hold.1, stable.1);
+        (late_hold, stable)
     })
     .catch_unwind()
     .await;
-    let target_cleanup = fixture
-        .sql("postgres", &format!("DROP DATABASE IF EXISTS {target}"))
-        .await;
-    let source_cleanup = fixture
-        .sql("postgres", &format!("DROP DATABASE IF EXISTS {source}"))
-        .await;
+    let mut cleanup_errors = Vec::new();
+    for database in [&stable_target, &target, &source] {
+        if let Err(error) = fixture
+            .sql("postgres", &format!("DROP DATABASE IF EXISTS {database}"))
+            .await
+        {
+            cleanup_errors.push(error);
+        }
+    }
     if let Err(failure) = outcome {
-        if target_cleanup.is_err() || source_cleanup.is_err() {
-            eprintln!(
-                "Archive restore fixture cleanup failed: target={target_cleanup:?}, source={source_cleanup:?}"
-            );
+        if !cleanup_errors.is_empty() {
+            eprintln!("Archive restore fixture cleanup failed: {cleanup_errors:?}");
         }
         resume_unwind(failure);
     }
-    target_cleanup.unwrap();
-    source_cleanup.unwrap();
-    let (postgres_major, archive_digest, archive_size) = outcome.unwrap();
+    assert!(cleanup_errors.is_empty(), "{cleanup_errors:?}");
+    let ((postgres_major, archive_digest, archive_size), (_, receipt_digest, receipt_size)) =
+        outcome.unwrap();
     println!(
         "\nSTATEKNOT_VERIFIED_ARCHIVE_RESTORE_EVIDENCE={}",
         json!({
@@ -600,6 +769,10 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
             "late_hold_excluded": true,
             "wrong_digest_rejected_before_restore": true,
             "private_staging_unlinked": true,
+            "source_archive_receipt_committed": true,
+            "receipt_archive_sha256": receipt_digest,
+            "receipt_archive_bytes": receipt_size.get(),
+            "stale_source_archive_receipt_rejected": true,
             "fixture_cleaned": true,
         })
     );

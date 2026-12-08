@@ -1259,7 +1259,7 @@
       "source_step_sha256": "a8b10bd71fb07cfded53162c97f0c49734ae06088ddb2e14e4dc1c6a6d24744a",
       "shard": "process",
       "candidate_index": 30,
-      "equivalence": "original role qualification plus strict schema 41 runtime and Run retention operator marker validation; source_step_sha256 retains its historical identity"
+      "equivalence": "original role qualification plus strict schema 42 runtime, retention operator and archive writer marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 41,
@@ -1422,7 +1422,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "5888ca7bcc81c5a3af7b0a5ce2019c9850b1637e8934debefe43c40ef058e033",
+  "current_candidate_workflow_sha256": "1d660e88d94537074962168b757faa807e5b53352d23e3126572c61cf7bad33b",
   "explicit_extra_steps": [
     {
       "shard": "native",

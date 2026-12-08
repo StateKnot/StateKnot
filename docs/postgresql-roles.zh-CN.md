@@ -4,7 +4,7 @@
 
 [English](postgresql-roles.md)
 
-`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema41 的可执行最小权限
+`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 42 的可执行最小权限
 部署配置，分离迁移、服务端运行时和公平调度预留记录清理账号。它**不构成不可信
 Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新控制面投影。不得向
 用户、Tool、插件或远程 Worker 分发数据库凭证。RFC-0003 的 Worker 专用过程/服务
@@ -13,7 +13,7 @@ Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新
 迁移39记录失败 Node attempt 已计费的 Tool 终态版本，并将计费明细绑定到失败事件。
 schema40 新增 3 张 Run 保留元数据表，精确清单共 57 张表。运行时和调度预留清理账号
 的表授权范围仍为原有 54 张执行表。schema41 增加布尔函数，运行时在读取 Run 的
-同一快照内通过它检查退役状态。
+同一快照内通过它检查退役状态。schema 42 新增不可变归档回执账本和两个专用写入例程。
 
 纯远端计算可以使用单独的 [MCP 计算 Worker](mcp-compute-worker.zh-CN.md)：
 不传数据库凭证，Driver 仍留在受信任宿主，不改变上述 SQL 角色边界。
@@ -86,7 +86,7 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 
 - 新表、函数不会自动得到运行时授权；已有表新增列会继承表级 SELECT/INSERT，但
   不会自动得到 UPDATE。新迁移必须配套审核版本化白名单，再依次
-  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema41，迁移校验和
+  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 42，迁移校验和
   由固定版本的 provider 验证。
 - 重复应用幂等，并在已有持久化历史的数据上验证。只读审计只报告漂移，修复必须显式
   应用；其他 Schema 的异常创建权限会让操作回滚，不会被广泛撤销。
@@ -98,7 +98,7 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 
 ## Run 保留操作账号
 
-为 Run 保留操作配置第四个独立 LOGIN。先应用原信任角色配置，然后以同一迁移所有者
+为 Run 保留操作配置第五个独立 LOGIN。先应用原信任角色配置，然后以同一迁移所有者
 应用并审计操作角色。
 
 ```sh
@@ -130,13 +130,31 @@ SELECT * FROM stateknot.retire_run(:'tenant', :'run'::uuid, :'retirement'::uuid,
 重试原操作时沿用原操作 ID 和全部输入。退役资格、冲突返回、回执恢复与归档及删除的
 前置条件见 [RFC-0028](rfcs/0028-run-retention-and-legal-hold.md)。
 
+## Run 归档回执账号
+
+为受信归档任务配置独立的 `NOINHERIT` LOGIN。先应用基础角色配置，再以迁移所有者
+应用归档回执配置。已配置保留操作账号时，传入它的角色名一并审计。
+
+```sh
+PGSERVICE=stateknot_migration psql -X --no-password \
+  --set=runtime_role=stateknot_runtime --set=retention_role=stateknot_retention \
+  --set=operator_role=stateknot_run_retention \
+  --set=archive_writer_role=stateknot_run_archive --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/run-archive-writer.psql
+```
+
+应用后用 `apply=false` 审计有效权限。归档回执账号可连接数据库、使用 `stateknot`
+Schema，并执行 `record_run_archive` 和 `get_run_archive_receipt`。备份源库读取与
+隔离恢复分别配置凭证。完成[归档校验与隔离恢复](artifact-storage.zh-CN.md#恢复已核验的字节)后，
+用归档回执账号的受限 libpq 服务执行回执操作。
+
 ## 验证与边界
 
 历史 schema33 角色资格覆盖当时的52表配置，见
 [原 whole-frame 记录](qualification/experimental-whole-frames-2026-10-10.zh-CN.md)；
 这些结果不转授后续源码或 schema。当前强制 PostgreSQL 16/17 测试创建唯一可丢弃
-数据库及四个真实 LOGIN 身份，使用非超级用户迁移，通过各自凭证连接运行时/清理
-账号，验证 current_user = session_user。当前测试定义遍历 57 张表及列的有效权限，
+数据库及五个真实 LOGIN 身份，使用非超级用户迁移，通过各自凭证连接运行时/清理
+账号，验证 current_user = session_user。当前测试定义遍历 58 张表及列的有效权限，
 并断言禁止操作准确返回 SQLSTATE 42501；覆盖
 PUBLIC/列/转授权/默认权限漂移、SET-only 成员关系拒绝、配置整体回滚及未来对象
 默认不可访问。业务验证包含原始失败保留、子级取消/结算、Join 发布/消费/非初始

@@ -5,7 +5,7 @@
 [简体中文](postgresql-roles.zh-CN.md)
 
 `trusted-server-roles-v1` is an executable least-privilege deployment profile for
-the **trusted server-side** PostgreSQL 16/17 provider at schema 41. It separates
+the **trusted server-side** PostgreSQL 16/17 provider at schema 42. It separates
 migration, application runtime and fairness-reservation retention credentials.
 Migration38 extends the complete frame-closure guard with the separately versioned
 published, unconsumed Join stop proof. Migration39 records which terminal Tool
@@ -14,6 +14,8 @@ event. Schema 40 adds three Run retention metadata tables to the exact inventory
 57 relations. The original Runtime and reservation-retention credentials keep
 their existing scope on the 54 execution relations. Schema 41 lets the runtime
 check a Run's retirement via a Boolean function within its read snapshot.
+Schema 42 adds the immutable archive receipt ledger and two functions for a
+dedicated archive writer.
 For effect-free remote computation, the separate
 [MCP compute Worker profile](mcp-compute-worker.md) transmits no database
 credentials and retains the Driver in the trusted host.
@@ -113,7 +115,7 @@ timeout: investigate contention and retry the whole deployment step if it fails.
   on existing tables inherit table-level SELECT/INSERT, but never UPDATE. New
   migrations require a reviewed version-specific allowlist, migration, apply,
   audit and functional smoke tests before the new application starts. Schema
-  41 is checked here; migration checksums are checked by the pinned provider.
+  42 is checked here; migration checksums are checked by the pinned provider.
 - Reapplication is idempotent and is tested against populated durable histories.
   A read-only audit detects drift without silently fixing it; apply is a
   deliberate administrative change. Unrelated schema privilege drift is rejected
@@ -167,15 +169,36 @@ retries reuse the original input and operation ID. See
 [RFC-0028](rfcs/0028-run-retention-and-legal-hold.md) for eligibility, conflict
 responses, receipt recovery, and the boundary before archival and deletion.
 
+## Run archive writer
+
+Provision a standalone `NOINHERIT` LOGIN for the trusted archive job. After
+applying the base profile, use the migration owner to apply the writer profile.
+Include the retention operator name when that role has been provisioned.
+
+```sh
+PGSERVICE=stateknot_migration psql -X --no-password \
+  --set=runtime_role=stateknot_runtime --set=retention_role=stateknot_retention \
+  --set=operator_role=stateknot_run_retention \
+  --set=archive_writer_role=stateknot_run_archive --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/run-archive-writer.psql
+```
+
+Apply the profile and repeat with `apply=false` to audit the effective grants.
+The writer can connect, resolve the `stateknot` schema, and execute
+`record_run_archive` and `get_run_archive_receipt`. Source backup reads and
+isolated restore credentials are separately provisioned. Use the writer's
+protected libpq service for the receipt command after completing the
+[archive verification and restore procedure](artifact-storage.md#restore-the-verified-bytes).
+
 ## Executable evidence and limits
 
 The historical schema33 role qualification covered its 52-table profile; see the
 [original whole-frame record](qualification/experimental-whole-frames-2026-10-10.md).
 Those results do not qualify a later source or schema. The current mandatory
-PostgreSQL 16/17 test creates a unique disposable database and four real LOGIN
+PostgreSQL 16/17 test creates a unique disposable database and five real LOGIN
 principals, migrates through the non-superuser owner and connects runtime/retention
 with their own credentials (current_user = session_user). Its current definition
-checks exact effective ACLs across all 57 tables and columns, SQLSTATE 42501
+checks exact effective ACLs across all 58 tables and columns, SQLSTATE 42501
 for forbidden operations, PUBLIC/column/grant-option/default drift, SET-only
 membership rejection, atomic apply rollback and denied access to future objects.
 It runs original-failure/child cancellation/settlement accounting, Join
