@@ -1,7 +1,7 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Database evidence for a retired Run in a native PostgreSQL logical backup.
+//! Database evidence for a retired Run in a native `PostgreSQL` logical backup.
 
 use std::num::NonZeroU32;
 
@@ -123,7 +123,7 @@ impl RetiredRunBackupEvidence {
     }
 }
 
-/// Holds the read-only transaction backing a native PostgreSQL backup snapshot.
+/// Holds the read-only transaction backing a native `PostgreSQL` backup snapshot.
 ///
 /// Pass the identifier to the backup tool for the same database. Keep this
 /// handle alive until the tool succeeds. Dropping the handle releases the
@@ -136,7 +136,7 @@ pub struct RetiredRunBackupSnapshot<'store> {
 }
 
 impl RetiredRunBackupSnapshot<'_> {
-    /// Returns the identifier for PostgreSQL's snapshot import option.
+    /// Returns the identifier for `PostgreSQL`'s snapshot import option.
     #[must_use]
     pub fn snapshot_id(&self) -> &str {
         &self.snapshot_id
@@ -161,7 +161,7 @@ impl RetiredRunBackupSnapshot<'_> {
 }
 
 impl PostgresStore {
-    /// Verifies a retired Run and exports the same read-only PostgreSQL snapshot.
+    /// Verifies a retired Run and exports the same read-only `PostgreSQL` snapshot.
     ///
     /// Use a trusted backup credential with access to retention metadata and
     /// recovery relations. The observed Run must still match the exact terminal
@@ -195,7 +195,7 @@ impl PostgresStore {
     /// Compares a Run in an isolated restored database to its trusted source evidence.
     ///
     /// Connect an independent Store to the restored backup using the matching
-    /// schema and PostgreSQL major version. Use the source evidence from the
+    /// schema and `PostgreSQL` major version. Use the source evidence from the
     /// integrity-protected manifest.
     ///
     /// # Errors

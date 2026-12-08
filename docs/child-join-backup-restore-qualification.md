@@ -11,9 +11,10 @@ backup policy or point-in-time recovery (PITR) claim.
 
 The source database runs the exact checked migrations and commits an admitted
 child, terminal settlement, published Join, fenced physical parent attempt,
-pending node result and unique Join consumption. The source store closes before
-the backup. `pg_dump` runs inside the pinned PostgreSQL service image; the
-archive is streamed in memory, SHA-256-bound for evidence, and restored with
+pending node result and unique Join consumption. The source also retires a
+standalone Run and exports the read-only snapshot used for the dump. A separate
+connection commits a new legal hold after snapshot export. `pg_dump` runs inside
+the pinned PostgreSQL service image. The archive is streamed in memory, SHA-256-bound for evidence, and restored with
 `pg_restore --single-transaction --exit-on-error` into a separate empty
 database. The restored runtime connects without running migrations; that
 connection must verify the original migration checksums and required schema.
@@ -24,7 +25,9 @@ head and consumption, physical attempt, pending result, current checksum-bound
 checkpoint and both complete journals. It rejects an unrelated tenant's run
 lookup. A rebuilt graph registry then resumes the restored parent to a real
 non-initial checkpoint: the consumed Join node never executes again and its
-successor executes once. The drill drops only its two uniquely named test
+successor executes once. The restored database also matches the retired Run's
+original evidence and Journal, excludes the later hold, and rejects tampered
+evidence. The drill drops only its two uniquely named test
 databases after a successful run.
 
 ## Reproduce
@@ -45,14 +48,15 @@ cargo test -p stateknot-runtime --test postgres --locked -- \
 ```
 
 Both mandatory PostgreSQL CI jobs require exactly one
-`STATEKNOT_CHILD_JOIN_BACKUP_RESTORE_EVIDENCE` record, retain their logs and
+`STATEKNOT_CHILD_JOIN_BACKUP_RESTORE_EVIDENCE` record and one
+`STATEKNOT_RETIRED_RUN_BACKUP_RESTORE_EVIDENCE` record. They retain their logs and
 source/image inventory for 30 days, and fail if the container identity or
 archive process is unavailable. Archive bytes, database URLs, credentials and
 Agent payloads are not included in the evidence marker.
 
 ## Production gate still open
 
-This test restores a quiesced, single-database logical archive within one
+This test restores one database from an exported snapshot within the same
 PostgreSQL server. It does not exercise continuous WAL archiving, PITR to a
 chosen timestamp, synchronous-standby failover, RPO/RTO, large datasets,
 object-store version/key alignment, all durable record families, or
