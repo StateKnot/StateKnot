@@ -141,6 +141,34 @@ observation. Application-level references, other Runs' uses, and live deletion
 eligibility require separate evidence. This profile adds no SQL migration.
 [Artifact recovery procedure](../artifact-storage.md#verify-artifacts-from-the-restored-inventory)
 
+## Managed Artifact publication
+
+Schema 43 reserves a publication on the versioned backend before writing its
+final object. The reservation binds the tenant, logical Artifact, causative Run
+and Journal event, registration and canonical reference digests, namespace and
+a UUIDv7 generation. The final key is unique to that generation. PostgreSQL
+serializes reservations and registry writes on the same tenant lock. Sample
+the database clock under that lock. An exact pending retry reuses the reserved
+key until its one-hour deadline, and an exact committed retry verifies the
+stored locator. An expired generation is retired when an exact replacement is
+reserved. Its key remains in the ledger.
+
+The trusted producer issues a conditional create outside the transaction and
+verifies the returned physical version and the complete bytes. PostgreSQL
+rejects unmanaged or stale v2 registrations and legacy registrations that
+conflict with a managed claim. It records the observed VersionId only after a
+successful registry insert in the same transaction as lineage. Runtime has
+permission to reserve through its function. Registry triggers own ledger
+updates. Deployments opting into managed publication require a versioned
+backend that supports exact reads.
+
+A delayed provider write can create an object for a retired generation. A
+collector must enumerate exact versions against the durable generation and
+independently verify legal holds, references, provider identity, and deletion
+authority. The publication deadline controls registration eligibility.
+[AWS conditional write behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html) ·
+[AWS exact-version deletion](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
+
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and
 check the latest policy and holds under the same authority. A purge requires a
@@ -151,7 +179,8 @@ also validate shared references and in-flight object publication. Any destructiv
 
 Migration 40 adds the retention tables and operator functions. Migration 41
 adds the runtime visibility function. Migration 42 adds the receipt table,
-recorder and exact receipt lookup. Restore and validate a populated backup
+recorder and exact receipt lookup. Migration 43 adds the Artifact publication
+ledger, reservation function and registry triggers. Restore and validate a populated backup
 before the maintenance window, drain all earlier writers,
 then apply the migrations and matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
@@ -168,6 +197,9 @@ grants. Qualify application visibility against the same migration and role
 profile, including submission retry and activity streaming. Qualify the
 schema 42 receipt on a populated schema 41 upgrade and the PostgreSQL 16 and 17
 restore path, including a stale source rejection and exact receipt recovery.
+Qualify managed Artifact publication on a populated schema 42 upgrade with
+concurrent exact reservations, expiry and generation replacement, old writer
+refusal, legacy replay and exact-version object verification.
 Qualify the complete archive and receipt path on live AWS with the approved
 locked object and independent reader. R2 exit also requires reference-aware
 bounded GC, crash recovery, backup compatibility and growth evidence.

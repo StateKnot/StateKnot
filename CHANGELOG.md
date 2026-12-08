@@ -12,6 +12,13 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Reserve a managed Artifact generation before final publication to versioned
+  storage. Schema 43 binds the exact request and provenance to its own key.
+  Retries recover a committed locator or use the active generation. An expired
+  generation remains tracked and cannot register a late object.
+  [Operator guide](docs/artifact-storage.md#managed-publication-on-a-versioned-backend) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#在已启用版本控制的后端使用受管发布).
+
 - Verify a retired Run's registered Artifact inventory and same-tenant parent
   closure in the original backup and isolated restore snapshots. The independent
   S3 reader checks the authenticated mapping to exact retained versions, including

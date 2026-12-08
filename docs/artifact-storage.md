@@ -127,6 +127,38 @@ its endpoint or bucket. Changing the backing bucket under the same namespace
 requires an integrity-preserving migration; otherwise allocate a new
 namespace.
 
+## Managed publication on a versioned backend
+
+Use `StateKnotArtifactStore::initialize_managed` with a migrated
+`PostgresStore` and a versioned backend. Keep each storage namespace bound to
+one physical backend. The startup probe requires conditional destination writes
+and a readable concrete version. Review the bucket permissions, multipart
+rules, and versioning before admitting traffic. [PostgreSQL deployment](postgresql-configuration.md#applying-schema-43-for-run-retention-and-artifact-publication)
+
+```rust,ignore
+let artifacts = StateKnotArtifactStore::initialize_managed(
+    objects, postgres, authorizer, namespace, options,
+)
+.await?;
+```
+
+The producer stages and validates the bytes, then reserves a final key in
+PostgreSQL before writing it. The key is under `stateknot/artifacts/v2/` and
+names a specific publication generation. An exact pending retry uses the same
+key until the one-hour database deadline. A retry after expiry uses a fresh
+key. PostgreSQL retains the earlier generation and refuses its later
+registration. Registration requires the current generation and the concrete
+provider VersionId verified by the trusted writer. The Artifact row, its
+lineage and the publication outcome commit together.
+
+When publication is interrupted, retry the exact request. If its registration
+committed, the producer verifies the saved object and returns the existing
+Artifact. This includes previously registered v1 objects. Versionless storage
+and custom registries can use the existing `initialize` profile. Keep automated
+lifecycle deletion off both final prefixes. An expired generation can still
+receive a delayed provider write. Version discovery and separately authorized
+cleanup must account for that outcome.
+
 ## Remote URL policy
 
 Text, structured JSON, inline bytes, and external URL parts are supported.

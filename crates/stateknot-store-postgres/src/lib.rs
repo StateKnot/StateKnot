@@ -37,7 +37,7 @@
 //! across node, model, tool, remote-agent, or human work.
 //!
 //! This pre-alpha slice assumes a trusted server-side pool. Do not distribute
-//! its database credentials to untrusted workers. The schema-42 trusted-server
+//! its database credentials to untrusted workers. The schema-43 trusted-server
 //! profile in `ops/trusted-role-profile.psql` separates migration, runtime and
 //! fairness-reservation credentials. Deployments that operate Run retention
 //! apply and audit `ops/run-retention-operator.psql` for the dedicated LOGIN.
@@ -60,7 +60,7 @@ pub use config::{
 pub use error::{ConfigurationError, StoreError};
 pub use model::{
     AdmissionOutcome, AgentAdmissionCommitOutcome, AgentSubmissionCommitOutcome, AppendOutcome,
-    ArtifactRegistration, ArtifactRegistrationOutcome, ArtifactStorageLocator,
+    ArtifactPublication, ArtifactRegistration, ArtifactRegistrationOutcome, ArtifactStorageLocator,
     BarrierCommitOutcome, CheckpointCommitOutcome, CheckpointLineagePage,
     CheckpointLineagePageSize, CheckpointPointer, CorruptionQuarantineContext,
     DelayedRetryScheduleOutcome, DueTimerPage, DueTimerPageCursor, ExpiredInterruptPage,

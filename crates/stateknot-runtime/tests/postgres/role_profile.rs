@@ -7,13 +7,16 @@ use super::*;
 use sqlx_core::{connection::ConnectOptions, query_as::query_as, raw_sql::raw_sql};
 use sqlx_postgres::{PgConnectOptions, PgExecutor, PgPool, PgPoolOptions, PgSslMode};
 use stateknot_core::{
-    AgentAdmission, AgentAdmissionIntent, GraphFrameEntryPlan, GraphSchemaValidator, JournalEvent,
-    JournalHead, NodeAttemptStatus, NodeTerminalOutput, SchedulerReservationId,
+    AgentAdmission, AgentAdmissionIntent, ArtifactId, ArtifactIdentity, ArtifactModality,
+    ArtifactName, ArtifactParents, ArtifactPresentation, ArtifactProvenance, ArtifactRef,
+    ArtifactRepresentation, GraphFrameEntryPlan, GraphSchemaValidator, JournalEvent, JournalHead,
+    NodeAttemptStatus, NodeTerminalOutput, RetentionClass, SchedulerReservationId,
 };
 use stateknot_store_postgres::{
-    AgentAdmissionCommitOutcome, GraphFrameBarrierCommitOutcome, GraphFrameEntryCommitOutcome,
-    GraphFrameReturnCommitOutcome, SchedulerFairnessPolicyRegistration,
-    SchedulerFairnessRetentionPolicy,
+    AgentAdmissionCommitOutcome, ArtifactPublication, ArtifactRegistration,
+    ArtifactRegistrationOutcome, ArtifactStorageLocator, GraphFrameBarrierCommitOutcome,
+    GraphFrameEntryCommitOutcome, GraphFrameReturnCommitOutcome,
+    SchedulerFairnessPolicyRegistration, SchedulerFairnessRetentionPolicy,
 };
 use std::num::NonZeroU32;
 
@@ -24,6 +27,16 @@ const RETENTION_METADATA: [&str; 3] = [
     "run_legal_holds",
     "run_retirements",
 ];
+const REWIND_ARTIFACT_PUBLICATION: &str = "
+    DROP TRIGGER artifact_publication_before_insert ON stateknot.artifacts;
+    DROP TRIGGER artifact_publication_after_insert ON stateknot.artifacts;
+    DROP FUNCTION stateknot.guard_artifact_publication_insert();
+    DROP FUNCTION stateknot.commit_artifact_publication_insert();
+    DROP FUNCTION stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid);
+    DROP FUNCTION stateknot.lock_artifact_publication_tenant(text);
+    DROP TABLE stateknot.artifact_publications;
+    DELETE FROM public._sqlx_migrations WHERE version=43;";
+const PUBLICATION_NAMESPACE: &str = "role-profile-artifacts";
 
 struct Fixture {
     admin: PgPool,
@@ -345,6 +358,38 @@ async fn run_archive_privileges(fixture: &Fixture) {
         "SELECT stateknot.retire_run('forbidden',NULL::uuid,NULL::uuid,0)",
     ] {
         denied(&fixture.archive_writer, sql).await;
+    }
+}
+
+async fn artifact_publication_privileges(fixture: &Fixture) {
+    for pool in [
+        &fixture.runtime,
+        &fixture.retention,
+        &fixture.operator,
+        &fixture.archive_writer,
+    ] {
+        for sql in [
+            "SELECT * FROM stateknot.artifact_publications LIMIT 0",
+            "INSERT INTO stateknot.artifact_publications (tenant_id) SELECT 'forbidden' WHERE false",
+            "UPDATE stateknot.artifact_publications SET expires_at=expires_at WHERE false",
+            "DELETE FROM stateknot.artifact_publications WHERE false",
+            "TRUNCATE stateknot.artifact_publications",
+            "SELECT stateknot.lock_artifact_publication_tenant('forbidden')",
+        ] {
+            denied(pool, sql).await;
+        }
+    }
+    for pool in [
+        &fixture.retention,
+        &fixture.operator,
+        &fixture.archive_writer,
+    ] {
+        denied(
+            pool,
+            "SELECT * FROM stateknot.reserve_artifact_publication(
+                'forbidden',NULL::uuid,NULL::uuid,NULL::uuid,NULL::bytea,NULL::bytea,'denied',NULL::uuid)",
+        )
+        .await;
     }
 }
 
@@ -1472,8 +1517,12 @@ async fn qualify_populated_archive_upgrade(fixture: &Fixture, tenant_id: &Tenant
     let prior_run = retention_run_snapshot(&fixture.owner, tenant_id, run_id).await;
 
     // Reconstruct the exact earlier schema in the disposable, populated fixture.
-    // Schema 42 added the empty receipt ledger and its associated routines.
+    // Schemas 42 and 43 added empty ledgers and their associated routines.
     let mut tx = fixture.owner.begin().await.unwrap();
+    raw_sql(REWIND_ARTIFACT_PUBLICATION)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let receipts: i64 = query_scalar("SELECT count(*) FROM stateknot.run_archive_receipts")
         .fetch_one(&mut *tx)
         .await
@@ -1758,6 +1807,357 @@ async fn concurrently_disable_archive_policy(fixture: &Fixture, input: &ArchiveR
     );
 }
 
+fn publication_artifact(tenant_id: &TenantId, run_id: RunId, event_id: EventId) -> ArtifactRef {
+    let owner = PrincipalIdentity::new(
+        "https://issuer.example.com/stateknot".parse().unwrap(),
+        "role-profile-artifacts".parse().unwrap(),
+    );
+    ArtifactRef::new(
+        ArtifactIdentity::new(tenant_id.clone(), ArtifactId::generate()),
+        ArtifactPresentation::new(ArtifactName::new("artifact.txt").unwrap(), None),
+        ArtifactRepresentation::new(
+            "text/plain".parse().unwrap(),
+            ArtifactModality::Text,
+            ByteCount::new(4),
+            Digest::sha256(b"body"),
+            None,
+        )
+        .unwrap(),
+        ContentMetadata::untrusted(
+            ContentSource::Artifact,
+            SecurityLabel::new("external/a2a").unwrap(),
+        ),
+        RetentionClass::new("standard").unwrap(),
+        ArtifactProvenance::new(owner, None, run_id, event_id),
+        ArtifactParents::empty(),
+    )
+    .unwrap()
+}
+
+fn publication_registration(
+    artifact: &ArtifactRef,
+    registration_key: Digest,
+    object_key: String,
+    version: &str,
+) -> ArtifactRegistration {
+    let locator = ArtifactStorageLocator::new(
+        PUBLICATION_NAMESPACE,
+        object_key,
+        Some(version.to_owned()),
+        None,
+    )
+    .unwrap();
+    ArtifactRegistration::new(registration_key, artifact.clone(), locator)
+}
+
+async fn insert_artifact_as_runtime(
+    runtime: &PgPool,
+    registration: &ArtifactRegistration,
+) -> Result<Value, sqlx_core::error::Error> {
+    let artifact = registration.artifact();
+    let identity = artifact.identity();
+    let bytes = serde_json_canonicalizer::to_vec(artifact).unwrap();
+    let locator = registration.locator();
+    query_scalar(
+        "INSERT INTO stateknot.artifacts
+            (tenant_id,artifact_id,registration_key_digest,artifact_ref_digest,artifact_ref_bytes,
+             content_byte_length,content_digest,provenance_run_id,provenance_event_id,
+             storage_namespace,object_key,object_version,registered_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())
+         RETURNING to_jsonb(artifacts)",
+    )
+    .bind(identity.tenant_id().as_str())
+    .bind(*identity.artifact_id().as_uuid())
+    .bind(registration.registration_key().as_bytes())
+    .bind(Digest::sha256(&bytes).as_bytes())
+    .bind(&bytes)
+    .bind(i64::try_from(artifact.representation().byte_length().get()).unwrap())
+    .bind(artifact.representation().digest().as_bytes())
+    .bind(*artifact.provenance().run_id().as_uuid())
+    .bind(*artifact.provenance().event_id().as_uuid())
+    .bind(locator.storage_namespace())
+    .bind(locator.object_key())
+    .bind(locator.object_version())
+    .fetch_one(runtime)
+    .await
+}
+
+async fn publication_upgrade_rows(owner: &PgPool, artifact: &ArtifactRef) -> Value {
+    query_scalar(
+        "SELECT jsonb_build_array(
+           (SELECT to_jsonb(a) FROM stateknot.artifacts a WHERE tenant_id=$1 AND artifact_id=$2),
+           (SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id)
+            FROM stateknot.run_archive_receipts r WHERE tenant_id=$1 AND run_id=$3)
+         )",
+    )
+    .bind(artifact.identity().tenant_id().as_str())
+    .bind(*artifact.identity().artifact_id().as_uuid())
+    .bind(*artifact.provenance().run_id().as_uuid())
+    .fetch_one(owner)
+    .await
+    .unwrap()
+}
+
+async fn qualify_populated_publication_upgrade(
+    fixture: &Fixture,
+    store: &PostgresStore,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    event_id: EventId,
+) {
+    const LEDGER: &str = "SELECT jsonb_agg(jsonb_build_array(version,encode(checksum,'hex'),success) ORDER BY version) FROM public._sqlx_migrations WHERE version<=42";
+    const PUBLICATION_COUNT: &str = "SELECT count(*) FROM stateknot.artifact_publications";
+    let mut tx = fixture.owner.begin().await.unwrap();
+    let publications: i64 = query_scalar(PUBLICATION_COUNT)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(publications, 0);
+    raw_sql(REWIND_ARTIFACT_PUBLICATION)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let version: i64 = query_scalar("SELECT max(version) FROM public._sqlx_migrations")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(version, 42);
+    tx.commit().await.unwrap();
+    let ledger: Value = query_scalar(LEDGER)
+        .fetch_one(&fixture.owner)
+        .await
+        .unwrap();
+    assert_eq!(ledger.as_array().unwrap().len(), 42);
+    assert_eq!(ledger[41][0], 42);
+    let legacy = publication_artifact(tenant_id, run_id, event_id);
+    let registration = publication_registration(
+        &legacy,
+        Digest::sha256(b"schema 42 artifact"),
+        format!("stateknot/artifacts/v1/{}", legacy.identity().artifact_id()),
+        "schema-42-object-version",
+    );
+    Box::pin(insert_artifact_as_runtime(&fixture.runtime, &registration))
+        .await
+        .unwrap();
+    let original = publication_upgrade_rows(&fixture.owner, &legacy).await;
+    assert!(original[0].is_object());
+    assert!(!original[1].as_array().unwrap().is_empty());
+
+    let owner_url = fixture.owner.connect_options().to_url_lossy();
+    for _ in 0..2 {
+        PostgresStore::migrate_database(owner_url.as_str(), options())
+            .await
+            .unwrap();
+    }
+    fixture.profile(true).await.unwrap();
+    assert_eq!(
+        query_scalar::<_, Value>(LEDGER)
+            .fetch_one(&fixture.owner)
+            .await
+            .unwrap(),
+        ledger
+    );
+    assert_eq!(
+        publication_upgrade_rows(&fixture.owner, &legacy).await,
+        original
+    );
+    let recovered = Box::pin(store.reserve_artifact_publication(
+        registration.registration_key(),
+        &legacy,
+        PUBLICATION_NAMESPACE,
+    ))
+    .await
+    .unwrap();
+    let ArtifactPublication::Registered(recovered) = recovered else {
+        panic!("the upgraded legacy artifact must retain its original registration");
+    };
+    assert_eq!(recovered.registration(), &registration);
+    assert_eq!(
+        query_scalar::<_, i64>(PUBLICATION_COUNT)
+            .fetch_one(&fixture.owner)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[allow(clippy::too_many_lines)]
+async fn qualify_artifact_publication(
+    fixture: &Fixture,
+    store: &PostgresStore,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    event_id: EventId,
+) {
+    Box::pin(qualify_populated_publication_upgrade(
+        fixture, store, tenant_id, run_id, event_id,
+    ))
+    .await;
+    let artifact = publication_artifact(tenant_id, run_id, event_id);
+    let artifact_id = artifact.identity().artifact_id();
+    let registration_key = Digest::sha256(b"managed publication in role fixture");
+    let tenant_digest = Digest::sha256(tenant_id.as_str().as_bytes()).to_string();
+    let tenant_hash = tenant_digest.strip_prefix("sha256:").unwrap();
+    let prefix = format!("stateknot/artifacts/v2/{tenant_hash}/{artifact_id}/");
+    let unreserved = publication_registration(
+        &artifact,
+        registration_key,
+        format!("{prefix}{}", uuid::Uuid::now_v7()),
+        "unreserved-version",
+    );
+    assert_retention_error(
+        Box::pin(insert_artifact_as_runtime(&fixture.runtime, &unreserved)).await,
+        "55000",
+    );
+
+    let reserve =
+        || store.reserve_artifact_publication(registration_key, &artifact, PUBLICATION_NAMESPACE);
+    let mut gate = fixture.owner.begin().await.unwrap();
+    query("SELECT stateknot.lock_artifact_publication_tenant($1)")
+        .bind(tenant_id.as_str())
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    let (first, retry, ()) = tokio::join!(
+        Box::pin(reserve()),
+        Box::pin(reserve()),
+        release_concurrent_publications(fixture, gate),
+    );
+    let (ArtifactPublication::Reserved(first_key), ArtifactPublication::Reserved(retry_key)) =
+        (first.unwrap(), retry.unwrap())
+    else {
+        panic!("concurrent exact reservations must return the existing publication key");
+    };
+    assert_eq!(first_key, retry_key);
+    assert!(first_key.starts_with(&prefix));
+    let old = publication_registration(&artifact, registration_key, first_key, "late-version");
+    let legacy = publication_registration(
+        &artifact,
+        registration_key,
+        format!("stateknot/artifacts/v1/{artifact_id}"),
+        "legacy-version",
+    );
+    assert_retention_error(
+        Box::pin(insert_artifact_as_runtime(&fixture.runtime, &legacy)).await,
+        "55000",
+    );
+    assert!(matches!(
+        Box::pin(store.reserve_artifact_publication(
+            Digest::sha256(b"conflicting registration key"),
+            &artifact,
+            PUBLICATION_NAMESPACE,
+        ))
+        .await,
+        Err(StoreError::ArtifactRegistrationConflict)
+    ));
+
+    // Advance this isolated fixture's uncommitted reservation past the
+    // database deadline while keeping its required one-hour duration.
+    let expired = query(
+        "UPDATE stateknot.artifact_publications
+         SET started_at=started_at - interval '2 hours', expires_at=expires_at - interval '2 hours'
+         WHERE tenant_id=$1 AND artifact_id=$2 AND committed_at IS NULL AND retired_at IS NULL",
+    )
+    .bind(tenant_id.as_str())
+    .bind(*artifact_id.as_uuid())
+    .execute(&fixture.owner)
+    .await
+    .unwrap();
+    assert_eq!(expired.rows_affected(), 1);
+    assert!(matches!(
+        Box::pin(store.register_artifact(old.clone())).await,
+        Err(StoreError::ArtifactPublicationUnavailable)
+    ));
+    let ArtifactPublication::Reserved(next_key) = Box::pin(reserve()).await.unwrap() else {
+        panic!("an expired uncommitted intent must be replaced");
+    };
+    assert_ne!(next_key, old.locator().object_key());
+    assert!(next_key.starts_with(&prefix));
+    assert!(matches!(
+        Box::pin(store.register_artifact(old)).await,
+        Err(StoreError::ArtifactPublicationUnavailable)
+    ));
+
+    let current =
+        publication_registration(&artifact, registration_key, next_key, "current-version");
+    let committed = Box::pin(store.register_artifact(current.clone()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        committed,
+        ArtifactRegistrationOutcome::Registered(_)
+    ));
+    let ArtifactPublication::Registered(recovered) = Box::pin(reserve()).await.unwrap() else {
+        panic!("a lost acknowledgement must recover the committed registration");
+    };
+    assert_eq!(&*recovered, committed.stored());
+    let replay = Box::pin(store.register_artifact(current)).await.unwrap();
+    assert!(matches!(replay, ArtifactRegistrationOutcome::Idempotent(_)));
+    assert_eq!(replay.stored(), committed.stored());
+    let observations: Vec<(bool, Option<String>)> = query_as(
+        "SELECT retired_at IS NOT NULL, committed_version
+         FROM stateknot.artifact_publications WHERE tenant_id=$1 AND artifact_id=$2
+         ORDER BY started_at",
+    )
+    .bind(tenant_id.as_str())
+    .bind(*artifact_id.as_uuid())
+    .fetch_all(&fixture.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        observations,
+        [(true, None), (false, Some("current-version".to_owned()))]
+    );
+}
+
+async fn release_concurrent_publications(
+    fixture: &Fixture,
+    gate: sqlx_core::transaction::Transaction<'_, sqlx_postgres::Postgres>,
+) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting: i64 = query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+                 WHERE a.datname=current_database() AND a.usename::text=$1
+                   AND l.locktype='advisory' AND NOT l.granted",
+            )
+            .bind(&fixture.names[1])
+            .fetch_one(&fixture.owner)
+            .await
+            .unwrap();
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("both runtime reservations must wait on the tenant publication lock");
+    gate.commit().await.unwrap();
+}
+
+async fn qualify_retirement_extensions(
+    fixture: &Fixture,
+    store: &PostgresStore,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    retirement: uuid::Uuid,
+    event_id: EventId,
+) {
+    Box::pin(qualify_populated_archive_upgrade(
+        fixture, tenant_id, run_id,
+    ))
+    .await;
+    Box::pin(check_archive_receipt(
+        fixture, tenant_id, run_id, retirement,
+    ))
+    .await;
+    Box::pin(qualify_artifact_publication(
+        fixture, store, tenant_id, run_id, event_id,
+    ))
+    .await;
+}
+
 async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     let operator = &fixture.operator;
     // Use the ordinary successful graph created with the standalone runtime LOGIN above.
@@ -1813,12 +2213,13 @@ async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     let head = original.journal_head().unwrap();
     assert_eq!(receipt["journal_sequence"], head.sequence().get());
     assert_eq!(receipt["journal_event_id"], head.event_id().to_string());
-    Box::pin(qualify_populated_archive_upgrade(
-        fixture, &tenant_id, run_id,
-    ))
-    .await;
-    Box::pin(check_archive_receipt(
-        fixture, &tenant_id, run_id, operation,
+    Box::pin(qualify_retirement_extensions(
+        fixture,
+        store,
+        &tenant_id,
+        run_id,
+        operation,
+        head.event_id(),
     ))
     .await;
     assert_eq!(
@@ -1864,6 +2265,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     privilege_rejections(&fixture).await;
     run_retention_privileges(&fixture).await;
     run_archive_privileges(&fixture).await;
+    artifact_publication_privileges(&fixture).await;
     drift_is_rejected(&fixture).await;
     let store = PostgresStore::connect(&fixture.runtime_url, options())
         .await
@@ -1921,16 +2323,14 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 42);
+    assert_eq!(schema_version, 43);
     store.close().await;
     fixture.cleanup().await;
     emit_role_profile_evidence(schema_version, &version);
 }
 
 fn emit_role_profile_evidence(schema_version: i64, version: &str) {
-    println!(
-        "\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={}",
-        json!({
+    let mut evidence = json!({
             "profile":"trusted-server-roles-v1","schema":schema_version,"postgres":version,
             "separate_login_connections":true,"owner_is_non_superuser":true,
             "effective_acl_audit":true,"privilege_rejections":true,"drift_rejected":true,
@@ -1963,8 +2363,10 @@ fn emit_role_profile_evidence(schema_version: i64, version: &str) {
         "populated_reapply":true,
         "isolated_retention":true,"fixture_cleaned":true,
             "invariants":"passed"
-        })
-    );
+    });
+    evidence["artifact_publication_fencing"] = Value::Bool(true);
+    evidence["artifact_publication_populated_schema42_upgrade"] = Value::Bool(true);
+    println!("\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={evidence}");
 }
 
 // A real standalone runtime LOGIN owns every scoped registration/resolution.

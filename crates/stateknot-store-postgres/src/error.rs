@@ -179,6 +179,9 @@ pub enum StoreError {
     /// An artifact identity, idempotency key, or object locator already owns another record.
     #[error("artifact registration conflicts with durable registry evidence")]
     ArtifactRegistrationConflict,
+    /// The managed Artifact registration has no current matching publication authority.
+    #[error("managed artifact publication is no longer current")]
+    ArtifactPublicationUnavailable,
     /// A direct artifact parent does not already exist in the same tenant.
     #[error("artifact parent was not found in the tenant registry")]
     ArtifactParentNotFound,

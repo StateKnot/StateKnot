@@ -110,6 +110,25 @@ impl fmt::Debug for ArtifactStorageLocator {
     }
 }
 
+/// Durable outcome of reserving a managed Artifact publication.
+#[derive(Clone, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ArtifactPublication {
+    /// A prior commit owns the exact private locator. Verify its bytes before replaying success.
+    Registered(Box<StoredArtifact>),
+    /// The current generation's private object key. Create it conditionally and verify the version.
+    Reserved(String),
+}
+
+impl fmt::Debug for ArtifactPublication {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registered(_) => formatter.write_str("ArtifactPublication::Registered"),
+            Self::Reserved(_) => formatter.write_str("ArtifactPublication::Reserved"),
+        }
+    }
+}
+
 /// Exact immutable input for one idempotent artifact registration.
 #[derive(Clone, Eq, PartialEq)]
 pub struct ArtifactRegistration {

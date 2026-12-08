@@ -1,6 +1,6 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema-42 trusted-server ACL profiles. Apply and audit use the same grants.
+-- Schema-43 trusted-server ACL profiles. Apply and audit use the same grants.
 -- Execute in one transaction with search_path=pg_catalog (see .psql wrapper).
 DO $profile$
 DECLARE
@@ -27,10 +27,17 @@ DECLARE
     )::oid;
     archive_read_routine constant oid := to_regprocedure('stateknot.get_run_archive_receipt(text,uuid)')::oid;
     archive_writer_routines constant oid[] := ARRAY[archive_record_routine,archive_read_routine];
-    archive_receipt_table constant text := 'run_archive_receipts';
+    protected_tables constant text[] := ARRAY['artifact_publications','run_archive_receipts'];
     visibility_routine constant oid := to_regprocedure('stateknot.run_is_retired(text,uuid)')::oid;
+    publication_reserve constant oid := to_regprocedure(
+        'stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid)'
+    )::oid;
+    publication_guard constant oid := to_regprocedure('stateknot.guard_artifact_publication_insert()')::oid;
+    publication_commit constant oid := to_regprocedure('stateknot.commit_artifact_publication_insert()')::oid;
+    publication_lock constant oid := to_regprocedure('stateknot.lock_artifact_publication_tenant(text)')::oid;
+    publication_definers constant oid[] := ARRAY[publication_reserve,publication_guard,publication_commit];
     tables text[] := ARRAY[
-        'agent_admissions', 'agent_submission_keys', 'artifact_parents', 'artifacts',
+        'agent_admissions', 'agent_submission_keys', 'artifact_parents', 'artifact_publications', 'artifacts',
         'child_run_budget_accounts', 'child_run_cancellation_receipts', 'child_run_cancellations',
         'child_run_join_bindings', 'child_run_join_consumptions', 'child_run_joins',
         'child_run_ownership', 'child_run_settlements', 'child_run_terminals',
@@ -140,14 +147,14 @@ BEGIN
         END IF;
     END LOOP;
     IF (SELECT array_agg(version ORDER BY version) FROM public._sqlx_migrations WHERE success)
-       IS DISTINCT FROM ARRAY(SELECT generate_series(1,42)::bigint)
-       OR (SELECT count(*) FROM public._sqlx_migrations) <> 42 THEN
-        RAISE EXCEPTION 'profile requires exact schema version 42';
+       IS DISTINCT FROM ARRAY(SELECT generate_series(1,43)::bigint)
+       OR (SELECT count(*) FROM public._sqlx_migrations) <> 43 THEN
+        RAISE EXCEPTION 'profile requires exact schema version 43';
     END IF;
     SELECT array_agg(relname::text ORDER BY relname COLLATE "C") INTO actual_tables
       FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relkind IN ('r','p','v','m','f','S');
     IF actual_tables IS DISTINCT FROM tables THEN
-        RAISE EXCEPTION 'profile table inventory does not match schema 42';
+        RAISE EXCEPTION 'profile table inventory does not match schema 43';
     END IF;
     IF array_position(operator_routines,NULL::oid) IS NOT NULL
        OR EXISTS (
@@ -173,12 +180,41 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'profile requires the exact Run retirement visibility function';
     END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_class WHERE oid=to_regclass('stateknot.artifact_publications') AND relkind='r'
+    ) OR NOT EXISTS (
+        SELECT FROM pg_proc WHERE oid=publication_reserve
+          AND prokind='f' AND prosecdef AND provolatile='v' AND proretset
+          AND prorettype='record'::regtype AND proconfig=ARRAY['search_path=pg_catalog']
+          AND proallargtypes[9:10]=ARRAY['text'::regtype::oid,'boolean'::regtype::oid]
+          AND proargmodes[9:10]=ARRAY['t'::"char",'t'::"char"]
+          AND proargnames[9:10]=ARRAY['object_key','is_registered']
+    ) OR (SELECT count(*) FROM pg_proc WHERE oid IN (publication_guard,publication_commit)
+          AND prokind='f' AND prosecdef AND provolatile='v' AND NOT proretset
+          AND prorettype='trigger'::regtype AND proconfig=ARRAY['search_path=pg_catalog']) <> 2
+      OR NOT EXISTS (
+        SELECT FROM pg_proc WHERE oid=publication_lock
+          AND prokind='f' AND NOT prosecdef AND provolatile='v' AND NOT proretset
+          AND prorettype='void'::regtype AND proconfig=ARRAY['search_path=pg_catalog']
+    ) THEN
+        RAISE EXCEPTION 'profile requires the schema-43 Artifact publication table and functions';
+    END IF;
+    -- pg_trigger.tgtype combines the ROW (1), BEFORE (2), and INSERT (4) flags.
+    IF (SELECT count(*) FROM pg_trigger
+         WHERE tgrelid=to_regclass('stateknot.artifacts')
+           AND NOT tgisinternal AND tgenabled IN ('O','A')
+           AND tgconstraint=0 AND tgqual IS NULL AND tgnargs=0
+           AND ((tgname='artifact_publication_before_insert' AND tgfoid=publication_guard AND tgtype=7)
+                OR (tgname='artifact_publication_after_insert' AND tgfoid=publication_commit AND tgtype=5))) <> 2 THEN
+        RAISE EXCEPTION 'profile requires both enabled Artifact publication insert triggers';
+    END IF;
     IF EXISTS (SELECT FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relowner<>owner_id)
        OR EXISTS (
            SELECT FROM pg_proc WHERE pronamespace='stateknot'::regnamespace
              AND (proowner<>owner_id
                   OR (prosecdef AND oid<>visibility_routine
-                      AND NOT oid=ANY(operator_routines) AND NOT oid=ANY(archive_writer_routines)))
+                      AND NOT oid=ANY(operator_routines) AND NOT oid=ANY(archive_writer_routines)
+                      AND NOT oid=ANY(publication_definers)))
        ) THEN
         RAISE EXCEPTION 'profile requires owner-controlled objects and only allowlisted definer functions';
     END IF;
@@ -206,10 +242,10 @@ BEGIN
         END LOOP;
         EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stateknot FROM PUBLIC,%I,%I',runtime_name,retention_name);
         EXECUTE format('GRANT EXECUTE ON FUNCTION stateknot.is_uuid_v7(uuid),
-            stateknot.run_is_retired(text,uuid) TO %I',runtime_name);
+            stateknot.run_is_retired(text,uuid), %s TO %I',publication_reserve::regprocedure,runtime_name);
         EXECUTE format('GRANT SELECT ON public._sqlx_migrations TO %I,%I',runtime_name,retention_name);
         FOREACH table_name IN ARRAY tables LOOP
-            IF NOT table_name=ANY(operator_tables) AND table_name<>archive_receipt_table THEN
+            IF NOT table_name=ANY(operator_tables) AND NOT table_name=ANY(protected_tables) THEN
                 EXECUTE format('GRANT SELECT,INSERT ON stateknot.%I TO %I',table_name,runtime_name);
             END IF;
         END LOOP;
@@ -322,7 +358,7 @@ BEGIN
         FOR relation IN
             SELECT c.oid,c.relname,
                    n.nspname='stateknot' AND c.relname=ANY(operator_tables) AS retention_metadata,
-                   n.nspname='stateknot' AND c.relname=archive_receipt_table AS archive_metadata
+                   n.nspname='stateknot' AND c.relname=ANY(protected_tables) AS protected_metadata
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE (n.nspname='stateknot' AND c.relkind='r') OR c.oid='public._sqlx_migrations'::regclass
                OR ((is_operator OR is_archive_writer) AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
@@ -330,7 +366,7 @@ BEGIN
         LOOP
             FOREACH privilege IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
                 allowed := CASE
-                    WHEN is_archive_writer OR relation.archive_metadata THEN false
+                    WHEN is_archive_writer OR relation.protected_metadata THEN false
                     WHEN is_operator THEN relation.retention_metadata AND privilege='SELECT'
                     WHEN relation.retention_metadata THEN false
                     WHEN relation.relname='_sqlx_migrations' THEN privilege='SELECT'
@@ -348,7 +384,7 @@ BEGIN
             FOR col IN SELECT attnum,attname FROM pg_attribute WHERE attrelid=relation.oid AND attnum>0 AND NOT attisdropped LOOP
                 FOREACH privilege IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES'] LOOP
                     allowed := CASE
-                        WHEN is_archive_writer OR relation.archive_metadata THEN false
+                        WHEN is_archive_writer OR relation.protected_metadata THEN false
                         WHEN is_operator THEN relation.retention_metadata AND privilege='SELECT'
                         WHEN relation.retention_metadata THEN false
                         WHEN relation.relname='_sqlx_migrations' THEN privilege='SELECT'
@@ -380,7 +416,7 @@ BEGIN
                 WHEN is_archive_writer THEN routine.oid=ANY(archive_writer_routines)
                 WHEN is_operator THEN routine.oid=ANY(operator_routines)
                 ELSE is_runtime AND routine.oid IN ('stateknot.is_uuid_v7(uuid)'::regprocedure::oid,
-                                                    visibility_routine)
+                                                    visibility_routine,publication_reserve)
             END;
             IF has_function_privilege(principal.oid,routine.oid,'EXECUTE') <> allowed
                OR has_function_privilege(principal.oid,routine.oid,'EXECUTE WITH GRANT OPTION') THEN
@@ -388,5 +424,23 @@ BEGIN
             END IF;
         END LOOP;
     END LOOP;
+    -- Independent backup readers may have explicit SELECT without grant option.
+    -- The configured principals were audited above, and PUBLIC is always denied.
+    IF EXISTS (
+        SELECT FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) acl
+        WHERE c.oid='stateknot.artifact_publications'::regclass AND acl.grantee<>owner_id
+          AND (acl.grantee=0 OR acl.privilege_type<>'SELECT' OR acl.is_grantable)
+    ) OR EXISTS (
+        SELECT FROM pg_attribute a CROSS JOIN LATERAL aclexplode(a.attacl) acl
+        WHERE a.attrelid='stateknot.artifact_publications'::regclass AND acl.grantee<>owner_id
+          AND (acl.grantee=0 OR acl.privilege_type<>'SELECT' OR acl.is_grantable)
+    ) OR EXISTS (
+        SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',owner_id))) acl
+        WHERE p.oid IN (publication_reserve,publication_guard,publication_commit,publication_lock)
+          AND acl.grantee<>owner_id
+          AND NOT (p.oid=publication_reserve AND acl.grantee=runtime_id AND NOT acl.is_grantable)
+    ) THEN
+        RAISE EXCEPTION 'unexpected direct privilege on the Artifact publication boundary';
+    END IF;
 END
 $profile$;
