@@ -209,6 +209,15 @@ pub enum StoreError {
     /// The durable fairness reservation sequence reached its supported ceiling.
     #[error("scheduler fairness reservation sequence is exhausted")]
     SchedulerFairnessSequenceExhausted,
+    /// No eligible retirement marker owns the current Run boundary.
+    #[error("retired Run backup evidence is unavailable")]
+    RetiredRunBackupUnavailable,
+    /// Verifying the Run history or authority exceeded the caller's record limit.
+    #[error("retired Run backup verification reached its record limit")]
+    RetiredRunBackupLimit,
+    /// The observed restored Run differs from its saved source evidence.
+    #[error("restored Run does not match its backup evidence")]
+    RetiredRunBackupMismatch,
     /// No run exists inside the supplied tenant boundary.
     #[error("run was not found in the tenant boundary")]
     RunNotFound,

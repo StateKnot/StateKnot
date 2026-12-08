@@ -1,16 +1,17 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Isolated logical backup/restore drill for a real consumed child Join.
+//! Isolated logical backup/restore drill for a consumed child Join and a retired Run.
 
 use super::*;
 use crate::commit_proxy::loopback_target;
 use sqlx_core::{connection::ConnectOptions, query::query, query_scalar::query_scalar};
-use sqlx_postgres::PgConnectOptions;
+use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use stateknot_core::ChildRunKey;
-use stateknot_store_postgres::JournalPage;
+use stateknot_store_postgres::{JournalPage, RetiredRunBackupEvidence};
 use std::{
     io::Write,
+    num::NonZeroU32,
     process::{Command, Stdio},
 };
 
@@ -125,13 +126,14 @@ fn require_container() -> Option<String> {
     Some(container)
 }
 
-fn dump(container: &str, database: &str) -> Vec<u8> {
+fn dump(container: &str, database: &str, snapshot: &str) -> Vec<u8> {
     let output = Command::new("docker")
         .args([
             "exec",
             container,
             "pg_dump",
             "--format=custom",
+            &format!("--snapshot={snapshot}"),
             "--no-owner",
             "--no-acl",
             "--username=postgres",
@@ -312,6 +314,92 @@ pub(super) async fn replay_consumed_join(restored: &PostgresStore, key: &ChildRu
     );
 }
 
+async fn mark_run_retired(admin: &PgPool, tenant: &TenantId, run: RunId) {
+    let policy_revision: i64 = query_scalar(
+        "SELECT policy.revision FROM stateknot.put_run_retention_policy($1,$2,0,0) policy",
+    )
+    .bind(tenant.as_str())
+    .bind(uuid::Uuid::now_v7())
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    assert_eq!(policy_revision, 1);
+    let operation = uuid::Uuid::now_v7();
+    let recorded_operation: uuid::Uuid =
+        query_scalar("SELECT receipt.operation_id FROM stateknot.retire_run($1,$2,$3,$4) receipt")
+            .bind(tenant.as_str())
+            .bind(*run.as_uuid())
+            .bind(operation)
+            .bind(policy_revision)
+            .fetch_one(admin)
+            .await
+            .unwrap();
+    assert_eq!(recorded_operation, operation);
+}
+
+async fn place_late_hold(admin: &PgPool, tenant: &TenantId, run: RunId) {
+    let hold = uuid::Uuid::now_v7();
+    let recorded_hold: uuid::Uuid = tokio::time::timeout(
+        Duration::from_secs(10),
+        query_scalar(
+            "SELECT receipt.hold_id FROM stateknot.place_run_legal_hold($1,$2,$3) receipt",
+        )
+        .bind(tenant.as_str())
+        .bind(*run.as_uuid())
+        .bind(hold)
+        .fetch_one(admin),
+    )
+    .await
+    .expect("exported read-only snapshot must allow an independent hold commit")
+    .unwrap();
+    assert_eq!(recorded_hold, hold);
+    assert_eq!(legal_hold_count(admin, tenant, run).await, 1);
+}
+
+async fn legal_hold_count(admin: &PgPool, tenant: &TenantId, run: RunId) -> i64 {
+    query_scalar(
+        "SELECT count(*) FROM stateknot.run_legal_holds WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+async fn verify_retired_restore(
+    restored: &PostgresStore,
+    expected: &RetiredRunBackupEvidence,
+    original_journal: &JournalPage,
+    maximum_records: NonZeroU32,
+) {
+    restored
+        .verify_retired_run_backup(expected, maximum_records)
+        .await
+        .unwrap();
+    assert_eq!(
+        journal(restored, expected.tenant_id(), expected.run_id()).await,
+        *original_journal
+    );
+    let mut serialized = serde_json::to_value(expected).unwrap();
+    serialized["authority_digest"] = json!(Digest::sha256(b"incorrect retirement evidence"));
+    let altered: RetiredRunBackupEvidence = serde_json::from_value(serialized.clone()).unwrap();
+    assert!(matches!(
+        restored
+            .verify_retired_run_backup(&altered, maximum_records)
+            .await,
+        Err(StoreError::RetiredRunBackupMismatch)
+    ));
+    assert!(
+        serialized
+            .as_object_mut()
+            .unwrap()
+            .remove("authority_digest")
+            .is_some()
+    );
+    assert!(serde_json::from_value::<RetiredRunBackupEvidence>(serialized).is_err());
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn consumed_child_join_survives_isolated_backup_restore() {
@@ -353,9 +441,71 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
     let before = Box::pin(snapshot(&source, &key, attempt_id)).await;
     assert!(!before.join["consumed"].is_null());
     assert!(!before.result.is_null());
+
+    let source_admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&source_url)
+        .await
+        .unwrap();
+    let (tenant_id, run_id) = Box::pin(crate::ordinary_root::qualify_trusted_graph_with_store(
+        &source,
+        "backup-restore-retired-run",
+    ))
+    .await;
+    let original_journal = journal(&source, &tenant_id, run_id).await;
+    let maximum_records = NonZeroU32::new(100).unwrap();
+    assert!(matches!(
+        source
+            .begin_retired_run_backup(&tenant_id, run_id, maximum_records)
+            .await,
+        Err(StoreError::RetiredRunBackupUnavailable)
+    ));
+    mark_run_retired(&source_admin, &tenant_id, run_id).await;
+    assert!(matches!(
+        source
+            .begin_retired_run_backup(
+                &tenant("unrelated-retirement-tenant"),
+                run_id,
+                maximum_records
+            )
+            .await,
+        Err(StoreError::RetiredRunBackupUnavailable)
+    ));
+    assert!(matches!(
+        source
+            .begin_retired_run_backup(&tenant_id, run_id, NonZeroU32::MIN)
+            .await,
+        Err(StoreError::RetiredRunBackupLimit)
+    ));
+
+    let exported = source
+        .begin_retired_run_backup(&tenant_id, run_id, maximum_records)
+        .await
+        .unwrap();
+    let retired_evidence = exported.evidence().clone();
+    assert_eq!(retired_evidence.tenant_id(), &tenant_id);
+    assert_eq!(retired_evidence.run_id(), run_id);
+    assert_eq!(
+        retired_evidence.first_head(),
+        &original_journal.events().first().unwrap().head()
+    );
+    assert_eq!(
+        retired_evidence.last_head(),
+        &original_journal.next_cursor().unwrap()
+    );
+    // The later commit distinguishes the imported dump from a fresh live snapshot.
+    place_late_hold(&source_admin, &tenant_id, run_id).await;
+    assert!(matches!(
+        source
+            .verify_retired_run_backup(&retired_evidence, maximum_records)
+            .await,
+        Err(StoreError::RetiredRunBackupMismatch)
+    ));
+    let archive = dump(&container, &source_name, exported.snapshot_id());
+    exported.finish().await.unwrap();
+    source_admin.close().await;
     source.close().await;
 
-    let archive = dump(&container, &source_name);
     let archive_digest = Digest::sha256(&archive);
     restore(&container, &target_name, &archive);
     let restored = PostgresStore::connect(&target_url, options).await.unwrap();
@@ -368,6 +518,23 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
         Err(StoreError::RunNotFound)
     ));
     Box::pin(replay_consumed_join(&restored, &key)).await;
+    Box::pin(verify_retired_restore(
+        &restored,
+        &retired_evidence,
+        &original_journal,
+        maximum_records,
+    ))
+    .await;
+    let restored_admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&target_url)
+        .await
+        .unwrap();
+    assert_eq!(
+        legal_hold_count(&restored_admin, &tenant_id, run_id).await,
+        0
+    );
+    restored_admin.close().await;
     restored.close().await;
     drop_database(&pool, &target_name).await;
     drop_database(&pool, &source_name).await;
@@ -388,6 +555,19 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
             "postgres": version,
             "os": std::env::consts::OS,
             "arch": std::env::consts::ARCH
+        })
+    );
+    println!(
+        "\nSTATEKNOT_RETIRED_RUN_BACKUP_RESTORE_EVIDENCE={}",
+        json!({
+            "profile": "retired-run-postgresql-logical-restore-v1",
+            "database_dump_sha256": archive_digest,
+            "database_dump_bytes": archive.len(),
+            "recorded_journal_restored": true,
+            "exported_snapshot_verified": true,
+            "later_legal_hold_excluded": true,
+            "invalid_evidence_rejected": true,
+            "postgres": version
         })
     );
 }

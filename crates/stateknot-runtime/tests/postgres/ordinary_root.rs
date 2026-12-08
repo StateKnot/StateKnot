@@ -1231,17 +1231,19 @@ async fn trusted_root_terminal_keeps_original_known_and_unpriced_cost_predicate(
     store.close().await;
 }
 
-pub(crate) async fn qualify_trusted_graph_with_store(store: &PostgresStore) {
-    Box::pin(check_cost_case(
-        store,
-        "role-ordinary-root-v2",
-        json!([]),
-        0,
-    ))
-    .await;
+pub(crate) async fn qualify_trusted_graph_with_store(
+    store: &PostgresStore,
+    name: &str,
+) -> (TenantId, RunId) {
+    Box::pin(check_cost_case(store, name, json!([]), 0)).await
 }
 
-async fn check_cost_case(store: &PostgresStore, name: &str, costs: Value, unpriced: u64) {
+async fn check_cost_case(
+    store: &PostgresStore,
+    name: &str,
+    costs: Value,
+    unpriced: u64,
+) -> (TenantId, RunId) {
     let fixture = driver_fixture();
     let template = terminal_evidence(&fixture.graph);
     let evidence = evidence_with_usage(&template, usage_with_cost(&template, costs, unpriced));
@@ -1327,6 +1329,7 @@ async fn check_cost_case(store: &PostgresStore, name: &str, costs: Value, unpric
     assert!(!after.is_quarantined());
     assert_eq!(fixture.first_calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.second_calls.load(Ordering::SeqCst), 1);
+    (tenant.clone(), run)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

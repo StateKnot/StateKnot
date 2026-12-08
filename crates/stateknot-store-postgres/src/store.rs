@@ -106,6 +106,10 @@ pub use root_graph_barriers::{
     RootGraphBarrierCommitOutcome, RootGraphBarrierIntent, StoredRootGraphBarrier,
 };
 
+#[path = "retired_run_backup.rs"]
+mod retired_run_backup;
+pub use retired_run_backup::{RetiredRunBackupEvidence, RetiredRunBackupSnapshot};
+
 #[path = "scoped_checkpoints.rs"]
 mod scoped_checkpoints;
 
@@ -4620,10 +4624,23 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         run_id: RunId,
     ) -> Result<StoredRun, StoreError> {
         let mut transaction = self.begin_repeatable_read("run load").await?;
+        let stored = Box::pin(Self::read_run(&mut transaction, tenant_id, run_id)).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("run load commit", source))?;
+        Ok(stored)
+    }
+
+    async fn read_run(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+    ) -> Result<StoredRun, StoreError> {
         let row = query_as::<_, RunRow>(SELECT_RUN)
             .bind(tenant_id.as_str())
             .bind(*run_id.as_uuid())
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(&mut **transaction)
             .await
             .map_err(|source| StoreError::database("run load", source))?
             .ok_or(StoreError::RunNotFound)?;
@@ -4633,12 +4650,8 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         {
             return Err(StoreError::corrupt("run scope"));
         }
-        verify_current_wait_set(&mut transaction, &stored).await?;
-        Box::pin(root_graph_barriers::verify_run(&mut transaction, &stored)).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("run load commit", source))?;
+        verify_current_wait_set(transaction, &stored).await?;
+        Box::pin(root_graph_barriers::verify_run(transaction, &stored)).await?;
         Ok(stored)
     }
 
@@ -5672,13 +5685,34 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             .map_err(|source| StoreError::database("checkpoint lineage run snapshot", source))?
             .ok_or(StoreError::RunNotFound)?;
         let run = decode_run(row)?;
+        let page = Box::pin(Self::read_checkpoint_lineage_page(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            &run,
+            from,
+            page_size,
+        ))
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("checkpoint lineage commit", source))?;
+        Ok(page)
+    }
+
+    async fn read_checkpoint_lineage_page(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        run: &StoredRun,
+        from: Option<&CheckpointHead>,
+        page_size: CheckpointLineagePageSize,
+    ) -> Result<CheckpointLineagePage, StoreError> {
         let Some(pointer) = run.checkpoint() else {
             if from.is_some() {
                 return Err(StoreError::InvalidCheckpointCursor);
             }
-            transaction.commit().await.map_err(|source| {
-                StoreError::database("empty checkpoint lineage commit", source)
-            })?;
             return Ok(CheckpointLineagePage {
                 checkpoints: Vec::new(),
                 next_cursor: None,
@@ -5701,7 +5735,7 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             .bind(*run_id.as_uuid())
             .bind(*start_id.as_uuid())
             .bind(query_limit)
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut **transaction)
             .await
             .map_err(|source| StoreError::database("checkpoint lineage load", source))?;
         if rows.is_empty() {
@@ -5744,13 +5778,9 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             (Some(expected), Some(parent)) if parent.head() == *expected => {}
             _ => return Err(StoreError::corrupt("checkpoint lineage parent")),
         }
-        verify_checkpoint_anchors(&mut transaction, &checkpoints).await?;
+        verify_checkpoint_anchors(transaction, &checkpoints).await?;
 
         let next_cursor = verifier.expected().cloned();
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("checkpoint lineage commit", source))?;
         Ok(CheckpointLineagePage {
             checkpoints,
             next_cursor,

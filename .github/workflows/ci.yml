@@ -865,6 +865,7 @@ jobs:
             --exact child_admission::ownership::join::backup_restore::consumed_child_join_survives_isolated_backup_restore \
             --nocapture --test-threads=1 | tee child-join-backup-restore.log
           test "$(grep -c '^STATEKNOT_CHILD_JOIN_BACKUP_RESTORE_EVIDENCE=' child-join-backup-restore.log)" = 1
+          test "$(grep -c '^STATEKNOT_RETIRED_RUN_BACKUP_RESTORE_EVIDENCE=' child-join-backup-restore.log)" = 1
 
       - name: Upload child-join logical restore evidence
         if: always()
