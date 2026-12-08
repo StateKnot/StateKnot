@@ -249,7 +249,7 @@ pub(super) async fn commit_reconciled_child_parent(
     assert_eq!(account.delegated_usage().unwrap(), delegated);
     let expected_total = expected_direct.checked_accumulate(&delegated).unwrap();
     let lifecycle = DurableGraphLifecycle::new(
-        store.clone(),
+        store,
         registry.clone(),
         evidence,
         DurableGraphLifecycleOptions::default(),
@@ -279,9 +279,10 @@ pub(super) async fn commit_reconciled_child_parent(
     assert_eq!(result.output_schema(), output.schema());
     assert_eq!(result.output(), output.data());
     assert_eq!(result.usage(), &expected_total);
+    let usd = "USD".parse().unwrap();
     assert_eq!(
-        result.usage().known_costs().get("USD".parse().unwrap()),
-        Some(Money::new("USD".parse().unwrap(), 25))
+        result.usage().known_costs().get(usd),
+        Some(Money::new(usd, 25))
     );
     assert_eq!(result.usage().model_turns(), ExecutionCount::new(2));
     assert_eq!(result.usage().tool_calls(), ExecutionCount::new(1));
@@ -294,7 +295,14 @@ pub(super) async fn commit_reconciled_child_parent(
     assert_eq!(settled.children(), account.children());
     assert_eq!(settled.delegated_usage().unwrap(), delegated);
     assert_eq!(settled.direct_head(), &original.event().head());
-    assert_eq!(settled.direct_usage(), &expected_direct);
+    // Terminal subtraction retains the currencies present in the total.
+    let zero_usd = BudgetUsage::builder()
+        .known_costs(KnownCosts::try_new([Money::new(usd, 0)]).unwrap())
+        .build()
+        .unwrap();
+    let expected_residual = expected_direct.checked_accumulate(&zero_usd).unwrap();
+    assert_eq!(settled.direct_usage(), &expected_residual);
+    assert_eq!(settled.accounted_usage().unwrap(), expected_total);
 
     let before_retry = snapshot(pool, tenant).await;
     let retry = DurableGraphLifecycle::new(
