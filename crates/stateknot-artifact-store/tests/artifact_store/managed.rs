@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fmt::Write as _, sync::Arc};
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use object_store::{
-    ObjectStoreExt as _,
+    ObjectStore as _, ObjectStoreExt as _,
     aws::{AmazonS3, AmazonS3Builder, S3ConditionalPut, S3CopyIfNotExists},
     memory::InMemory,
     path::Path,
@@ -118,7 +118,7 @@ async fn postgres_managed_artifact_publication_replays_saved_versions() {
     fixture.assert_no_staging().await;
     postgres.close().await;
     println!(
-        "STATEKNOT_MANAGED_ARTIFACT_PUBLICATION_EVIDENCE={}",
+        "\nSTATEKNOT_MANAGED_ARTIFACT_PUBLICATION_EVIDENCE={}",
         serde_json::json!({
             "managed_postgres_producer": true,
             "exact_version_replay": true,

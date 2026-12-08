@@ -3605,7 +3605,7 @@ impl PostgresStore {
     /// generation. An exact committed retry returns the existing registration.
     /// The caller verifies the object before committing via [`Self::register_artifact`].
     /// # Errors
-    /// Returns a validation, registration conflict, or database error if PostgreSQL
+    /// Returns a validation, registration conflict, or database error if `PostgreSQL`
     /// cannot establish current publication authority for this exact reference.
     pub async fn reserve_artifact_publication(
         &self,

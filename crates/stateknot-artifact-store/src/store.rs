@@ -179,11 +179,11 @@ impl StateKnotArtifactStore {
         .await
     }
 
-    /// Initializes versioned Artifact publication backed by PostgreSQL reservations.
+    /// Initializes versioned Artifact publication backed by `PostgreSQL` reservations.
     ///
     /// Use the stable namespace of this exact bucket and an object backend
     /// with conditional copy, versioning and explicit-version reads enabled.
-    /// The PostgreSQL runtime login must have the managed reservation grant.
+    /// The `PostgreSQL` runtime login must have the managed reservation grant.
     /// New objects are published under a reserved key and registered with the
     /// verified provider version. Exact retries of existing registrations
     /// verify the recorded locator, including registrations from legacy producers.
@@ -1482,9 +1482,9 @@ fn hex_digest(digest: Digest) -> String {
 fn map_registry_error(error: StoreError) -> ArtifactStoreError {
     let kind = match &error {
         StoreError::ArtifactNotFound => ArtifactStoreErrorKind::NotFound,
-        StoreError::Database { .. } if error.is_retryable() => ArtifactStoreErrorKind::Unavailable,
-        StoreError::Database { .. } => ArtifactStoreErrorKind::Unavailable,
-        StoreError::ArtifactPublicationUnavailable => ArtifactStoreErrorKind::Unavailable,
+        StoreError::Database { .. } | StoreError::ArtifactPublicationUnavailable => {
+            ArtifactStoreErrorKind::Unavailable
+        }
         StoreError::Configuration(_)
         | StoreError::SchemaNotMigrated
         | StoreError::IncompatibleSchema

@@ -2315,9 +2315,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
 }
 
 fn emit_role_profile_evidence(schema_version: i64, version: &str) {
-    println!(
-        "\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={}",
-        json!({
+    let mut evidence = json!({
             "profile":"trusted-server-roles-v1","schema":schema_version,"postgres":version,
             "separate_login_connections":true,"owner_is_non_superuser":true,
             "effective_acl_audit":true,"privilege_rejections":true,"drift_rejected":true,
@@ -2346,14 +2344,14 @@ fn emit_role_profile_evidence(schema_version: i64, version: &str) {
             "archive_receipt_populated_schema41_upgrade":true,
             "run_archive_receipt_exact_replay_and_hold_race":true,
             "run_archive_receipt_policy_race":true,
-            "artifact_publication_fencing":true,
-            "artifact_publication_populated_schema42_upgrade":true,
             "run_retirement_rejects_leases_and_preserves_visible_control":true,
         "populated_reapply":true,
         "isolated_retention":true,"fixture_cleaned":true,
             "invariants":"passed"
-        })
-    );
+    });
+    evidence["artifact_publication_fencing"] = Value::Bool(true);
+    evidence["artifact_publication_populated_schema42_upgrade"] = Value::Bool(true);
+    println!("\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={evidence}");
 }
 
 // A real standalone runtime LOGIN owns every scoped registration/resolution.
