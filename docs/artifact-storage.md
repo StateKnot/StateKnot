@@ -254,7 +254,7 @@ version. Use the deployment's fixed absolute `pg_restore` path, a
 non-superuser restore owner, and a trusted libpq service with verified TLS and a
 protected password file. Configure the libpq service and the Store connection
 for the same isolated database. Set a separate finite `restore_timeout` for
-the native process.
+the native process. Enable Tokio’s `process` and `time` features in the operator application.
 
 ```rust,ignore
 use std::process::Stdio;

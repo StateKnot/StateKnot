@@ -221,7 +221,7 @@ URL，验收记录可通过 `retain_until()` 与 `verified_at()` 取得对应时
 预先准备与源库同一 PostgreSQL 主版本的全新空库，并保持隔离。使用部署配置中固定的
 `pg_restore` 绝对路径、非超级用户恢复所有者，以及配置了 TLS 校验和受保护密码文件的
 可信 libpq 服务。libpq 服务与 Store 连接必须指向同一个隔离库。为原生进程单独设置
-有限的 `restore_timeout`。
+有限的 `restore_timeout`。运维程序需要启用 Tokio 的 `process` 和 `time` 功能。
 
 ```rust,ignore
 use std::process::Stdio;
