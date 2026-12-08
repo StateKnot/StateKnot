@@ -26,7 +26,9 @@ async fn migration_twenty_preserves_v19_admissions_and_fences_existing_declared_
         .await
         .unwrap();
     let url = database_url_with_name(&database_url, &name);
-    let options = test_options(Duration::from_secs(30));
+    // This generated database runs sequential migration and verification phases.
+    // Avoid a minimum-connection refill racing the strict backend-exit check.
+    let options = test_options(Duration::from_secs(30)).with_pool_size(0, 1);
     PostgresStore::migrate_database(&url, options.clone())
         .await
         .unwrap();
