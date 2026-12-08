@@ -179,24 +179,20 @@ async fn verify_case(db: &PgPool, url: &str, phase: Phase) {
     assert_eq!(original_facts(db).await, facts);
     let options = test_options(Duration::from_secs(30));
     let runtime = PostgresStore::connect(url, options.clone()).await;
-    match phase {
-        Phase::BeforeCommit => assert!(matches!(runtime, Err(StoreError::IncompatibleSchema))),
-        Phase::AfterCommit => {
-            runtime.unwrap().close().await;
-            let telemetry: (bool, i64) = query_as(
-                "SELECT success,execution_time FROM public._sqlx_migrations WHERE version=39",
-            )
-            .fetch_one(db)
-            .await
-            .unwrap();
-            assert_eq!(telemetry, (true, -1));
-        }
+    assert!(matches!(runtime, Err(StoreError::IncompatibleSchema)));
+    if committed {
+        let telemetry: (bool, i64) =
+            query_as("SELECT success,execution_time FROM public._sqlx_migrations WHERE version=39")
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert_eq!(telemetry, (true, -1));
     }
     PostgresStore::migrate_database(url, options.clone())
         .await
         .unwrap();
     let recovered = migration_ledger(db).await;
-    assert_eq!(recovered.len(), 39);
+    assert_eq!(recovered.len(), 40);
     assert_eq!(&recovered[..after.len()], after.as_slice());
     schema39_is_durable(db, true).await;
     assert_eq!(original_facts(db).await, facts);

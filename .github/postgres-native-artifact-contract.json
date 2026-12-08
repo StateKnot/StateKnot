@@ -1259,7 +1259,7 @@
       "source_step_sha256": "a8b10bd71fb07cfded53162c97f0c49734ae06088ddb2e14e4dc1c6a6d24744a",
       "shard": "process",
       "candidate_index": 30,
-      "equivalence": "original role qualification plus strict Schema38 published Join runtime LOGIN marker validation; source_step_sha256 retains its historical identity"
+      "equivalence": "original role qualification plus strict schema 40 runtime and Run retention operator marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 41,
@@ -1422,7 +1422,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "4c7ce27030f067610c9a91e6efc756b8aaed1537163d9adcefea420301244a98",
+  "current_candidate_workflow_sha256": "7eec7dfae4362e98502da3693add81f2e69a1d0e8f4786e0fe3b99dbc2f9bc24",
   "explicit_extra_steps": [
     {
       "shard": "native",

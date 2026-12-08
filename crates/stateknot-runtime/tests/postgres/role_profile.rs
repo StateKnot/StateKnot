@@ -18,13 +18,19 @@ use stateknot_store_postgres::{
 
 const PROFILE: &str =
     include_str!("../../../stateknot-store-postgres/ops/trusted-role-profile.sql");
+const RETENTION_METADATA: [&str; 3] = [
+    "run_retention_policies",
+    "run_legal_holds",
+    "run_retirements",
+];
 
 struct Fixture {
     admin: PgPool,
     owner: PgPool,
     runtime: PgPool,
     retention: PgPool,
-    names: [String; 3],
+    operator: PgPool,
+    names: [String; 4],
     database: String,
     runtime_url: String,
     retention_url: String,
@@ -78,6 +84,7 @@ impl Fixture {
             format!("sk_owner_{suffix}"),
             format!("sk_runtime_{suffix}"),
             format!("sk_retention_{suffix}"),
+            format!("sk_operator_{suffix}"),
         ];
         let database = format!("sk_roles_{suffix}");
         for name in &names {
@@ -108,6 +115,7 @@ impl Fixture {
             owner: pool(owner_options).await,
             runtime: pool(runtime_options).await,
             retention: pool(retention_options).await,
+            operator: pool(role_options(&names[3])).await,
             names,
             database,
             runtime_url,
@@ -118,11 +126,26 @@ impl Fixture {
     }
 
     async fn profile(&self, apply: bool) -> Result<(), sqlx_core::error::Error> {
+        self.profile_phase(apply, false).await?;
+        self.profile_phase(apply, true).await
+    }
+
+    async fn profile_phase(
+        &self,
+        apply: bool,
+        operator: bool,
+    ) -> Result<(), sqlx_core::error::Error> {
         let mut tx = self.owner.begin().await?;
         raw_sql("SET LOCAL search_path=pg_catalog; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='30s';")
             .execute(&mut *tx).await?;
         query("SELECT set_config('stateknot.profile_runtime',$1,true),set_config('stateknot.profile_retention',$2,true),set_config('stateknot.profile_apply',$3,true)")
             .bind(&self.names[1]).bind(&self.names[2]).bind(apply.to_string()).execute(&mut *tx).await?;
+        if operator {
+            query("SELECT set_config('stateknot.profile_operator',$1,true)")
+                .bind(&self.names[3])
+                .execute(&mut *tx)
+                .await?;
+        }
         raw_sql(PROFILE).execute(&mut *tx).await?;
         tx.commit().await
     }
@@ -130,6 +153,7 @@ impl Fixture {
     async fn cleanup(self) {
         self.runtime.close().await;
         self.retention.close().await;
+        self.operator.close().await;
         self.owner.close().await;
         query(&format!("DROP DATABASE {}", self.database))
             .execute(&self.admin)
@@ -158,6 +182,7 @@ async fn privilege_rejections(fixture: &Fixture) {
     for (pool, name) in [
         (&fixture.runtime, &fixture.names[1]),
         (&fixture.retention, &fixture.names[2]),
+        (&fixture.operator, &fixture.names[3]),
     ] {
         let identity = query_as::<_, (String, String, bool)>(
             "SELECT current_user::text,session_user::text,rolsuper FROM pg_roles WHERE rolname=current_user")
@@ -228,6 +253,43 @@ async fn privilege_rejections(fixture: &Fixture) {
             .await
             .is_err()
     );
+}
+
+async fn run_retention_privileges(fixture: &Fixture) {
+    for sql in [
+        "SELECT * FROM public._sqlx_migrations LIMIT 0",
+        "SELECT * FROM stateknot.runs LIMIT 0",
+        "SELECT * FROM stateknot.run_events LIMIT 0",
+        "SELECT * FROM stateknot.run_checkpoints LIMIT 0",
+        "SELECT * FROM stateknot.scheduler_fairness_reservations LIMIT 0",
+        "SELECT stateknot.lock_run_retention_tenant(NULL::text, NULL::uuid)",
+    ] {
+        denied(&fixture.operator, sql).await;
+    }
+    for table in RETENTION_METADATA {
+        let qualified = format!("stateknot.{table}");
+        let inspect = format!("SELECT * FROM {qualified} LIMIT 0");
+        query(&inspect).execute(&fixture.operator).await.unwrap();
+        denied(&fixture.runtime, &inspect).await;
+        denied(&fixture.retention, &inspect).await;
+        for write in [
+            format!("INSERT INTO {qualified} (tenant_id) SELECT 'forbidden' WHERE false"),
+            format!("UPDATE {qualified} SET tenant_id=tenant_id WHERE false"),
+            format!("DELETE FROM {qualified} WHERE false"),
+            format!("TRUNCATE {qualified}"),
+        ] {
+            denied(&fixture.operator, &write).await;
+        }
+    }
+    for sql in [
+        "SELECT stateknot.put_run_retention_policy('denied', NULL::uuid, 0, 0)",
+        "SELECT stateknot.place_run_legal_hold('denied', NULL::uuid, NULL::uuid)",
+        "SELECT stateknot.release_run_legal_hold('denied', NULL::uuid, NULL::uuid, NULL::uuid)",
+        "SELECT stateknot.retire_run('denied', NULL::uuid, NULL::uuid, 0)",
+    ] {
+        denied(&fixture.runtime, sql).await;
+        denied(&fixture.retention, sql).await;
+    }
 }
 
 async fn drift_is_rejected(fixture: &Fixture) {
@@ -1069,12 +1131,293 @@ async fn isolated_retention(fixture: &Fixture, runtime: &PostgresStore) {
     retention.close().await;
 }
 
+async fn put_run_policy(
+    operator: &PgPool,
+    tenant_id: &TenantId,
+    operation: uuid::Uuid,
+    revision: i64,
+    terminal_age: Option<i32>,
+) -> Result<Value, sqlx_core::error::Error> {
+    query_scalar(
+        "SELECT to_jsonb(receipt) FROM stateknot.put_run_retention_policy($1,$2,$3,$4) receipt",
+    )
+    .bind(tenant_id.as_str())
+    .bind(operation)
+    .bind(revision)
+    .bind(terminal_age)
+    .fetch_one(operator)
+    .await
+}
+
+async fn retire_run(
+    operator: &PgPool,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    operation: uuid::Uuid,
+    revision: i64,
+) -> Result<Value, sqlx_core::error::Error> {
+    query_scalar("SELECT to_jsonb(receipt) FROM stateknot.retire_run($1,$2,$3,$4) receipt")
+        .bind(tenant_id.as_str())
+        .bind(*run_id.as_uuid())
+        .bind(operation)
+        .bind(revision)
+        .fetch_one(operator)
+        .await
+}
+
+async fn place_legal_hold(
+    operator: &PgPool,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    hold_id: uuid::Uuid,
+) -> Result<Value, sqlx_core::error::Error> {
+    query_scalar("SELECT to_jsonb(receipt) FROM stateknot.place_run_legal_hold($1,$2,$3) receipt")
+        .bind(tenant_id.as_str())
+        .bind(*run_id.as_uuid())
+        .bind(hold_id)
+        .fetch_one(operator)
+        .await
+}
+
+async fn release_legal_hold(
+    operator: &PgPool,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    hold_id: uuid::Uuid,
+    operation: uuid::Uuid,
+) -> Result<Value, sqlx_core::error::Error> {
+    query_scalar(
+        "SELECT to_jsonb(receipt) FROM stateknot.release_run_legal_hold($1,$2,$3,$4) receipt",
+    )
+    .bind(tenant_id.as_str())
+    .bind(*run_id.as_uuid())
+    .bind(hold_id)
+    .bind(operation)
+    .fetch_one(operator)
+    .await
+}
+
+fn assert_retention_error(result: Result<Value, sqlx_core::error::Error>, expected: &str) {
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.as_database_error().unwrap().code().as_deref(),
+        Some(expected),
+        "unexpected retention error: {error}"
+    );
+}
+
+async fn enable_run_retention(fixture: &Fixture, tenant_id: &TenantId, run_id: RunId) {
+    let operator = &fixture.operator;
+    assert_retention_error(
+        retire_run(operator, tenant_id, run_id, uuid::Uuid::now_v7(), 0).await,
+        "55000",
+    );
+
+    let disable = uuid::Uuid::now_v7();
+    let closed = put_run_policy(operator, tenant_id, disable, 0, None)
+        .await
+        .unwrap();
+    assert_eq!(closed["revision"], 1);
+    assert_eq!(closed["terminal_age_seconds"], Value::Null);
+    assert_eq!(closed["recorded_by"], fixture.names[3]);
+    assert_retention_error(
+        retire_run(operator, tenant_id, run_id, uuid::Uuid::now_v7(), 1).await,
+        "55000",
+    );
+
+    let (first, second) = tokio::join!(
+        put_run_policy(operator, tenant_id, uuid::Uuid::now_v7(), 1, Some(0)),
+        put_run_policy(operator, tenant_id, uuid::Uuid::now_v7(), 1, Some(0)),
+    );
+    let enabled = match (first, second) {
+        (Ok(receipt), Err(error)) | (Err(error), Ok(receipt)) => {
+            assert_retention_error(Err(error), "40001");
+            receipt
+        }
+        other => panic!("one compare-and-set must win: {other:?}"),
+    };
+    assert_eq!(enabled["revision"], 2);
+    assert_eq!(enabled["terminal_age_seconds"], 0);
+    assert_eq!(
+        put_run_policy(operator, tenant_id, disable, 0, None)
+            .await
+            .unwrap(),
+        closed
+    );
+    assert_retention_error(
+        put_run_policy(operator, tenant_id, disable, 0, Some(0)).await,
+        "23505",
+    );
+    assert_retention_error(
+        retire_run(operator, tenant_id, run_id, uuid::Uuid::now_v7(), 1).await,
+        "40001",
+    );
+}
+
+async fn run_legal_holds_gate_retirement(operator: &PgPool, tenant_id: &TenantId, run_id: RunId) {
+    let first_hold = uuid::Uuid::now_v7();
+    let second_hold = uuid::Uuid::now_v7();
+    let placed = place_legal_hold(operator, tenant_id, run_id, first_hold)
+        .await
+        .unwrap();
+    assert_eq!(placed["action"], "placed");
+    place_legal_hold(operator, tenant_id, run_id, second_hold)
+        .await
+        .unwrap();
+    assert_retention_error(
+        retire_run(operator, tenant_id, run_id, uuid::Uuid::now_v7(), 2).await,
+        "55000",
+    );
+
+    let release = uuid::Uuid::now_v7();
+    let released = release_legal_hold(operator, tenant_id, run_id, first_hold, release)
+        .await
+        .unwrap();
+    assert_eq!(released["action"], "released");
+    assert_eq!(released["recorded_by"], placed["recorded_by"]);
+    assert_eq!(
+        place_legal_hold(operator, tenant_id, run_id, first_hold)
+            .await
+            .unwrap(),
+        placed
+    );
+    assert_eq!(
+        release_legal_hold(operator, tenant_id, run_id, first_hold, release)
+            .await
+            .unwrap(),
+        released
+    );
+    assert_retention_error(
+        retire_run(operator, tenant_id, run_id, uuid::Uuid::now_v7(), 2).await,
+        "55000",
+    );
+    release_legal_hold(
+        operator,
+        tenant_id,
+        run_id,
+        second_hold,
+        uuid::Uuid::now_v7(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn retained_journal(
+    store: &PostgresStore,
+    tenant_id: &TenantId,
+    run_id: RunId,
+) -> Vec<JournalHead> {
+    let page = store
+        .load_journal_page(tenant_id, run_id, None, JournalPageSize::new(64).unwrap())
+        .await
+        .unwrap();
+    assert!(!page.has_more());
+    page.events().iter().map(JournalEvent::head).collect()
+}
+
+async fn retention_run_snapshot(owner: &PgPool, tenant_id: &TenantId, run_id: RunId) -> Value {
+    query_scalar("SELECT jsonb_build_object(
+        'run', (SELECT to_jsonb(r) FROM stateknot.runs r WHERE tenant_id=$1 AND run_id=$2),
+        'checkpoints', (SELECT jsonb_agg(to_jsonb(c) ORDER BY superstep) FROM stateknot.run_checkpoints c WHERE tenant_id=$1 AND run_id=$2)
+    )")
+    .bind(tenant_id.as_str())
+    .bind(*run_id.as_uuid())
+    .fetch_one(owner)
+    .await
+    .unwrap()
+}
+
+async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
+    let operator = &fixture.operator;
+    // Use the ordinary successful graph created with the standalone runtime LOGIN above.
+    let (tenant_name, run_uuid): (String, uuid::Uuid) = query_as(
+        "SELECT tenant_id,run_id FROM stateknot.runs WHERE tenant_id LIKE 'role-ordinary-root-v2-%' AND lifecycle_status='succeeded'",
+    )
+    .fetch_one(&fixture.owner)
+    .await
+    .unwrap();
+    let tenant_id = TenantId::new(tenant_name).unwrap();
+    let run_id = RunId::from_uuid(run_uuid).unwrap();
+    let original = store.load_run(&tenant_id, run_id).await.unwrap();
+    assert_eq!(original.lifecycle().status(), RunStatus::Succeeded);
+    assert!(original.lease().is_none() && original.checkpoint().is_some());
+    let chain = retained_journal(store, &tenant_id, run_id).await;
+    assert_eq!(chain.last(), original.journal_head());
+    assert!(!chain.is_empty());
+    let original_rows = retention_run_snapshot(&fixture.owner, &tenant_id, run_id).await;
+
+    Box::pin(enable_run_retention(fixture, &tenant_id, run_id)).await;
+    let pending_run = RunId::generate();
+    store
+        .admit_run(provenance(tenant_id.clone(), pending_run))
+        .await
+        .unwrap();
+    assert_retention_error(
+        retire_run(operator, &tenant_id, pending_run, uuid::Uuid::now_v7(), 2).await,
+        "55000",
+    );
+    let wrong_tenant = tenant("role-ordinary-root-v2-other");
+    assert_retention_error(
+        retire_run(operator, &wrong_tenant, run_id, uuid::Uuid::now_v7(), 0).await,
+        "P0002",
+    );
+    assert_retention_error(
+        place_legal_hold(operator, &wrong_tenant, run_id, uuid::Uuid::now_v7()).await,
+        "P0002",
+    );
+    Box::pin(run_legal_holds_gate_retirement(
+        operator, &tenant_id, run_id,
+    ))
+    .await;
+
+    let operation = uuid::Uuid::now_v7();
+    let receipt = retire_run(operator, &tenant_id, run_id, operation, 2)
+        .await
+        .unwrap();
+    assert_eq!(receipt["policy_revision"], 2);
+    assert_eq!(receipt["recorded_by"], fixture.names[3]);
+    let head = original.journal_head().unwrap();
+    assert_eq!(receipt["journal_sequence"], head.sequence().get());
+    assert_eq!(receipt["journal_event_id"], head.event_id().to_string());
+    let disabled = put_run_policy(operator, &tenant_id, uuid::Uuid::now_v7(), 2, None)
+        .await
+        .unwrap();
+    assert_eq!(disabled["revision"], 3);
+    assert_eq!(
+        retire_run(operator, &tenant_id, run_id, operation, 2)
+            .await
+            .unwrap(),
+        receipt
+    );
+    assert_retention_error(
+        retire_run(operator, &tenant_id, run_id, uuid::Uuid::now_v7(), 3).await,
+        "23505",
+    );
+    let recorded: Value = query_scalar("SELECT to_jsonb(receipt) FROM stateknot.run_retirements receipt WHERE tenant_id=$1 AND run_id=$2")
+        .bind(tenant_id.as_str()).bind(*run_id.as_uuid()).fetch_one(operator).await.unwrap();
+    assert_eq!(recorded, receipt);
+
+    let after = store.load_run(&tenant_id, run_id).await.unwrap();
+    assert_eq!(after.journal_head(), original.journal_head());
+    assert_eq!(after.checkpoint(), original.checkpoint());
+    assert_eq!(
+        serde_json::to_value(after.lifecycle()).unwrap(),
+        serde_json::to_value(original.lifecycle()).unwrap()
+    );
+    assert_eq!(retained_journal(store, &tenant_id, run_id).await, chain);
+    assert_eq!(
+        retention_run_snapshot(&fixture.owner, &tenant_id, run_id).await,
+        original_rows
+    );
+}
+
 #[tokio::test]
 async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     let Some(fixture) = Fixture::create().await else {
         return;
     };
     privilege_rejections(&fixture).await;
+    run_retention_privileges(&fixture).await;
     drift_is_rejected(&fixture).await;
     let store = PostgresStore::connect(&fixture.runtime_url, options())
         .await
@@ -1084,6 +1427,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         &store,
     ))
     .await;
+    Box::pin(isolated_run_retention(&fixture, &store)).await;
     Box::pin(super::super::join::qualify_join_with_store(&store)).await;
     Box::pin(crate::qualify_agent_service_with_store(&store)).await;
     Box::pin(crate::qualify_provider_native_with_store(&store, false)).await;
@@ -1130,7 +1474,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 39);
+    assert_eq!(schema_version, 40);
     store.close().await;
     fixture.cleanup().await;
     println!(
@@ -1155,6 +1499,10 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         "whole_frame_closure_retry_reload_terminal":true,
         "published_unconsumed_scoped_join_stop_v3_real_runtime_login":true,
         "partial_tool_charge_cold_recovery_real_runtime_login":true,
+            "run_retention_operator_metadata_only":true,
+            "run_retention_default_disabled_and_policy_cas":true,
+            "run_retention_overlapping_holds":true,
+            "run_retirement_preserves_journal_and_checkpoint":true,
         "populated_reapply":true,
         "isolated_retention":true,"fixture_cleaned":true,
             "invariants":"passed"

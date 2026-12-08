@@ -1,6 +1,30 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
 
+-- Only the synthetic historical-schema fixture can discard the empty
+-- retention catalogue. Production rollback restores a verified backup.
+DO $retention_fixture$
+BEGIN
+    IF to_regclass('stateknot.run_retention_policies') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM stateknot.run_retention_policies)
+            OR EXISTS (SELECT FROM stateknot.run_legal_holds)
+            OR EXISTS (SELECT FROM stateknot.run_retirements) THEN
+            RAISE EXCEPTION 'historical fixture contains Run retention records';
+        END IF;
+    END IF;
+END;
+$retention_fixture$;
+DROP FUNCTION IF EXISTS stateknot.put_run_retention_policy(text,uuid,bigint,integer);
+DROP FUNCTION IF EXISTS stateknot.place_run_legal_hold(text,uuid,uuid);
+DROP FUNCTION IF EXISTS stateknot.release_run_legal_hold(text,uuid,uuid,uuid);
+DROP FUNCTION IF EXISTS stateknot.retire_run(text,uuid,uuid,bigint);
+DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, stateknot.run_retention_policies;
+DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
+DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
+DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
+DROP FUNCTION IF EXISTS stateknot.require_new_run_retention_operation(text,uuid);
+DELETE FROM _sqlx_migrations WHERE version=40;
+
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.
 SELECT 1 / CASE WHEN EXISTS (

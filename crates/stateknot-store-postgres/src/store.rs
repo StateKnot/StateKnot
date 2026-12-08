@@ -514,6 +514,13 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            40,
+            Cow::Borrowed("Run retention"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0040_run_retention.sql")),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -705,6 +712,27 @@ WHERE reservation.reservation_id = $1
 
 const VERIFY_SCHEMA_OBJECTS: &str = r"
 SELECT to_regclass('stateknot.runs') IS NOT NULL
+   AND (SELECT count(*) = 3 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
+       to_regclass('stateknot.run_retention_policies'),
+       to_regclass('stateknot.run_legal_holds'),
+       to_regclass('stateknot.run_retirements')
+   ))
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_proc
+        WHERE prosecdef AND proconfig = ARRAY['search_path=pg_catalog']
+          AND oid IN (
+       to_regprocedure('stateknot.put_run_retention_policy(text,uuid,bigint,integer)'),
+       to_regprocedure('stateknot.place_run_legal_hold(text,uuid,uuid)'),
+       to_regprocedure('stateknot.release_run_legal_hold(text,uuid,uuid,uuid)'),
+       to_regprocedure('stateknot.retire_run(text,uuid,uuid,bigint)')
+   ))
+   AND (SELECT count(*) = 3 FROM pg_catalog.pg_trigger
+        WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
+          AND (tgrelid, tgname) IN (
+       (to_regclass('stateknot.run_retention_policies'), 'run_retention_policies_immutable'),
+       (to_regclass('stateknot.run_legal_holds'), 'run_legal_holds_immutable'),
+       (to_regclass('stateknot.run_retirements'), 'run_retirements_immutable')
+   ))
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
    AND to_regclass('stateknot.artifacts_provenance') IS NOT NULL

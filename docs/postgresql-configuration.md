@@ -94,6 +94,17 @@ journal head before switching traffic. Once schema 39 writers have resumed,
 restoring that backup would lose subsequent writes, including Tool charge
 receipts. Use a forward repair to preserve those writes.
 
+## Applying schema 40 for Run retention
+
+Apply the schema 40 migration in a drained-writer maintenance window. Validate
+the deployment's backup before migrating and include any retention records in
+subsequent backups. After migration, apply and audit the schema 40 role profile
+and the dedicated operator profile where enabled. Open the database using the
+schema 40 runtime credentials before resuming writes. The
+[Run retention operator guide](postgresql-roles.md#run-retention-operator) and
+[retirement RFC](rfcs/0028-run-retention-and-legal-hold.md) define the policy and
+operation recovery rules.
+
 ## Explicit local development
 
 For a local PostgreSQL instance on a trusted machine:
