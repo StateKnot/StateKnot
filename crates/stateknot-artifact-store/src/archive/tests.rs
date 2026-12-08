@@ -97,6 +97,7 @@ async fn observe_archive(
         .with_bucket_name(BUCKET)
         .with_access_key_id("fixture-access")
         .with_secret_access_key("fixture-secret")
+        .with_token("fixture-session+/=")
         .with_allow_http(true)
         .with_virtual_hosted_style_request(false)
         .with_endpoint(origin)
@@ -152,6 +153,7 @@ async fn exact_version_binds_the_bucket_owner_and_verifies_full_bytes() {
     let query: BTreeMap<_, _> = url.query_pairs().collect();
     assert_eq!(query["versionId"], VERSION_ID);
     assert_eq!(query["X-Amz-Algorithm"], "AWS4-HMAC-SHA256");
+    assert_eq!(query["X-Amz-Security-Token"], "fixture-session+/=");
     let signature = query["X-Amz-Signature"].as_bytes();
     assert_eq!(signature.len(), 64);
     assert!(signature.iter().all(u8::is_ascii_hexdigit));
@@ -189,8 +191,7 @@ async fn rejects_wrong_version_encryption_length_and_range_metadata() {
         let (_, result) = observe_archive(object_response("200 OK", body, &[(name, value)])).await;
         assert_eq!(
             result
-                .err()
-                .expect("invalid object metadata was accepted")
+                .expect_err("invalid object metadata was accepted")
                 .kind(),
             ArtifactStoreErrorKind::Integrity,
             "{name} = {value:?}"
@@ -218,8 +219,7 @@ async fn rejects_missing_governance_and_insufficient_retention() {
         let (_, result) = observe_archive(object_response("200 OK", BODY, &[(name, value)])).await;
         assert_eq!(
             result
-                .err()
-                .expect("unproven archive retention was accepted")
+                .expect_err("unproven archive retention was accepted")
                 .kind(),
             ArtifactStoreErrorKind::PolicyDenied,
             "{name} = {value:?}"
@@ -233,7 +233,7 @@ async fn rejects_wrong_digest_and_incomplete_body() {
     corrupted[0] ^= 1;
     let (_, result) = observe_archive(object_response("200 OK", &corrupted, &[])).await;
     assert_eq!(
-        result.err().expect("corrupt archive was accepted").kind(),
+        result.expect_err("corrupt archive was accepted").kind(),
         ArtifactStoreErrorKind::Integrity
     );
 
@@ -272,7 +272,7 @@ async fn preserves_denied_and_missing_object_classifications() {
     ] {
         let (_, result) = observe_archive(object_response(status, BODY, &[])).await;
         assert_eq!(
-            result.err().expect("remote failure was accepted").kind(),
+            result.expect_err("remote failure was accepted").kind(),
             expected
         );
     }
