@@ -649,9 +649,10 @@ impl PostgresStore {
             return Err(StoreError::GraphFrameConflict);
         }
         let mut tx = self.begin_mutation("framework caller rebinding").await?;
-        let admission = load_locked_agent_admission(&mut tx, tenant, run)
-            .await?
-            .ok_or(StoreError::AgentAdmissionConflict)?;
+        let admission =
+            load_locked_agent_admission(&mut tx, tenant, run, AgentRunVisibility::Owning)
+                .await?
+                .ok_or(StoreError::AgentAdmissionConflict)?;
         let graphs = closure(&mut tx, tenant, admission.admission().intent().graph()).await?;
         let entry = Box::pin(verified_entry(
             &mut tx, tenant, run, namespace, &admission, &graphs,

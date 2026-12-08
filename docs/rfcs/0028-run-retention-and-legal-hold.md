@@ -1,0 +1,103 @@
+<!--
+Copyright 2026 StateKnot contributors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# RFC-0028 — Run retention policy, legal hold and logical retirement
+
+- Status: Draft
+- Authors: StateKnot contributors
+- Created: 2026-12-08
+- Related: [RFC-0003](0003-postgresql-durability-recovery-and-migration.md), [RFC-0004](0004-durable-child-runs.md), [R2](../production-milestones-2026-10-08.zh-CN.md#r2-持久数据生命周期)
+
+## Decision
+
+Schema 40 adds a tenant Run retention policy, individually releasable Run legal
+holds, and an immutable Run retirement marker. Trusted operators use four
+PostgreSQL functions. The marker records eligibility against the original Run,
+terminal lifecycle revision, exact journal head and applied policy revision.
+The Run, its Agent submission mapping, and all replay and audit evidence remain
+authoritative.
+
+## Operator contract
+
+Provision a dedicated trusted LOGIN with the exact function grants in the
+[role profile](../postgresql-roles.md). This credential authorizes retention
+operations across the tenants governed by that deployment. Use the deployment's
+authenticated operator workflow to select the tenant and Run before invoking
+SQL. In the records, actor identity is the database session's authenticated
+`session_user` and time comes from PostgreSQL.
+
+| Function | Inputs in order | Durable outcome |
+| --- | --- | --- |
+| `put_run_retention_policy` | Tenant, operation UUID, expected revision, minimum terminal age in seconds | Appends the next policy revision. Revision zero expects no prior policy. A SQL `NULL` age disables eligibility |
+| `place_run_legal_hold` | Tenant, Run, hold UUID | Records a distinct hold for that Run |
+| `release_run_legal_hold` | Tenant, Run, hold UUID, release UUID | Releases only that named hold |
+| `retire_run` | Tenant, Run, operation UUID, expected policy revision | Records the exact eligible terminal boundary once |
+
+These functions use the database's READ COMMITTED isolation level. A stronger
+fixed snapshot can predate a hold or policy revision even after waiting for the
+tenant lock. Operations acquire the tenant mutation lock and then the exact
+tenant/Run row lock when Run evidence is required. The original Run owns its
+terminal data. A prior hold committed under the same authority prevents marking
+until every active hold is released. A new hold on a marked, retained Run still
+protects the data against later destructive operations.
+
+An enabled policy measures age from the verified terminal lifecycle change using
+the database clock. Only eligible standalone terminal Runs enter this first
+retirement path. The transaction checks the journal anchor, lease and quarantine
+state, unresolved effects, undelivered outbox work, and live ownership
+dependencies before writing the marker. The result records the conditions at
+that transaction boundary. A later trusted append or change in a hold is relevant
+to any future decision to archive or remove data.
+
+The same operation and same inputs recover the original committed row after a
+lost acknowledgement. Operation UUIDv7 values are scoped to the tenant across all three retention
+ledgers. A conflicting reuse fails. A stale policy revision fails before a new
+marker or policy revision can be committed. The exact replay path returns the
+committed receipt even after a policy change. SQL state `22023` identifies invalid
+inputs or isolation, `40001` a stale policy comparison, `23505` conflicting
+operation reuse, `55000` an unmet eligibility or hold precondition, and
+`P0002` missing Run authority.
+
+## Visibility and archival
+
+Schema 41 exposes a Boolean retirement check to the trusted runtime. The
+application authorizes access first. Run status, recovery by submission key
+and activity pages check the marker in the same database snapshot as their
+reads. New stream connections and periodic polling use the same activity
+read. A read whose snapshot predates retirement may return that snapshot.
+
+After retirement, requests through the Agent service for the Run, its activity
+or its original submission key receive the standard not-found response. A
+submission retry resolves its original mapping before interpreting the request
+intent. An existing retired mapping stays reserved and cannot create a second
+Run. Trusted replay, archival verification and audit use the retained original
+facts.
+
+Before any physical deletion, verify an immutable archive and the retained
+journal boundary, drain the dependent outbox, confirm referenced objects and
+check the latest policy and holds under the same authority. A purge requires a
+separate bounded, resumable, idempotent transaction contract. Artifact GC must
+also validate shared references and in-flight object publication. Any destructive operation must verify all of those conditions independently.
+
+## Migration and validation
+
+Migration 40 adds the retention tables and operator functions. Migration 41
+adds the runtime visibility function. Restore and validate a populated backup
+before the maintenance window, drain all earlier writers,
+then apply migration and its matching ACL profiles with the dedicated schema
+owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
+40 writes begin, use a forward repair or a restore procedure that preserves those
+new decisions. Do not roll back by editing the migration ledger.
+
+Qualify PostgreSQL 16 and 17 against the immutable source. Exercise a populated
+schema 39 upgrade, exact policy and hold races, multiple overlapping holds,
+cross-tenant key mismatch, an active Run refusal, and a lost-ack replay with the
+same operation ID. Verify the runtime and reservation cleanup credentials
+cannot use these commands. Verify that the dedicated operator can invoke the
+four functions and has no direct retention-table or core-ledger mutation
+grants. Qualify application visibility against the same migration and role
+profile, including submission retry and activity streaming. R2 exit also
+requires archival, reference-aware bounded GC, crash recovery, backup
+compatibility and growth evidence.

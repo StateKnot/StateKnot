@@ -81,6 +81,16 @@ SQLx 会重新执行已回滚的迁移，或跳过已提交的迁移。随后 St
 核对一个已知 Run 的最后一条 journal 记录后再切换流量。一旦 schema 39 恢复写入，
 还原旧备份会丢失之后写入的数据，包括工具计费凭据。要保留这些写入，应向前修复。
 
+## 部署用于 Run 保留的 schema 41
+
+升级前验证包含实际数据的部署备份，并排空所有写入端。使用独立迁移凭证，通过
+schema 41 provider 的 `PostgresStore::migrate_database` 应用待执行的迁移，包括
+旧库上的 schema 40。应用并审计匹配的运行时角色配置。启用 Run 保留
+操作时，同样应用并审计独立的操作角色。恢复流量前，使用运行时凭证连接数据库，
+验证一个已知可见 Run 的退役查询。后续备份应包含保留元数据和提交键映射。见
+[Run 保留操作指南](postgresql-roles.zh-CN.md#run-保留操作账号)和
+[退役 RFC](rfcs/0028-run-retention-and-legal-hold.md)。
+
 ## 显式本地开发模式
 
 可信本机上的 PostgreSQL 可以使用：

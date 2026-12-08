@@ -1,15 +1,26 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema-39 trusted-server ACL profile. Apply and audit share one allowlist.
+-- Schema-41 trusted-server ACL profiles. Apply and audit use the same grants.
 -- Execute in one transaction with search_path=pg_catalog (see .psql wrapper).
 DO $profile$
 DECLARE
     runtime_name text := current_setting('stateknot.profile_runtime');
     retention_name text := current_setting('stateknot.profile_retention');
+    operator_name text := nullif(current_setting('stateknot.profile_operator',true),'');
     apply_changes boolean := current_setting('stateknot.profile_apply')::boolean;
     owner_id oid := (SELECT oid FROM pg_roles WHERE rolname=current_user);
     runtime_id oid;
     retention_id oid;
+    operator_id oid;
+    -- Operator reads expose policy and lifecycle receipts without access to Run payloads.
+    operator_tables constant text[] := ARRAY['run_legal_holds','run_retention_policies','run_retirements'];
+    operator_routines constant oid[] := ARRAY[
+        to_regprocedure('stateknot.put_run_retention_policy(text,uuid,bigint,integer)')::oid,
+        to_regprocedure('stateknot.place_run_legal_hold(text,uuid,uuid)')::oid,
+        to_regprocedure('stateknot.release_run_legal_hold(text,uuid,uuid,uuid)')::oid,
+        to_regprocedure('stateknot.retire_run(text,uuid,uuid,bigint)')::oid
+    ];
+    visibility_routine constant oid := to_regprocedure('stateknot.run_is_retired(text,uuid)')::oid;
     tables text[] := ARRAY[
         'agent_admissions', 'agent_submission_keys', 'artifact_parents', 'artifacts',
         'child_run_budget_accounts', 'child_run_cancellation_receipts', 'child_run_cancellations',
@@ -22,7 +33,8 @@ DECLARE
         'outbox_destinations', 'pending_node_result_consumptions',
         'pending_node_result_model_bindings', 'pending_node_result_tool_bindings',
         'pending_node_results', 'root_graph_barriers', 'run_attempt_claims', 'run_checkpoints', 'run_events',
-        'run_failure_closes', 'run_quarantines', 'run_wait_registrations', 'runs',
+        'run_failure_closes', 'run_legal_holds', 'run_quarantines', 'run_retention_policies',
+        'run_retirements', 'run_wait_registrations', 'runs',
         'scheduler_fairness_reservations', 'scheduler_fairness_shards',
         'skill_acting_window_revocations', 'skill_acting_windows', 'skill_activation_approvals',
         'timer_firings',
@@ -64,6 +76,7 @@ DECLARE
     privilege text;
     allowed boolean;
     is_runtime boolean;
+    is_operator boolean;
     column_list text;
     actual_tables text[];
 BEGIN
@@ -74,6 +87,15 @@ BEGIN
     IF (SELECT count(*) FROM pg_roles WHERE rolname IN (runtime_name,retention_name)) <> 2 THEN
         RAISE EXCEPTION 'profile principals must already exist';
     END IF;
+    IF operator_name IS NULL AND current_setting('stateknot.profile_operator_required',true)='true' THEN
+        RAISE EXCEPTION 'retention operator name is required';
+    END IF;
+    IF operator_name IS NOT NULL THEN
+        IF operator_name IN (runtime_name,retention_name,current_user,'public') THEN
+            RAISE EXCEPTION 'retention operator requires a distinct dedicated role';
+        END IF;
+        SELECT oid INTO STRICT operator_id FROM pg_roles WHERE rolname=operator_name;
+    END IF;
     SELECT oid INTO runtime_id FROM pg_roles WHERE rolname=runtime_name;
     SELECT oid INTO retention_id FROM pg_roles WHERE rolname=retention_name;
     IF EXISTS (SELECT FROM pg_roles WHERE oid=owner_id AND (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls))
@@ -82,9 +104,10 @@ BEGIN
        OR (SELECT relowner FROM pg_class WHERE oid='public._sqlx_migrations'::regclass) <> owner_id THEN
         RAISE EXCEPTION 'run as the non-superuser dedicated database and migration owner';
     END IF;
-    FOR principal IN SELECT * FROM pg_roles WHERE rolname IN (runtime_name,retention_name) LOOP
+    FOR principal IN SELECT * FROM pg_roles WHERE rolname IN (runtime_name,retention_name,operator_name) LOOP
         IF principal.rolsuper OR principal.rolcreatedb OR principal.rolcreaterole
            OR principal.rolreplication OR principal.rolbypassrls OR NOT principal.rolcanlogin
+           OR (principal.oid=operator_id AND principal.rolinherit)
            OR EXISTS (SELECT FROM pg_auth_members WHERE member=principal.oid)
            OR EXISTS (SELECT FROM pg_auth_members WHERE roleid=principal.oid)
            OR EXISTS (SELECT FROM pg_database WHERE datdba=principal.oid) THEN
@@ -92,18 +115,36 @@ BEGIN
         END IF;
     END LOOP;
     IF (SELECT array_agg(version ORDER BY version) FROM public._sqlx_migrations WHERE success)
-       IS DISTINCT FROM ARRAY(SELECT generate_series(1,39)::bigint)
-       OR (SELECT count(*) FROM public._sqlx_migrations) <> 39 THEN
-        RAISE EXCEPTION 'profile requires exact schema version 39';
+       IS DISTINCT FROM ARRAY(SELECT generate_series(1,41)::bigint)
+       OR (SELECT count(*) FROM public._sqlx_migrations) <> 41 THEN
+        RAISE EXCEPTION 'profile requires exact schema version 41';
     END IF;
     SELECT array_agg(relname::text ORDER BY relname COLLATE "C") INTO actual_tables
       FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relkind IN ('r','p','v','m','f','S');
     IF actual_tables IS DISTINCT FROM tables THEN
-        RAISE EXCEPTION 'profile table inventory does not match schema 39';
+        RAISE EXCEPTION 'profile table inventory does not match schema 41';
+    END IF;
+    IF array_position(operator_routines,NULL::oid) IS NOT NULL
+       OR EXISTS (
+           SELECT FROM pg_proc WHERE oid=ANY(operator_routines)
+             AND (prokind<>'f' OR NOT prosecdef OR proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog'])
+       ) THEN
+        RAISE EXCEPTION 'profile requires the exact schema-40 retention operator functions';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_proc WHERE oid=visibility_routine AND prokind='f'
+          AND prosecdef AND provolatile='s' AND NOT proretset AND prorettype='boolean'::regtype
+          AND proconfig=ARRAY['search_path=pg_catalog']
+    ) THEN
+        RAISE EXCEPTION 'profile requires the exact Run retirement visibility function';
     END IF;
     IF EXISTS (SELECT FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relowner<>owner_id)
-       OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='stateknot'::regnamespace AND (proowner<>owner_id OR prosecdef)) THEN
-        RAISE EXCEPTION 'profile requires owner-controlled objects and invoker functions';
+       OR EXISTS (
+           SELECT FROM pg_proc WHERE pronamespace='stateknot'::regnamespace
+             AND (proowner<>owner_id
+                  OR (prosecdef AND oid<>visibility_routine AND NOT oid=ANY(operator_routines)))
+       ) THEN
+        RAISE EXCEPTION 'profile requires owner-controlled objects and only allowlisted definer functions';
     END IF;
     -- Reject misspelled or removed update columns rather than silently weakening
     -- the audit. New columns receive no UPDATE permission automatically.
@@ -113,7 +154,7 @@ BEGIN
             RAISE EXCEPTION 'unknown mutable column in role profile: %.%', table_name,column_name;
         END IF;
     END LOOP;
-    IF apply_changes THEN
+    IF apply_changes AND operator_id IS NULL THEN
         EXECUTE format('REVOKE CREATE,TEMPORARY ON DATABASE %I FROM PUBLIC',current_database());
         EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I,%I',current_database(),runtime_name,retention_name);
         EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I,%I',current_database(),runtime_name,retention_name);
@@ -128,10 +169,13 @@ BEGIN
             EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM PUBLIC,%I,%I',column_list,relation.oid::regclass,runtime_name,retention_name);
         END LOOP;
         EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stateknot FROM PUBLIC,%I,%I',runtime_name,retention_name);
-        EXECUTE format('GRANT EXECUTE ON FUNCTION stateknot.is_uuid_v7(uuid) TO %I',runtime_name);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION stateknot.is_uuid_v7(uuid),
+            stateknot.run_is_retired(text,uuid) TO %I',runtime_name);
         EXECUTE format('GRANT SELECT ON public._sqlx_migrations TO %I,%I',runtime_name,retention_name);
         FOREACH table_name IN ARRAY tables LOOP
-            EXECUTE format('GRANT SELECT,INSERT ON stateknot.%I TO %I',table_name,runtime_name);
+            IF NOT table_name=ANY(operator_tables) THEN
+                EXECUTE format('GRANT SELECT,INSERT ON stateknot.%I TO %I',table_name,runtime_name);
+            END IF;
         END LOOP;
         FOR table_name, column_name IN SELECT key,jsonb_array_elements_text(value) FROM jsonb_each(updates) LOOP
             EXECUTE format('GRANT UPDATE (%I) ON stateknot.%I TO %I',column_name,table_name,runtime_name);
@@ -148,6 +192,32 @@ BEGIN
         EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA stateknot REVOKE ALL ON FUNCTIONS FROM PUBLIC,%I,%I',runtime_name,retention_name);
         EXECUTE format('ALTER DEFAULT PRIVILEGES REVOKE ALL ON SEQUENCES FROM PUBLIC,%I,%I',runtime_name,retention_name);
         EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA stateknot REVOKE ALL ON SEQUENCES FROM PUBLIC,%I,%I',runtime_name,retention_name);
+    ELSIF apply_changes THEN
+        -- This profile changes only the operator. Existing trusted roles must
+        -- already pass the audit below.
+        EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I',current_database(),operator_name);
+        EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I',current_database(),operator_name);
+        EXECUTE format('REVOKE ALL ON SCHEMA public,stateknot FROM %I',operator_name);
+        EXECUTE format('GRANT USAGE ON SCHEMA stateknot TO %I',operator_name);
+        EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA stateknot FROM %I',operator_name);
+        EXECUTE format('REVOKE ALL ON TABLE public._sqlx_migrations FROM %I',operator_name);
+        FOR relation IN SELECT oid FROM pg_class WHERE (relnamespace='stateknot'::regnamespace AND relkind='r')
+                        OR oid='public._sqlx_migrations'::regclass LOOP
+            SELECT string_agg(quote_ident(attname),',') INTO column_list FROM pg_attribute
+             WHERE attrelid=relation.oid AND attnum>0 AND NOT attisdropped;
+            EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM %I',column_list,relation.oid::regclass,operator_name);
+        END LOOP;
+        FOREACH table_name IN ARRAY operator_tables LOOP
+            EXECUTE format('GRANT SELECT ON stateknot.%I TO %I',table_name,operator_name);
+        END LOOP;
+        EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA stateknot FROM %I',operator_name);
+        FOR routine IN SELECT oid FROM pg_proc WHERE oid=ANY(operator_routines) LOOP
+            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I',routine.oid::regprocedure,operator_name);
+        END LOOP;
+        FOREACH privilege IN ARRAY ARRAY['TABLES','FUNCTIONS','SEQUENCES'] LOOP
+            EXECUTE format('ALTER DEFAULT PRIVILEGES REVOKE ALL ON %s FROM %I',privilege,operator_name);
+            EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA stateknot REVOKE ALL ON %s FROM %I',privilege,operator_name);
+        END LOOP;
     END IF;
     -- Global defaults can be implicit (functions normally grant PUBLIC EXECUTE)
     -- or explicit; per-schema defaults add privileges rather than subtracting.
@@ -157,37 +227,53 @@ BEGIN
                 (SELECT defaclacl FROM pg_default_acl WHERE defaclrole=owner_id
                  AND defaclnamespace=0 AND defaclobjtype=privilege::"char"),
                 acldefault(privilege::"char",owner_id))) acl
-            WHERE grantee=0 OR grantee IN (runtime_id,retention_id)
+            WHERE grantee=0 OR grantee IN (runtime_id,retention_id,operator_id)
         ) OR EXISTS (
             SELECT FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
              WHERE defaclrole=owner_id AND defaclobjtype=privilege::"char"
                AND defaclnamespace='stateknot'::regnamespace
-               AND (grantee=0 OR grantee IN (runtime_id,retention_id))
+               AND (grantee=0 OR grantee IN (runtime_id,retention_id,operator_id))
         ) THEN
             RAISE EXCEPTION 'unsafe default privileges for future profile objects';
         END IF;
     END LOOP;
     -- Effective privileges, not only direct ACL entries: PUBLIC grants and
     -- column grants are additive and must not bypass the allowlist.
-    FOR principal IN SELECT oid,rolname FROM pg_roles WHERE rolname IN (runtime_name,retention_name) LOOP
+    FOR principal IN SELECT oid,rolname FROM pg_roles WHERE rolname IN (runtime_name,retention_name,operator_name) LOOP
         is_runtime := principal.rolname=runtime_name;
+        is_operator := principal.oid IS NOT DISTINCT FROM operator_id;
         IF NOT has_database_privilege(principal.oid,current_database(),'CONNECT')
            OR has_database_privilege(principal.oid,current_database(),'CREATE,TEMPORARY')
            OR has_database_privilege(principal.oid,current_database(),'CONNECT WITH GRANT OPTION')
            OR has_parameter_privilege(principal.oid,'session_replication_role','SET,ALTER SYSTEM')
            OR EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_' AND has_schema_privilege(principal.oid,oid,'CREATE'))
            OR NOT has_schema_privilege(principal.oid,'stateknot','USAGE')
-           OR NOT has_schema_privilege(principal.oid,'public','USAGE') THEN
+           OR has_schema_privilege(principal.oid,'public','USAGE') IS DISTINCT FROM (NOT is_operator) THEN
             RAISE EXCEPTION 'unsafe database/schema privileges for profile principal';
         END IF;
         IF has_schema_privilege(principal.oid,'public','USAGE WITH GRANT OPTION')
            OR has_schema_privilege(principal.oid,'stateknot','USAGE WITH GRANT OPTION') THEN
             RAISE EXCEPTION 'unexpected schema grant option';
         END IF;
-        FOR relation IN SELECT oid,relname FROM pg_class WHERE (relnamespace='stateknot'::regnamespace AND relkind='r')
-                        OR oid='public._sqlx_migrations'::regclass LOOP
+        IF is_operator AND EXISTS (
+            SELECT FROM pg_namespace n
+            WHERE n.nspname NOT IN ('stateknot','information_schema') AND n.nspname !~ '^pg_'
+              AND has_schema_privilege(principal.oid,n.oid,'USAGE')
+        ) THEN
+            RAISE EXCEPTION 'unexpected retention operator schema usage';
+        END IF;
+        FOR relation IN
+            SELECT c.oid,c.relname,
+                   n.nspname='stateknot' AND c.relname=ANY(operator_tables) AS retention_metadata
+            FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE (n.nspname='stateknot' AND c.relkind='r') OR c.oid='public._sqlx_migrations'::regclass
+               OR (is_operator AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
+                   AND c.relkind IN ('r','p','v','m','f'))
+        LOOP
             FOREACH privilege IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
                 allowed := CASE
+                    WHEN is_operator THEN relation.retention_metadata AND privilege='SELECT'
+                    WHEN relation.retention_metadata THEN false
                     WHEN relation.relname='_sqlx_migrations' THEN privilege='SELECT'
                     WHEN is_runtime THEN privilege IN ('SELECT','INSERT')
                     ELSE relation.relname='scheduler_fairness_reservations' AND privilege IN ('SELECT','DELETE') END;
@@ -203,6 +289,8 @@ BEGIN
             FOR col IN SELECT attnum,attname FROM pg_attribute WHERE attrelid=relation.oid AND attnum>0 AND NOT attisdropped LOOP
                 FOREACH privilege IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES'] LOOP
                     allowed := CASE
+                        WHEN is_operator THEN relation.retention_metadata AND privilege='SELECT'
+                        WHEN relation.retention_metadata THEN false
                         WHEN relation.relname='_sqlx_migrations' THEN privilege='SELECT'
                         WHEN is_runtime THEN privilege IN ('SELECT','INSERT') OR
                             (privilege='UPDATE' AND coalesce(updates->relation.relname ? col.attname,false))
@@ -215,8 +303,24 @@ BEGIN
                 END LOOP;
             END LOOP;
         END LOOP;
-        FOR routine IN SELECT oid FROM pg_proc WHERE pronamespace='stateknot'::regnamespace LOOP
-            allowed := is_runtime AND routine.oid='stateknot.is_uuid_v7(uuid)'::regprocedure;
+        IF is_operator AND EXISTS (
+            SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE CASE WHEN c.relkind='S' AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
+                       THEN has_sequence_privilege(principal.oid,c.oid,'SELECT,USAGE,UPDATE')
+                       ELSE false END
+        ) THEN
+            RAISE EXCEPTION 'unexpected retention operator sequence access';
+        END IF;
+        FOR routine IN
+            SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='stateknot'
+               OR (is_operator AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_')
+        LOOP
+            allowed := CASE
+                WHEN is_operator THEN routine.oid=ANY(operator_routines)
+                ELSE is_runtime AND routine.oid IN ('stateknot.is_uuid_v7(uuid)'::regprocedure::oid,
+                                                    visibility_routine)
+            END;
             IF has_function_privilege(principal.oid,routine.oid,'EXECUTE') <> allowed
                OR has_function_privilege(principal.oid,routine.oid,'EXECUTE WITH GRANT OPTION') THEN
                 RAISE EXCEPTION 'function privilege mismatch';

@@ -292,9 +292,14 @@ impl PostgresStore {
             if exists {
                 return Err(StoreError::ChildRunConflict);
             }
-            if load_locked_agent_admission(&mut tx, key.tenant_id(), child_id)
-                .await?
-                .is_some()
+            if load_locked_agent_admission(
+                &mut tx,
+                key.tenant_id(),
+                child_id,
+                AgentRunVisibility::Owning,
+            )
+            .await?
+            .is_some()
             {
                 return Err(StoreError::ChildRunConflict);
             }
@@ -303,6 +308,7 @@ impl PostgresStore {
                 intent.child().clone(),
                 child_append,
                 child_checkpoint,
+                AgentRunVisibility::Owning,
             ))
             .await?
             {

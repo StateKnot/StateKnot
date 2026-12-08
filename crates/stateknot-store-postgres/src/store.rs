@@ -514,6 +514,22 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            40,
+            Cow::Borrowed("Run retention"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0040_run_retention.sql")),
+            false,
+        ),
+        Migration::new(
+            41,
+            Cow::Borrowed("Run retirement visibility"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0041_run_retirement_visibility.sql"
+            )),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -705,6 +721,34 @@ WHERE reservation.reservation_id = $1
 
 const VERIFY_SCHEMA_OBJECTS: &str = r"
 SELECT to_regclass('stateknot.runs') IS NOT NULL
+   AND (SELECT count(*) = 3 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
+       to_regclass('stateknot.run_retention_policies'),
+       to_regclass('stateknot.run_legal_holds'),
+       to_regclass('stateknot.run_retirements')
+   ))
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_proc
+        WHERE prosecdef AND proconfig = ARRAY['search_path=pg_catalog']
+          AND oid IN (
+       to_regprocedure('stateknot.put_run_retention_policy(text,uuid,bigint,integer)'),
+       to_regprocedure('stateknot.place_run_legal_hold(text,uuid,uuid)'),
+       to_regprocedure('stateknot.release_run_legal_hold(text,uuid,uuid,uuid)'),
+       to_regprocedure('stateknot.retire_run(text,uuid,uuid,bigint)')
+   ))
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.run_is_retired(text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 's' AND NOT proretset
+          AND prorettype = 'pg_catalog.bool'::pg_catalog.regtype
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND (SELECT count(*) = 3 FROM pg_catalog.pg_trigger
+        WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
+          AND (tgrelid, tgname) IN (
+       (to_regclass('stateknot.run_retention_policies'), 'run_retention_policies_immutable'),
+       (to_regclass('stateknot.run_legal_holds'), 'run_legal_holds_immutable'),
+       (to_regclass('stateknot.run_retirements'), 'run_retirements_immutable')
+   ))
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
    AND to_regclass('stateknot.artifacts_provenance') IS NOT NULL
@@ -4090,6 +4134,56 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
     where
         V: GraphSchemaValidator + ?Sized,
     {
+        Box::pin(self.admit_agent_run_inner(
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Owning,
+        ))
+        .await
+    }
+
+    /// Admits an Agent run for a consumer-facing caller.
+    ///
+    /// An already retired Run returns [`StoreError::RunNotFound`] before its
+    /// durable admission can be compared or returned. Authorization is the
+    /// caller's responsibility. Other prerequisites match [`Self::admit_agent_run`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the admission errors and [`StoreError::RunNotFound`] above.
+    pub async fn admit_visible_agent_run<V>(
+        &self,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+    ) -> Result<AgentAdmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
+        Box::pin(self.admit_agent_run_inner(
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Consumer,
+        ))
+        .await
+    }
+
+    async fn admit_agent_run_inner<V>(
+        &self,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+        visibility: AgentRunVisibility,
+    ) -> Result<AgentAdmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
         validate_agent_admission_commit_input(&intent, &append, &checkpoint_write)?;
         let tenant_id = intent.provenance().tenant_id().clone();
         let run_id = intent.provenance().run_id();
@@ -4100,7 +4194,9 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         let mut probe = self
             .begin_mutation("agent admission idempotency probe")
             .await?;
-        if let Some(stored) = load_locked_agent_admission(&mut probe, &tenant_id, run_id).await? {
+        if let Some(stored) =
+            load_locked_agent_admission(&mut probe, &tenant_id, run_id, visibility).await?
+        {
             validate_agent_admission_retry(&stored, &intent, &append, &checkpoint_write)?;
             probe.commit().await.map_err(|source| {
                 StoreError::database("agent admission idempotency probe commit", source)
@@ -4118,7 +4214,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
 
         let mut transaction = self.begin_mutation("atomic agent admission").await?;
         if let Some(stored) =
-            load_locked_agent_admission(&mut transaction, &tenant_id, run_id).await?
+            load_locked_agent_admission(&mut transaction, &tenant_id, run_id, visibility).await?
         {
             validate_agent_admission_retry(&stored, &intent, &append, &checkpoint_write)?;
             transaction.commit().await.map_err(|source| {
@@ -4132,6 +4228,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             intent,
             append,
             checkpoint_write,
+            visibility,
         ))
         .await?;
         transaction
@@ -4180,6 +4277,60 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
     where
         V: GraphSchemaValidator + ?Sized,
     {
+        Box::pin(self.submit_agent_run_inner(
+            key,
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Owning,
+        ))
+        .await
+    }
+
+    /// Submits an Agent run through an ingress key for a consumer-facing caller.
+    ///
+    /// If the key or candidate Run refers to retired data, the retained mapping
+    /// stays in place and [`StoreError::RunNotFound`] is returned before comparing
+    /// fingerprints or writing a mapping. Authorization is the caller's responsibility.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::submit_agent_run`] and [`StoreError::RunNotFound`].
+    pub async fn submit_visible_agent_run<V>(
+        &self,
+        key: &AgentSubmissionKey,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+    ) -> Result<AgentSubmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
+        Box::pin(self.submit_agent_run_inner(
+            key,
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Consumer,
+        ))
+        .await
+    }
+
+    async fn submit_agent_run_inner<V>(
+        &self,
+        key: &AgentSubmissionKey,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+        visibility: AgentRunVisibility,
+    ) -> Result<AgentSubmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
         validate_agent_admission_commit_input(&intent, &append, &checkpoint_write)?;
         let tenant_id = intent.provenance().tenant_id().clone();
         let run_id = intent.provenance().run_id();
@@ -4195,7 +4346,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             .begin_mutation("agent submission idempotency probe")
             .await?;
         if let Some(stored) =
-            load_locked_agent_submission(&mut probe, &tenant_id, key_digest).await?
+            load_locked_agent_submission(&mut probe, &tenant_id, key_digest, visibility).await?
         {
             if stored.submission_digest() != submission_digest {
                 return Err(StoreError::AgentSubmissionConflict);
@@ -4216,7 +4367,8 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
 
         let mut transaction = self.begin_mutation("atomic agent submission").await?;
         if let Some(stored) =
-            load_locked_agent_submission(&mut transaction, &tenant_id, key_digest).await?
+            load_locked_agent_submission(&mut transaction, &tenant_id, key_digest, visibility)
+                .await?
         {
             if stored.submission_digest() != submission_digest {
                 return Err(StoreError::AgentSubmissionConflict);
@@ -4228,7 +4380,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         }
 
         let admission = if let Some(stored) =
-            load_locked_agent_admission(&mut transaction, &tenant_id, run_id).await?
+            load_locked_agent_admission(&mut transaction, &tenant_id, run_id, visibility).await?
         {
             validate_agent_admission_retry(&stored, &intent, &append, &checkpoint_write)?;
             stored
@@ -4238,6 +4390,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
                 intent,
                 append,
                 checkpoint_write,
+                visibility,
             ))
             .await?
             {
@@ -4273,6 +4426,33 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         tenant_id: &TenantId,
         key: &AgentSubmissionKey,
     ) -> Result<StoredAgentSubmission, StoreError> {
+        Box::pin(self.load_agent_submission_inner(tenant_id, key, AgentRunVisibility::Owning)).await
+    }
+
+    /// Loads a consumer-facing submission mapping and verifies its Run.
+    ///
+    /// Retirement and the mapping are observed in the same repeatable-read
+    /// transaction. The caller authorizes the lookup before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::load_agent_submission`] and
+    /// [`StoreError::RunNotFound`] for a retired Run.
+    pub async fn load_visible_agent_submission(
+        &self,
+        tenant_id: &TenantId,
+        key: &AgentSubmissionKey,
+    ) -> Result<StoredAgentSubmission, StoreError> {
+        Box::pin(self.load_agent_submission_inner(tenant_id, key, AgentRunVisibility::Consumer))
+            .await
+    }
+
+    async fn load_agent_submission_inner(
+        &self,
+        tenant_id: &TenantId,
+        key: &AgentSubmissionKey,
+        visibility: AgentRunVisibility,
+    ) -> Result<StoredAgentSubmission, StoreError> {
         let key_digest = key.digest_for(tenant_id);
         let mut transaction = self.begin_repeatable_read("agent submission load").await?;
         let row = load_agent_submission_row(&mut transaction, tenant_id, key_digest)
@@ -4280,6 +4460,9 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             .ok_or(StoreError::AgentSubmissionNotFound)?;
         let run_id = RunId::from_uuid(row.run_id)
             .map_err(|_| StoreError::corrupt("agent submission run identity"))?;
+        visibility
+            .verify(&mut transaction, tenant_id, run_id)
+            .await?;
         let run_row = query_as::<_, RunRow>(SELECT_RUN)
             .bind(tenant_id.as_str())
             .bind(*run_id.as_uuid())
@@ -4318,26 +4501,112 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         tenant_id: &TenantId,
         run_id: RunId,
     ) -> Result<StoredAgentAdmission, StoreError> {
-        let mut transaction = self.begin_repeatable_read("agent admission load").await?;
-        let run_row = query_as::<_, RunRow>(SELECT_RUN)
-            .bind(tenant_id.as_str())
-            .bind(*run_id.as_uuid())
-            .fetch_optional(&mut *transaction)
+        Box::pin(self.load_agent_admission_inner(tenant_id, run_id, AgentRunVisibility::Owning))
             .await
-            .map_err(|source| StoreError::database("agent admission run load", source))?
-            .ok_or(StoreError::AgentAdmissionNotFound)?;
-        let run = decode_run(run_row)?;
-        verify_current_wait_set(&mut transaction, &run).await?;
-        Box::pin(root_graph_barriers::verify_run(&mut transaction, &run)).await?;
-        let admission_row = load_agent_admission_row(&mut transaction, tenant_id, run_id)
-            .await?
-            .ok_or(StoreError::AgentAdmissionNotFound)?;
-        let stored = verify_stored_agent_admission(&mut transaction, run, admission_row).await?;
+    }
+
+    /// Loads a consumer-facing Agent admission and its current Run.
+    ///
+    /// Retirement is checked in the same snapshot as the admission. The caller
+    /// authorizes access before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::load_agent_admission`] and
+    /// [`StoreError::RunNotFound`] for a retired Run.
+    pub async fn load_visible_agent_admission(
+        &self,
+        tenant_id: &TenantId,
+        run_id: RunId,
+    ) -> Result<StoredAgentAdmission, StoreError> {
+        Box::pin(self.load_agent_admission_inner(tenant_id, run_id, AgentRunVisibility::Consumer))
+            .await
+    }
+
+    async fn load_agent_admission_inner(
+        &self,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        visibility: AgentRunVisibility,
+    ) -> Result<StoredAgentAdmission, StoreError> {
+        let mut transaction = self.begin_repeatable_read("agent admission load").await?;
+        let stored = Box::pin(Self::read_agent_admission(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            visibility,
+        ))
+        .await?;
         transaction
             .commit()
             .await
             .map_err(|source| StoreError::database("agent admission load commit", source))?;
         Ok(stored)
+    }
+
+    async fn read_agent_admission(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        visibility: AgentRunVisibility,
+    ) -> Result<StoredAgentAdmission, StoreError> {
+        visibility.verify(transaction, tenant_id, run_id).await?;
+        let run_row = query_as::<_, RunRow>(SELECT_RUN)
+            .bind(tenant_id.as_str())
+            .bind(*run_id.as_uuid())
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|source| StoreError::database("agent admission run load", source))?
+            .ok_or(StoreError::AgentAdmissionNotFound)?;
+        let run = decode_run(run_row)?;
+        verify_current_wait_set(transaction, &run).await?;
+        Box::pin(root_graph_barriers::verify_run(transaction, &run)).await?;
+        let admission_row = load_agent_admission_row(transaction, tenant_id, run_id)
+            .await?
+            .ok_or(StoreError::AgentAdmissionNotFound)?;
+        verify_stored_agent_admission(transaction, run, admission_row).await
+    }
+
+    /// Loads a consumer-facing Agent admission and bounded journal page.
+    ///
+    /// The caller authorizes the request first. One repeatable-read transaction
+    /// verifies visibility, admission, exact cursor and journal suffix against
+    /// the same current Run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::load_visible_agent_admission`] and
+    /// [`Self::load_journal_page`].
+    pub async fn load_visible_agent_activity(
+        &self,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        after: Option<&JournalHead>,
+        page_size: JournalPageSize,
+    ) -> Result<(StoredAgentAdmission, JournalPage), StoreError> {
+        let mut transaction = self.begin_repeatable_read("agent activity load").await?;
+        let stored = Box::pin(Self::read_agent_admission(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            AgentRunVisibility::Consumer,
+        ))
+        .await?;
+        validate_journal_cursor_scope(tenant_id, run_id, after)?;
+        let page = Box::pin(Self::read_journal_page(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            stored.run(),
+            after,
+            page_size,
+        ))
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("agent activity load commit", source))?;
+        Ok((stored, page))
     }
 
     /// Loads and validates one tenant-scoped run snapshot.
@@ -8881,11 +9150,7 @@ WHERE tenant_id = $1
         after: Option<&JournalHead>,
         page_size: JournalPageSize,
     ) -> Result<JournalPage, StoreError> {
-        if let Some(head) = after {
-            if head.tenant_id() != tenant_id || head.run_id() != run_id {
-                return Err(StoreError::InvalidJournalCursor);
-            }
-        }
+        validate_journal_cursor_scope(tenant_id, run_id, after)?;
 
         let mut transaction = self.begin_repeatable_read("journal page").await?;
         let row = query_as::<_, RunRow>(SELECT_RUN)
@@ -8897,6 +9162,30 @@ WHERE tenant_id = $1
             .ok_or(StoreError::RunNotFound)?;
         let run = decode_run(row)?;
 
+        let page = Box::pin(Self::read_journal_page(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            &run,
+            after,
+            page_size,
+        ))
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("journal page commit", source))?;
+        Ok(page)
+    }
+
+    async fn read_journal_page(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        run: &StoredRun,
+        after: Option<&JournalHead>,
+        page_size: JournalPageSize,
+    ) -> Result<JournalPage, StoreError> {
         let mut verifier = if let Some(head) = after {
             let cursor_row = query_as::<_, EventRow>(SELECT_EVENT_BY_SEQUENCE)
                 .bind(tenant_id.as_str())
@@ -8905,12 +9194,12 @@ WHERE tenant_id = $1
                     i64::try_from(head.sequence().get())
                         .map_err(|_| StoreError::InvalidJournalCursor)?,
                 )
-                .fetch_optional(&mut *transaction)
+                .fetch_optional(&mut **transaction)
                 .await
                 .map_err(|source| StoreError::database("journal cursor load", source))?
                 .ok_or(StoreError::InvalidJournalCursor)?;
             let cursor = decode_event(cursor_row)?;
-            Box::pin(root_graph_barriers::verify_event(&mut transaction, &cursor)).await?;
+            Box::pin(root_graph_barriers::verify_event(transaction, &cursor)).await?;
             if cursor.head() != *head {
                 return Err(StoreError::InvalidJournalCursor);
             }
@@ -8928,7 +9217,7 @@ WHERE tenant_id = $1
             .bind(*run_id.as_uuid())
             .bind(after_sequence)
             .bind(query_limit)
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut **transaction)
             .await
             .map_err(|source| StoreError::database("journal page load", source))?;
 
@@ -8947,10 +9236,6 @@ WHERE tenant_id = $1
             return Err(StoreError::corrupt("run journal head"));
         }
 
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("journal page commit", source))?;
         Ok(JournalPage { events, has_more })
     }
 
@@ -10332,6 +10617,45 @@ impl fmt::Debug for PostgresStore {
             .field("transport_security", &self.options.transport_security())
             .field("max_connections", &self.options.max_connections)
             .finish_non_exhaustive()
+    }
+}
+
+fn validate_journal_cursor_scope(
+    tenant_id: &TenantId,
+    run_id: RunId,
+    after: Option<&JournalHead>,
+) -> Result<(), StoreError> {
+    if after.is_some_and(|head| head.tenant_id() != tenant_id || head.run_id() != run_id) {
+        return Err(StoreError::InvalidJournalCursor);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum AgentRunVisibility {
+    Owning,
+    Consumer,
+}
+
+impl AgentRunVisibility {
+    /// Use the calling transaction's snapshot or exact Run lock.
+    async fn verify(
+        self,
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+    ) -> Result<(), StoreError> {
+        if matches!(self, Self::Consumer)
+            && query_scalar::<_, bool>("SELECT stateknot.run_is_retired($1, $2)")
+                .bind(tenant_id.as_str())
+                .bind(*run_id.as_uuid())
+                .fetch_one(&mut **transaction)
+                .await
+                .map_err(|source| StoreError::database("Run retirement visibility", source))?
+        {
+            return Err(StoreError::RunNotFound);
+        }
+        Ok(())
     }
 }
 
@@ -14434,6 +14758,7 @@ async fn load_locked_agent_admission(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: &TenantId,
     run_id: RunId,
+    visibility: AgentRunVisibility,
 ) -> Result<Option<StoredAgentAdmission>, StoreError> {
     lock_agent_admission_key(transaction, tenant_id, run_id).await?;
     let run_row = query_as::<_, RunRow>(SELECT_RUN_FOR_UPDATE)
@@ -14445,6 +14770,7 @@ async fn load_locked_agent_admission(
     let Some(run_row) = run_row else {
         return Ok(None);
     };
+    visibility.verify(transaction, tenant_id, run_id).await?;
     let run = decode_run(run_row)?;
     verify_current_wait_set(transaction, &run).await?;
     let admission_row = load_agent_admission_row(transaction, tenant_id, run_id)
@@ -14567,6 +14893,7 @@ async fn load_locked_agent_submission(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: &TenantId,
     key_digest: Digest,
+    visibility: AgentRunVisibility,
 ) -> Result<Option<StoredAgentSubmission>, StoreError> {
     lock_agent_submission_key(transaction, tenant_id, key_digest).await?;
     // The transaction-scoped key advisory lock serializes every mapping writer.
@@ -14583,7 +14910,7 @@ async fn load_locked_agent_submission(
     };
     let run_id = RunId::from_uuid(row.run_id)
         .map_err(|_| StoreError::corrupt("agent submission run identity"))?;
-    let admission = load_locked_agent_admission(transaction, tenant_id, run_id)
+    let admission = load_locked_agent_admission(transaction, tenant_id, run_id, visibility)
         .await?
         .ok_or_else(|| StoreError::corrupt("agent submission admission reference"))?;
     verify_agent_submission(&row, key_digest, admission).map(Some)
@@ -14795,6 +15122,7 @@ async fn commit_new_agent_admission(
     intent: AgentAdmissionIntent,
     append: JournalAppend,
     checkpoint_write: CheckpointWrite,
+    visibility: AgentRunVisibility,
 ) -> Result<NewAgentAdmissionOutcome, StoreError> {
     let tenant_id = intent.provenance().tenant_id().clone();
     let run_id = intent.provenance().run_id();
@@ -14810,7 +15138,7 @@ async fn commit_new_agent_admission(
         .map_err(|_| StoreError::InvalidAgentAdmissionCommit)?;
 
     if !insert_agent_pending_run(transaction, &pending).await? {
-        let stored = load_locked_agent_admission(transaction, &tenant_id, run_id)
+        let stored = load_locked_agent_admission(transaction, &tenant_id, run_id, visibility)
             .await?
             .ok_or(StoreError::AgentAdmissionConflict)?;
         validate_agent_admission_retry(&stored, admission.intent(), &append, &checkpoint_write)?;

@@ -35,3 +35,19 @@ _Avoid_: Total usage, structural minimum
 The settled cumulative usage of isolated child Run subtrees attributable to their
 owning Run. Each subtree contributes once to that owner's total usage.
 _Avoid_: Frame usage, reservation
+
+**Tenant Run retention policy**:
+A versioned tenant rule specifying when a terminal Run becomes eligible for a
+**Run retirement marker**. A tenant with no enabled policy retains its Runs.
+_Avoid_: Scheduler reservation lifetime, backup retention
+
+**Run legal hold**:
+An independent, recorded obligation to retain one tenant's Run until that hold
+is released. Each hold has its own identity.
+_Avoid_: Run cancellation, retention duration
+
+**Run retirement marker**:
+The durable record that a terminal Run met its tenant's retention policy at a
+specific verified journal boundary. The Run identity and submission mapping
+remain part of its durable history.
+_Avoid_: Terminal transition, deletion receipt

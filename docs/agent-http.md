@@ -75,8 +75,10 @@ this HTTP response, **not** an idempotency key or durable receipt.
 
 Persist a high-entropy `AgentSubmissionKey` and the exact logical request **before**
 sending the first submission. A retry with the same key/content resolves the
-original Run; changed content is 409. Keep keys out of URLs, access logs and
-telemetry. Persist both `AgentCancellationIds` before cancelling and reuse the
+original Run. Changed content is 409 while that Run is visible. After retirement,
+authorized reads, cancellation and retries of that submission return 404
+(`agent_http.not_found`). The original key remains reserved. Keep keys out of
+URLs, access logs and telemetry. Persist both `AgentCancellationIds` before cancelling and reuse the
 entire pair on retry. A different pair is a competing cancellation, not recovery.
 
 Timeout, connection loss, shutdown, or a response-size failure does not prove a

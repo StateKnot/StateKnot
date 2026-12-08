@@ -1040,9 +1040,10 @@ impl PostgresStore {
         let run = base.run_id();
         let namespace = frame.namespace();
         let mut tx = self.begin_mutation("whole graph frame return").await?;
-        let admission = load_locked_agent_admission(&mut tx, tenant, run)
-            .await?
-            .ok_or(StoreError::AgentAdmissionConflict)?;
+        let admission =
+            load_locked_agent_admission(&mut tx, tenant, run, AgentRunVisibility::Owning)
+                .await?
+                .ok_or(StoreError::AgentAdmissionConflict)?;
         let graphs = closure(&mut tx, tenant, admission.admission().intent().graph()).await?;
         let mut replay = Replay::new(&mut tx);
         Box::pin(usage_floor_before(

@@ -94,6 +94,19 @@ journal head before switching traffic. Once schema 39 writers have resumed,
 restoring that backup would lose subsequent writes, including Tool charge
 receipts. Use a forward repair to preserve those writes.
 
+## Applying schema 41 for Run retention
+
+Validate a populated deployment backup and drain all writers before upgrading.
+With the schema 41 provider, run `PostgresStore::migrate_database` using
+the dedicated migration credential. This applies pending migrations, including
+40 on older databases. Apply and audit the matching runtime role profile. If Run retention
+operations are enabled, apply and audit the separate operator profile as well.
+Before resuming traffic, connect with the runtime credential and verify the
+retirement check for a known visible Run. Include the retention tables and
+submission mappings in subsequent backups. See the
+[Run retention operator guide](postgresql-roles.md#run-retention-operator) and
+[retirement RFC](rfcs/0028-run-retention-and-legal-hold.md).
+
 ## Explicit local development
 
 For a local PostgreSQL instance on a trusted machine:

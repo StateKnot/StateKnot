@@ -727,7 +727,7 @@ where
         let stored = self
             .runtime
             .store
-            .load_agent_admission(self.caller.tenant_id(), snapshot.provenance().run_id())
+            .load_visible_agent_admission(self.caller.tenant_id(), snapshot.provenance().run_id())
             .await?;
         let admission = stored.admission();
         let intent = admission.intent();

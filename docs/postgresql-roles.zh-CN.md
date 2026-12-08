@@ -4,14 +4,16 @@
 
 [English](postgresql-roles.md)
 
-`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema39 的可执行最小权限
+`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema41 的可执行最小权限
 部署配置，分离迁移、服务端运行时和公平调度预留记录清理账号。它**不构成不可信
 Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新控制面投影。不得向
 用户、Tool、插件或远程 Worker 分发数据库凭证。RFC-0003 的 Worker 专用过程/服务
 边界和 RFC-0004 的完整子任务验收仍未完成。
 迁移38为完整帧关闭 guard 增加独立版本的 published、未消费 Join 停止证明。
 迁移39记录失败 Node attempt 已计费的 Tool 终态版本，并将计费明细绑定到失败事件。
-54 张表及其表级授权沿用 schema38。当前 schema39 的角色资格和升级资格需要分别实测。
+schema40 新增 3 张 Run 保留元数据表，精确清单共 57 张表。运行时和调度预留清理账号
+的表授权范围仍为原有 54 张执行表。schema41 增加布尔函数，运行时在读取 Run 的
+同一快照内通过它检查退役状态。
 
 纯远端计算可以使用单独的 [MCP 计算 Worker](mcp-compute-worker.zh-CN.md)：
 不传数据库凭证，Driver 仍留在受信任宿主，不改变上述 SQL 角色边界。
@@ -20,8 +22,8 @@ Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新
 
 | 账号 | 允许 | 禁止 |
 |---|---|---|
-| 迁移所有者 | 拥有专用数据库、Schema、表和 invoker 函数；显式迁移及权限配置/审计 | 在本配置中使用超级用户、角色管理、复制或绕过 RLS；凭证进入运行时进程 |
-| 运行时 | CONNECT、Schema USAGE、读取迁移元数据；精确 54 张框架表的 SELECT/INSERT；仅指定投影列的 UPDATE；UUID 校验函数执行 | DDL、临时对象、DELETE/TRUNCATE、修改不可变证据或身份列、修改迁移元数据、转授权、切换所有者、禁用触发器 |
+| 迁移所有者 | 拥有专用数据库、Schema、表和函数；显式迁移及权限配置/审计 | 在本配置中使用超级用户、角色管理、复制或绕过 RLS；凭证进入运行时进程 |
+| 运行时 | CONNECT、Schema USAGE、读取迁移元数据；精确 54 张执行表的 SELECT/INSERT；仅指定投影列的 UPDATE；执行 UUID 校验和 Run 退役查询 | DDL、临时对象、DELETE/TRUNCATE、修改不可变证据或身份列、修改迁移元数据、转授权、切换所有者、禁用触发器 |
 | 清理 | 读取迁移元数据；预留记录表的 SELECT/DELETE；仅该表 `reservation_id` 列的 UPDATE | 运行时写入、读取或修改日志/Checkpoint、修改调度策略或游标、DDL、迁移 |
 
 清理账号是**受信任的破坏性维护账号**。PostgreSQL 的 `FOR UPDATE SKIP LOCKED`
@@ -68,7 +70,9 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 脚本不会执行全局 REASSIGN OWNED 或擅自修复集群权限。
 
 应用模式会显式撤销遗留的表级和**列级**授权，再授予白名单，最后审计有效权限。
-审计失败则整个事务回滚；没有新增 SECURITY DEFINER 或运行时提权路径。
+审计失败则整个事务回滚。运行时可调用由迁移所有者控制的
+`stateknot.run_is_retired(text, uuid)`，按租户和 Run 读取布尔值。保留元数据和
+写入例程只对保留操作账号开放。
 事务配置 5 秒锁超时、30 秒语句超时，超时后应调查争用，再重试完整步骤。
 
 4. 将同一命令改为 `--set=apply=false` 执行不改变 ACL 的审计。它检查有效的
@@ -82,7 +86,7 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 
 - 新表、函数不会自动得到运行时授权；已有表新增列会继承表级 SELECT/INSERT，但
   不会自动得到 UPDATE。新迁移必须配套审核版本化白名单，再依次
-  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema39，迁移校验和
+  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema41，迁移校验和
   由固定版本的 provider 验证。
 - 重复应用幂等，并在已有持久化历史的数据上验证。只读审计只报告漂移，修复必须显式
   应用；其他 Schema 的异常创建权限会让操作回滚，不会被广泛撤销。
@@ -92,13 +96,47 @@ PGSERVICE=stateknot_migration psql -X --no-password \
   仍需审计特权会话、限制网络、加密备份、验证恢复/故障切换并保存源码绑定证据。
   不应通过给运行时 GRANT ALL 来绕开审计。
 
+## Run 保留操作账号
+
+为 Run 保留操作配置第四个独立 LOGIN。先应用原信任角色配置，然后以同一迁移所有者
+应用并审计操作角色。
+
+```sh
+psql 'service=stateknot-migration' \
+  --set=runtime_role=stateknot_runtime \
+  --set=retention_role=stateknot_retention \
+  --set=operator_role=stateknot_run_retention \
+  --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/run-retention-operator.psql
+```
+
+用 `apply=false` 审计已配置的授权。操作账号可以读取三张保留元数据表并调用四个
+受权例程。保留元数据只通过例程写入。部署方先在认证后的运维流程中选择租户和 Run，
+再分配并留存 UUIDv7 操作 ID。例程要求策略版本时，使用该租户当前版本。
+
+```sql
+SELECT revision, terminal_age_seconds
+FROM stateknot.run_retention_policies WHERE tenant_id = :'tenant'
+ORDER BY revision DESC LIMIT 1;
+
+SELECT * FROM stateknot.put_run_retention_policy(:'tenant', :'operation'::uuid, 0, 2592000);
+SELECT * FROM stateknot.place_run_legal_hold(:'tenant', :'run'::uuid, :'hold'::uuid);
+SELECT * FROM stateknot.release_run_legal_hold(:'tenant', :'run'::uuid, :'hold'::uuid, :'release'::uuid);
+SELECT * FROM stateknot.retire_run(:'tenant', :'run'::uuid, :'retirement'::uuid, 1);
+```
+
+示例策略以终态后 30 天为保留期并创建版本 1。通过已认证的操作账号连接，使用
+`psql --set` 传入示例变量。使用 READ COMMITTED，每个显式事务只处理一个租户。
+重试原操作时沿用原操作 ID 和全部输入。退役资格、冲突返回、回执恢复与归档及删除的
+前置条件见 [RFC-0028](rfcs/0028-run-retention-and-legal-hold.md)。
+
 ## 验证与边界
 
 历史 schema33 角色资格覆盖当时的52表配置，见
 [原 whole-frame 记录](qualification/experimental-whole-frames-2026-10-10.zh-CN.md)；
 这些结果不转授后续源码或 schema。当前强制 PostgreSQL 16/17 测试创建唯一可丢弃
-数据库及三个真实 LOGIN 身份，使用非超级用户迁移，通过各自凭证连接运行时/清理
-账号，验证 current_user = session_user。当前测试定义遍历54张表及列的有效权限，
+数据库及四个真实 LOGIN 身份，使用非超级用户迁移，通过各自凭证连接运行时/清理
+账号，验证 current_user = session_user。当前测试定义遍历 57 张表及列的有效权限，
 并断言禁止操作准确返回 SQLSTATE 42501；覆盖
 PUBLIC/列/转授权/默认权限漂移、SET-only 成员关系拒绝、配置整体回滚及未来对象
 默认不可访问。业务验证包含原始失败保留、子级取消/结算、Join 发布/消费/非初始

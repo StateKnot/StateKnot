@@ -1566,9 +1566,10 @@ impl PostgresStore {
         let run = base.run_id();
         let namespace = head.frame().namespace();
         let mut tx = self.begin_mutation("whole frame barrier").await?;
-        let admission = load_locked_agent_admission(&mut tx, tenant, run)
-            .await?
-            .ok_or(StoreError::AgentAdmissionConflict)?;
+        let admission =
+            load_locked_agent_admission(&mut tx, tenant, run, AgentRunVisibility::Owning)
+                .await?
+                .ok_or(StoreError::AgentAdmissionConflict)?;
         let graphs = closure(&mut tx, tenant, admission.admission().intent().graph()).await?;
         if let Some(existing) = row(&mut tx, tenant, run, namespace, base.checkpoint_id()).await? {
             let record = Box::pin(verified_record(

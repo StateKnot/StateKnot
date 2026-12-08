@@ -3,6 +3,11 @@
 
 use super::*;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use std::process::Stdio;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{Child, ChildStdin, ChildStdout, Command},
+};
 use tower_service::Service as _;
 
 fn options() -> AgentHttpSseOptions {
@@ -154,6 +159,309 @@ fn encoded(head: &JournalHead) -> String {
         "sk1.{}",
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(head).unwrap())
     )
+}
+
+async fn complete_retirement_fixture(f: &Fixture, run: RunId) {
+    let lease = f
+        .store
+        .claim_lease(f.caller.tenant_id(), run, AttemptId::generate())
+        .await
+        .unwrap();
+    let driver = DurableAgentLoop::new(
+        f.store.clone(),
+        f.executable.clone(),
+        execution_evidence::evidence(f),
+        DurableGraphDriverOptions::default(),
+        DurableGraphLifecycleOptions::default(),
+    )
+    .unwrap();
+    let done = driver
+        .run(lease.lease().fence().clone(), CancellationSignal::never())
+        .await
+        .unwrap();
+    assert!(matches!(
+        done.outcome(),
+        AgentLoopOutcome::Succeeded(BarrierCommitOutcome::Committed { .. })
+    ));
+}
+
+struct RetirementSession {
+    child: Child,
+    commands: ChildStdin,
+    results: Lines<BufReader<ChildStdout>>,
+}
+
+fn decode_url_component(component: &str) -> String {
+    // Preserve literal query separators and plus signs while decoding existing URL escapes.
+    let encoded = component
+        .replace('+', "%2B")
+        .replace('&', "%26")
+        .replace('#', "%23");
+    let url = reqwest::Url::parse(&format!("https://localhost/?field={encoded}")).unwrap();
+    url.query_pairs().next().unwrap().1.into_owned()
+}
+
+impl RetirementSession {
+    fn open(tenant: &TenantId, run: RunId) -> Self {
+        let url =
+            reqwest::Url::parse(&std::env::var("STATEKNOT_TEST_DATABASE_URL").unwrap()).unwrap();
+        let host = url
+            .host_str()
+            .expect("fixture PostgreSQL host")
+            .trim_matches(['[', ']']);
+        let mut child = Command::new("psql")
+            .args([
+                "--no-psqlrc",
+                "--no-password",
+                "--quiet",
+                "--tuples-only",
+                "--no-align",
+            ])
+            .arg("--set=ON_ERROR_STOP=1")
+            .arg(format!("--set=tenant={tenant}"))
+            .arg(format!("--set=run={run}"))
+            .arg(format!("--set=policy={}", EventId::generate()))
+            .arg(format!("--set=retirement={}", EventId::generate()))
+            .env_remove("PGSERVICE")
+            .env_remove("PGHOSTADDR")
+            .env_remove("PGOPTIONS")
+            .env("PGHOST", host)
+            .env("PGPORT", url.port().unwrap_or(5432).to_string())
+            .env(
+                "PGDATABASE",
+                decode_url_component(url.path().trim_start_matches('/')),
+            )
+            .env("PGUSER", decode_url_component(url.username()))
+            .env(
+                "PGPASSWORD",
+                decode_url_component(url.password().unwrap_or_default()),
+            )
+            .env("PGSSLMODE", "disable")
+            .env("PGCONNECT_TIMEOUT", "5")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("Run retirement HTTP qualification requires psql on PATH");
+        let commands = child.stdin.take().unwrap();
+        let results = BufReader::new(child.stdout.take().unwrap()).lines();
+        Self {
+            child,
+            commands,
+            results,
+        }
+    }
+
+    async fn expect(&mut self, sql: &str, expected: &str) {
+        let line = tokio::time::timeout(Duration::from_secs(10), async {
+            self.commands.write_all(sql.as_bytes()).await.unwrap();
+            self.results.next_line().await.unwrap()
+        })
+        .await
+        .expect("bounded psql retirement exchange");
+        assert_eq!(line.as_deref(), Some(expected));
+    }
+
+    async fn finish(mut self) {
+        drop(self.commands);
+        let status = tokio::time::timeout(Duration::from_secs(5), self.child.wait())
+            .await
+            .expect("psql retirement session must exit")
+            .unwrap();
+        assert!(status.success(), "psql retirement session failed: {status}");
+    }
+}
+
+async fn retire_after_visible_observation(
+    session: &mut RetirementSession,
+    server: &Server,
+    key: &AgentSubmissionKey,
+    run: RunId,
+) {
+    session.expect(r"
+SET statement_timeout='5s';
+SET lock_timeout='5s';
+SELECT (stateknot.put_run_retention_policy(:'tenant', :'policy'::uuid, 0, 0)).revision AS policy_revision \gset
+BEGIN;
+SELECT (stateknot.retire_run(:'tenant', :'run'::uuid, :'retirement'::uuid, :policy_revision)).policy_revision AS retired_revision \gset
+\echo retirement_prepared
+", "retirement_prepared").await;
+    // A separate HTTP transaction sees the terminal snapshot until the operator commits.
+    let response = client()
+        .get(format!("{}/v1/agent-runs/{run}", server.url))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(snapshot(response, 200).await.status(), RunStatus::Succeeded);
+    let lookup = post(
+        server,
+        "/v1/agent-runs/lookup",
+        &AgentHttpLookup {
+            submission_key: key.clone(),
+        },
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(snapshot(lookup, 200).await.provenance().run_id(), run);
+    session
+        .expect(
+            "COMMIT;\n\\echo retirement_committed\n",
+            "retirement_committed",
+        )
+        .await;
+}
+
+async fn retired_agent_requests_are_hidden(
+    f: &Fixture,
+    server: &Server,
+    submission: &AgentHttpSubmission,
+    run: RunId,
+    cursor: &str,
+) {
+    let mut conflicting = submission.clone();
+    conflicting.request = AgentRequest::new(
+        f.schema.clone(),
+        bounded(json!({"value": 2})),
+        BudgetLimits::empty(),
+    );
+    for request in [
+        client()
+            .get(format!("{}/v1/agent-runs/{run}", server.url))
+            .bearer_auth(TOKEN),
+        post(
+            server,
+            "/v1/agent-runs/lookup",
+            &AgentHttpLookup {
+                submission_key: submission.submission_key.clone(),
+            },
+        ),
+        post(server, "/v1/agent-runs", submission),
+        post(server, "/v1/agent-runs", &conflicting),
+        post(
+            server,
+            &format!("/v1/agent-runs/{run}/cancellation"),
+            &AgentCancellationIds::generate(),
+        ),
+        get(server, run),
+        get(server, run).header("last-event-id", cursor),
+    ] {
+        error(request.send().await.unwrap(), 404, "not_found").await;
+    }
+    let other_tenant = replace_header(
+        get(server, run),
+        "authorization",
+        "Bearer other-tenant-fixture",
+    );
+    error(other_tenant.send().await.unwrap(), 403, "denied").await;
+}
+
+#[tokio::test]
+async fn postgres_retirement_hides_agent_reads_and_sse_without_reopening_submission() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let streams = AgentHttpSseOptions::new(
+        1,
+        Duration::from_secs(15),
+        Duration::from_millis(50),
+        Duration::from_millis(100),
+    )
+    .unwrap();
+    let server = streaming_server_with(&f, streams).await;
+    let submission = f.submission();
+    let accepted = snapshot(
+        post(&server, "/v1/agent-runs", &submission)
+            .send()
+            .await
+            .unwrap(),
+        201,
+    )
+    .await;
+    let run = accepted.provenance().run_id();
+    Box::pin(complete_retirement_fixture(&f, run)).await;
+    let saved = f
+        .store
+        .load_agent_submission(f.caller.tenant_id(), &submission.submission_key)
+        .await
+        .unwrap();
+    let journal = f
+        .store
+        .load_journal_page(
+            f.caller.tenant_id(),
+            run,
+            None,
+            JournalPageSize::new(64).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(!journal.has_more() && !journal.events().is_empty());
+    let original_head = journal.events().last().unwrap().head();
+
+    let mut live = Events::open(get(&server, run)).await;
+    assert_eq!(
+        live.next("snapshot").await.1["snapshot"]["status"],
+        "succeeded"
+    );
+    for event in journal.events() {
+        let (cursor, _) = live.next("activity").await;
+        assert_eq!(cursor, Some(encoded(&event.head())));
+    }
+    let mut retirement = RetirementSession::open(f.caller.tenant_id(), run);
+    Box::pin(retire_after_visible_observation(
+        &mut retirement,
+        &server,
+        &submission.submission_key,
+        run,
+    ))
+    .await;
+    let (cursor, error) = live.next("error").await;
+    assert!(cursor.is_none());
+    assert_eq!(error["error"]["code"], "agent_http.not_found");
+    assert!(!live.buffer.contains("event: snapshot") && !live.buffer.contains("event: activity"));
+    assert!(
+        tokio::time::timeout(Duration::from_secs(5), live.response.chunk())
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none()
+    );
+    drop(live);
+    Box::pin(retired_agent_requests_are_hidden(
+        &f,
+        &server,
+        &submission,
+        run,
+        &encoded(&original_head),
+    ))
+    .await;
+
+    let retained = f
+        .store
+        .load_agent_submission(f.caller.tenant_id(), &submission.submission_key)
+        .await
+        .unwrap();
+    assert_eq!(retained.submission_digest(), saved.submission_digest());
+    let retained_run = retained.admission().run();
+    assert_eq!(retained_run.lifecycle().provenance().run_id(), run);
+    assert_eq!(retained_run.journal_head(), Some(&original_head));
+    retirement
+        .expect(
+            r"
+SELECT count(*) AS run_count FROM stateknot.runs WHERE tenant_id=:'tenant' \gset
+\echo :run_count
+",
+            "1",
+        )
+        .await;
+    assert_eq!(f.node_calls.load(Ordering::SeqCst), 1);
+    drop(server);
+    retirement.finish().await;
+    f.store.close().await;
+    println!(
+        "\nSTATEKNOT_RUN_RETIREMENT_HTTP_EVIDENCE=visible_before_commit;hidden_reads_and_sse;reserved_submission;retained_journal"
+    );
 }
 
 #[tokio::test]
