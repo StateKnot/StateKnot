@@ -1259,7 +1259,7 @@
       "source_step_sha256": "a8b10bd71fb07cfded53162c97f0c49734ae06088ddb2e14e4dc1c6a6d24744a",
       "shard": "process",
       "candidate_index": 30,
-      "equivalence": "original role qualification plus strict schema 42 runtime, retention operator and archive writer marker validation; source_step_sha256 retains its historical identity"
+      "equivalence": "original role qualification plus strict schema 43 runtime, Artifact publication fencing, retention operator and archive writer marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 41,
@@ -1403,7 +1403,7 @@
       "source_step_sha256": "48634e7070d405637b32a30d5670f08f983594ed0d6ddd1edcc65cc7b79c2f39",
       "shard": "protocol",
       "candidate_index": 15,
-      "equivalence": "exact original step object and run body"
+      "equivalence": "original Artifact integration suite plus strict managed publication marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 59,
@@ -1422,7 +1422,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "4efea3a0b394d9ec7f0c23f6e3aa045ee3e203d1aafc64939488dda3df1ca581",
+  "current_candidate_workflow_sha256": "a7bf843bd61056bd92ac0124d77bcace2acbeaa2a5c416b4b32453805b647c0f",
   "explicit_extra_steps": [
     {
       "shard": "native",

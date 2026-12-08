@@ -26,7 +26,10 @@ use stateknot_integrations::{
     A2aArtifactIngestionError, A2aArtifactIngestionErrorKind, A2aArtifactIngestionRequest,
     A2aArtifactIngestor, A2aPartContent,
 };
-use stateknot_store_postgres::{ArtifactRegistration, ArtifactStorageLocator, StoreError};
+use stateknot_store_postgres::{
+    ArtifactPublication, ArtifactRegistration, ArtifactStorageLocator, PostgresStore, StoreError,
+    StoredArtifact,
+};
 use thiserror::Error;
 use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
@@ -38,6 +41,7 @@ use crate::{
 
 const REGISTRATION_DOMAIN: &[u8] = b"stateknot.a2a-artifact-registration.v1\0";
 const PROBE_BYTES: &[u8] = b"stateknot-artifact-backend-contract-v1";
+const MANAGED_OBJECT_PREFIX: &str = "stateknot/artifacts/v2/";
 
 /// Public-safe authorization context for one artifact read.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -124,13 +128,27 @@ impl ResolvedArtifact {
 /// `stateknot/staging/v1/` prefix, covering process death before cleanup.
 pub struct StateKnotArtifactStore {
     objects: Arc<dyn ObjectStore>,
-    registry: Arc<dyn ArtifactRegistry>,
+    catalog: ArtifactCatalog,
     authorizer: Arc<dyn ArtifactReadAuthorizer>,
     storage_namespace: Box<str>,
     options: ArtifactStoreOptions,
     http: reqwest::Client,
     operation_admission: Semaphore,
     staging_cleanup_failures: AtomicU64,
+}
+
+enum ArtifactCatalog {
+    Legacy(Arc<dyn ArtifactRegistry>),
+    Managed(Box<PostgresStore>),
+}
+
+impl ArtifactCatalog {
+    fn registry(&self) -> &dyn ArtifactRegistry {
+        match self {
+            Self::Legacy(registry) => registry.as_ref(),
+            Self::Managed(registry) => registry.as_ref(),
+        }
+    }
 }
 
 impl StateKnotArtifactStore {
@@ -151,7 +169,52 @@ impl StateKnotArtifactStore {
         storage_namespace: impl Into<String>,
         options: ArtifactStoreOptions,
     ) -> Result<Self, ArtifactStoreError> {
-        let storage_namespace = storage_namespace.into();
+        Self::initialize_with_catalog(
+            objects,
+            ArtifactCatalog::Legacy(registry),
+            authorizer,
+            storage_namespace.into(),
+            options,
+        )
+        .await
+    }
+
+    /// Initializes versioned Artifact publication backed by PostgreSQL reservations.
+    ///
+    /// Use the stable namespace of this exact bucket and an object backend
+    /// with conditional copy, versioning and explicit-version reads enabled.
+    /// The PostgreSQL runtime login must have the managed reservation grant.
+    /// New objects are published under a reserved key and registered with the
+    /// verified provider version. Exact retries of existing registrations
+    /// verify the recorded locator, including registrations from legacy producers.
+    ///
+    /// # Errors
+    /// Returns a configuration or availability error if the registry or
+    /// backend probe fails, or an integrity error if the probe bytes disagree.
+    pub async fn initialize_managed(
+        objects: Arc<dyn ObjectStore>,
+        registry: PostgresStore,
+        authorizer: Arc<dyn ArtifactReadAuthorizer>,
+        storage_namespace: impl Into<String>,
+        options: ArtifactStoreOptions,
+    ) -> Result<Self, ArtifactStoreError> {
+        Self::initialize_with_catalog(
+            objects,
+            ArtifactCatalog::Managed(Box::new(registry)),
+            authorizer,
+            storage_namespace.into(),
+            options,
+        )
+        .await
+    }
+
+    async fn initialize_with_catalog(
+        objects: Arc<dyn ObjectStore>,
+        catalog: ArtifactCatalog,
+        authorizer: Arc<dyn ArtifactReadAuthorizer>,
+        storage_namespace: String,
+        options: ArtifactStoreOptions,
+    ) -> Result<Self, ArtifactStoreError> {
         ArtifactStorageLocator::new(
             storage_namespace.clone(),
             "stateknot/validation",
@@ -160,14 +223,17 @@ impl StateKnotArtifactStore {
         )
         .map_err(map_locator_configuration_error)?;
         let http = options.build_http_client()?;
-        run_with_timeout(options.operation_timeout(), registry.health_check())
-            .await
-            .map_err(|()| classified(ArtifactStoreErrorKind::Unavailable))?
-            .map_err(map_registry_error)?;
+        run_with_timeout(
+            options.operation_timeout(),
+            catalog.registry().health_check(),
+        )
+        .await
+        .map_err(|()| classified(ArtifactStoreErrorKind::Unavailable))?
+        .map_err(map_registry_error)?;
         let maximum_concurrent_operations = options.maximum_concurrent_operations();
         let store = Self {
             objects,
-            registry,
+            catalog,
             authorizer,
             storage_namespace: storage_namespace.into_boxed_str(),
             options,
@@ -196,7 +262,6 @@ impl StateKnotArtifactStore {
     /// Returns a stable configuration, content, policy, integrity, or
     /// availability failure. Retrying an availability failure with the exact
     /// request is safe and never overwrites the final object.
-    #[allow(clippy::too_many_lines)]
     pub async fn ingest_a2a(
         &self,
         request: A2aArtifactIngestionRequest,
@@ -204,12 +269,10 @@ impl StateKnotArtifactStore {
         let _permit = self.acquire_operation().await?;
         let (registration_key, artifact_id) = registration_identity(&request)?;
         let tenant_hash = hex_digest(Digest::sha256(request.tenant_id().as_str().as_bytes()));
-        let final_key = format!("stateknot/artifacts/v1/{tenant_hash}/{artifact_id}");
         let staging_key = format!(
             "stateknot/staging/v1/{tenant_hash}/{artifact_id}/{}",
             Uuid::now_v7()
         );
-        let final_path = parse_object_path(&final_key)?;
         let staging_path = parse_object_path(&staging_key)?;
         let maximum_bytes = request
             .maximum_bytes()
@@ -275,9 +338,31 @@ impl StateKnotArtifactStore {
             _ => return Err(classified(ArtifactStoreErrorKind::InvalidContent)),
         };
 
-        // Finish every fallible public-reference validation before publishing
-        // the deterministic final key. This prevents invalid local metadata
-        // from creating a final object that can never be registered.
+        let result = self
+            .register_staged_artifact(
+                &request,
+                artifact_id,
+                presentation,
+                staged,
+                registration_key,
+                &staging_path,
+            )
+            .await;
+        self.best_effort_delete(&staging_path).await;
+        result
+    }
+
+    async fn register_staged_artifact(
+        &self,
+        request: &A2aArtifactIngestionRequest,
+        artifact_id: ArtifactId,
+        presentation: ArtifactPresentation,
+        staged: StagedArtifact,
+        registration_key: Digest,
+        staging_path: &Path,
+    ) -> Result<ArtifactRef, ArtifactStoreError> {
+        // Validate the complete public reference before reserving or
+        // publishing a final location.
         let artifact = ArtifactRef::new(
             ArtifactIdentity::new(request.tenant_id().clone(), artifact_id),
             presentation,
@@ -304,22 +389,50 @@ impl StateKnotArtifactStore {
         )
         .map_err(|_| classified(ArtifactStoreErrorKind::Integrity))?;
 
-        let final_meta = match self
-            .publish_and_verify(
-                &staging_path,
-                &final_path,
-                staged.byte_length,
-                staged.digest,
-            )
-            .await
-        {
-            Ok(meta) => meta,
-            Err(error) => {
-                self.best_effort_delete(&staging_path).await;
-                return Err(error);
+        let final_key = match &self.catalog {
+            ArtifactCatalog::Legacy(_) => {
+                let tenant_hash =
+                    hex_digest(Digest::sha256(request.tenant_id().as_str().as_bytes()));
+                format!("stateknot/artifacts/v1/{tenant_hash}/{artifact_id}")
+            }
+            ArtifactCatalog::Managed(registry) => {
+                let publication = run_with_timeout(
+                    self.options.operation_timeout(),
+                    registry.reserve_artifact_publication(
+                        registration_key,
+                        &artifact,
+                        &self.storage_namespace,
+                    ),
+                )
+                .await
+                .map_err(|()| classified(ArtifactStoreErrorKind::Unavailable))?
+                .map_err(map_registry_error)?;
+                match publication {
+                    ArtifactPublication::Registered(stored) => {
+                        return self
+                            .verify_registered_artifact(&stored, registration_key, &artifact)
+                            .await;
+                    }
+                    ArtifactPublication::Reserved(key)
+                        if key.starts_with(MANAGED_OBJECT_PREFIX) =>
+                    {
+                        key
+                    }
+                    _ => return Err(classified(ArtifactStoreErrorKind::Integrity)),
+                }
             }
         };
-        self.best_effort_delete(&staging_path).await;
+        ArtifactStorageLocator::new(
+            self.storage_namespace.to_string(),
+            final_key.as_str(),
+            None,
+            None,
+        )
+        .map_err(|_| classified(ArtifactStoreErrorKind::Integrity))?;
+        let final_path = parse_object_path(&final_key)?;
+        let final_meta = self
+            .publish_and_verify(staging_path, &final_path, staged.byte_length, staged.digest)
+            .await?;
         let locator = ArtifactStorageLocator::new(
             self.storage_namespace.to_string(),
             final_key,
@@ -330,7 +443,7 @@ impl StateKnotArtifactStore {
         let registration = ArtifactRegistration::new(registration_key, artifact, locator);
         let outcome = run_with_timeout(
             self.options.operation_timeout(),
-            self.registry.register(registration.clone()),
+            self.catalog.registry().register(registration.clone()),
         )
         .await
         .map_err(|()| classified(ArtifactStoreErrorKind::Unavailable))?
@@ -339,6 +452,31 @@ impl StateKnotArtifactStore {
             return Err(classified(ArtifactStoreErrorKind::Integrity));
         }
         Ok(outcome.stored().artifact().clone())
+    }
+
+    async fn verify_registered_artifact(
+        &self,
+        stored: &StoredArtifact,
+        registration_key: Digest,
+        artifact: &ArtifactRef,
+    ) -> Result<ArtifactRef, ArtifactStoreError> {
+        let locator = stored.locator();
+        if stored.registration().registration_key() != registration_key
+            || stored.artifact() != artifact
+            || locator.storage_namespace() != self.storage_namespace.as_ref()
+        {
+            return Err(classified(ArtifactStoreErrorKind::Integrity));
+        }
+        let path = parse_object_path(locator.object_key())?;
+        self.verify_object(
+            &path,
+            locator.object_version(),
+            locator.object_etag(),
+            artifact.representation().byte_length().get(),
+            artifact.representation().digest(),
+        )
+        .await?;
+        Ok(stored.artifact().clone())
     }
 
     /// Authorizes, loads, and completely verifies bounded artifact bytes.
@@ -379,7 +517,7 @@ impl StateKnotArtifactStore {
 
         let stored = run_with_timeout(
             self.options.operation_timeout(),
-            self.registry.load(artifact.identity().clone()),
+            self.catalog.registry().load(artifact.identity().clone()),
         )
         .await
         .map_err(|()| classified(ArtifactStoreErrorKind::Unavailable))?
@@ -432,7 +570,7 @@ impl StateKnotArtifactStore {
                 .await?
                 .map_err(map_object_unavailable)?;
             let meta = self
-                .verify_object(
+                .verify_published_object(
                     &target,
                     u64::try_from(PROBE_BYTES.len()).expect("probe length fits u64"),
                     Digest::sha256(PROBE_BYTES),
@@ -670,26 +808,68 @@ impl StateKnotArtifactStore {
                 ));
             }
         }
-        self.verify_object(final_path, expected_length, expected_digest)
+        self.verify_published_object(final_path, expected_length, expected_digest)
+            .await
+    }
+
+    async fn verify_published_object(
+        &self,
+        location: &Path,
+        expected_length: u64,
+        expected_digest: Digest,
+    ) -> Result<ObjectMeta, ArtifactStoreError> {
+        if matches!(&self.catalog, ArtifactCatalog::Managed(_)) {
+            let meta = self
+                .object_timeout(self.objects.head(location))
+                .await?
+                .map_err(map_object_read_error)?;
+            let version = meta
+                .version
+                .as_deref()
+                .filter(|version| {
+                    !version.is_empty()
+                        && !version.eq_ignore_ascii_case("null")
+                        && version.len() <= ArtifactStorageLocator::MAX_OBJECT_VERSION_BYTES
+                        && version.bytes().all(|byte| byte.is_ascii_graphic())
+                })
+                .ok_or_else(|| classified(ArtifactStoreErrorKind::Configuration))?;
+            return self
+                .verify_object(
+                    location,
+                    Some(version),
+                    meta.e_tag.as_deref(),
+                    expected_length,
+                    expected_digest,
+                )
+                .await;
+        }
+        self.verify_object(location, None, None, expected_length, expected_digest)
             .await
     }
 
     async fn verify_object(
         &self,
         location: &Path,
+        version: Option<&str>,
+        etag: Option<&str>,
         expected_length: u64,
         expected_digest: Digest,
     ) -> Result<ObjectMeta, ArtifactStoreError> {
+        let options = GetOptions {
+            version: version.map(ToOwned::to_owned),
+            if_match: etag.map(ToOwned::to_owned),
+            ..GetOptions::default()
+        };
         let deadline = tokio::time::Instant::now() + self.options.operation_timeout();
         let result = self
-            .object_until(
-                deadline,
-                self.objects.get_opts(location, GetOptions::default()),
-            )
+            .object_until(deadline, self.objects.get_opts(location, options))
             .await?
             .map_err(map_object_read_error)?;
         let meta = result.meta.clone();
-        if meta.size != expected_length {
+        if meta.size != expected_length
+            || version.is_some_and(|version| meta.version.as_deref() != Some(version))
+            || etag.is_some_and(|etag| meta.e_tag.as_deref() != Some(etag))
+        {
             return Err(classified(ArtifactStoreErrorKind::Integrity));
         }
         let mut stream = result.into_stream();
@@ -1304,6 +1484,7 @@ fn map_registry_error(error: StoreError) -> ArtifactStoreError {
         StoreError::ArtifactNotFound => ArtifactStoreErrorKind::NotFound,
         StoreError::Database { .. } if error.is_retryable() => ArtifactStoreErrorKind::Unavailable,
         StoreError::Database { .. } => ArtifactStoreErrorKind::Unavailable,
+        StoreError::ArtifactPublicationUnavailable => ArtifactStoreErrorKind::Unavailable,
         StoreError::Configuration(_)
         | StoreError::SchemaNotMigrated
         | StoreError::IncompatibleSchema

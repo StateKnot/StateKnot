@@ -1,6 +1,6 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema 42. Run as the dedicated migration owner after applying trusted-role-profile.psql.
+-- Schema 43. Run as the dedicated migration owner after applying trusted-role-profile.psql.
 -- Supply runtime_role, retention_role, archive_writer_role, and apply.
 -- If the retention operator profile has been applied, supply operator_role to
 -- audit it in the same transaction.

@@ -2,9 +2,14 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Only the synthetic historical-schema fixture can discard the empty
--- retention and archive catalogues. Production rollback restores a verified backup.
+-- retention, archive and publication catalogues. Production rollback restores a verified backup.
 DO $retention_fixture$
 BEGIN
+    IF to_regclass('stateknot.artifact_publications') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM stateknot.artifact_publications) THEN
+            RAISE EXCEPTION 'historical fixture contains Artifact publication records';
+        END IF;
+    END IF;
     IF to_regclass('stateknot.run_archive_receipts') IS NOT NULL THEN
         IF EXISTS (SELECT FROM stateknot.run_archive_receipts) THEN
             RAISE EXCEPTION 'historical fixture contains Run archive receipts';
@@ -19,6 +24,13 @@ BEGIN
     END IF;
 END;
 $retention_fixture$;
+DROP TRIGGER IF EXISTS artifact_publication_before_insert ON stateknot.artifacts;
+DROP TRIGGER IF EXISTS artifact_publication_after_insert ON stateknot.artifacts;
+DROP FUNCTION IF EXISTS stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid);
+DROP FUNCTION IF EXISTS stateknot.guard_artifact_publication_insert();
+DROP FUNCTION IF EXISTS stateknot.commit_artifact_publication_insert();
+DROP FUNCTION IF EXISTS stateknot.lock_artifact_publication_tenant(text);
+DROP TABLE IF EXISTS stateknot.artifact_publications;
 DROP FUNCTION IF EXISTS stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb);
 DROP FUNCTION IF EXISTS stateknot.get_run_archive_receipt(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.observe_run_archive_authority(text,uuid,integer);
@@ -34,7 +46,7 @@ DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, state
 DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
-DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42);
+DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43);
 
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.

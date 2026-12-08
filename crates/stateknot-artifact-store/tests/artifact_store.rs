@@ -40,6 +40,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+#[path = "artifact_store/managed.rs"]
+mod managed;
+
 #[derive(Default)]
 struct MemoryRegistry {
     values: Mutex<Vec<StoredArtifact>>,
@@ -772,14 +775,13 @@ async fn remote_url_policy_rejects_unapproved_redirect_media_encoding_and_size()
     );
 }
 
-#[tokio::test]
-async fn object_persistence_and_real_postgres_registration_form_one_verified_boundary() {
+async fn postgres_registration_fixture() -> Option<(PostgresStore, TenantId, RunId, EventId)> {
     let database_url = match std::env::var(DATABASE_URL_ENV) {
         Ok(value) => value,
         Err(std::env::VarError::NotPresent) if std::env::var_os(REQUIRE_DATABASE_ENV).is_some() => {
             panic!("mandatory PostgreSQL test URL is missing")
         }
-        Err(std::env::VarError::NotPresent) => return,
+        Err(std::env::VarError::NotPresent) => return None,
         Err(std::env::VarError::NotUnicode(_)) => {
             panic!("PostgreSQL test URL must be valid Unicode")
         }
@@ -827,7 +829,15 @@ async fn object_persistence_and_real_postgres_registration_form_one_verified_bou
         )
         .await
         .unwrap();
+    Some((postgres, tenant_id, run_id, event_id))
+}
 
+#[tokio::test]
+async fn object_persistence_and_real_postgres_registration_form_one_verified_boundary() {
+    let Some((postgres, tenant_id, run_id, event_id)) = postgres_registration_fixture().await
+    else {
+        return;
+    };
     let objects = Arc::new(InMemory::new());
     let store = StateKnotArtifactStore::initialize(
         objects,

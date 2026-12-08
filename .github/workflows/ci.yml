@@ -985,7 +985,7 @@ jobs:
           marker = json.loads(encoded[0], object_pairs_hook=unique_object, parse_constant=reject_constant)
           require(type(marker) is dict, "role marker must be an object")
           expected = {
-              "profile": "trusted-server-roles-v1", "schema": 42,
+              "profile": "trusted-server-roles-v1", "schema": 43,
               "published_unconsumed_scoped_join_stop_v3_real_runtime_login": True,
               "partial_tool_charge_cold_recovery_real_runtime_login": True,
               "run_retention_operator_metadata_only": True,
@@ -997,6 +997,8 @@ jobs:
               "run_archive_receipt_exact_replay_and_hold_race": True,
               "run_archive_receipt_policy_race": True,
               "archive_receipt_populated_schema41_upgrade": True,
+              "artifact_publication_fencing": True,
+              "artifact_publication_populated_schema42_upgrade": True,
               "run_retirement_rejects_leases_and_preserves_visible_control": True,
               "invariants": "passed", "fixture_cleaned": True,
           }
@@ -1007,7 +1009,7 @@ jobs:
           require(type(marker.get("postgres")) is str and re.fullmatch(
               re.escape(sys.argv[1]) + r"[.][0-9]+(?:[ .(].*)?", marker["postgres"]),
               "role profile PostgreSQL version differs from matrix major")
-          print("Schema 42 isolated LOGINs passed the archive writer, retention operator, retirement visibility and scheduler guards.")
+          print("Schema 43 isolated LOGINs passed the Artifact publication, archive writer, retention operator, retirement visibility and scheduler guards.")
           PY
 
       - name: Upload trusted SQL role evidence
@@ -1241,7 +1243,18 @@ jobs:
         env:
           STATEKNOT_REQUIRE_POSTGRES_TESTS: "1"
           STATEKNOT_TEST_DATABASE_URL: postgres://postgres:stateknot_test_password@127.0.0.1:5432/stateknot_test
-        run: cargo test -p stateknot-artifact-store --test artifact_store --locked -- --test-threads=1
+        run: |
+          set -o pipefail
+          cargo test -p stateknot-artifact-store --test artifact_store --locked -- \
+            --test-threads=1 --nocapture | tee managed-artifact-publication.log
+          test "$(grep -c '^STATEKNOT_MANAGED_ARTIFACT_PUBLICATION_EVIDENCE=' managed-artifact-publication.log)" = 1
+          sed -n 's/^STATEKNOT_MANAGED_ARTIFACT_PUBLICATION_EVIDENCE=//p' managed-artifact-publication.log |
+            jq -e '
+              .managed_postgres_producer == true
+              and .exact_version_replay == true
+              and .legacy_locator_replay == true
+              and .versionless_backend_rejected == true
+            '
 
       - name: Restore a retired Run from verified archive input
         env:

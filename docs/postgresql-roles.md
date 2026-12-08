@@ -5,7 +5,7 @@
 [简体中文](postgresql-roles.zh-CN.md)
 
 `trusted-server-roles-v1` is an executable least-privilege deployment profile for
-the **trusted server-side** PostgreSQL 16/17 provider at schema 42. It separates
+the **trusted server-side** PostgreSQL 16/17 provider at schema 43. It separates
 migration, application runtime and fairness-reservation retention credentials.
 Migration38 extends the complete frame-closure guard with the separately versioned
 published, unconsumed Join stop proof. Migration39 records which terminal Tool
@@ -15,7 +15,11 @@ event. Schema 40 adds three Run retention metadata tables to the exact inventory
 their existing scope on the 54 execution relations. Schema 41 lets the runtime
 check a Run's retirement via a Boolean function within its read snapshot.
 Schema 42 adds the immutable archive receipt ledger and two functions for a
-dedicated archive writer.
+dedicated archive writer. Schema 43 adds a protected Artifact publication ledger.
+The runtime can execute the reservation function. The owner-controlled triggers
+validate and finalize managed registrations. The profile denies all direct
+ledger privileges to restricted credentials. An independent backup LOGIN can
+receive read-only access without a grant option.
 For effect-free remote computation, the separate
 [MCP compute Worker profile](mcp-compute-worker.md) transmits no database
 credentials and retains the Driver in the trusted host.
@@ -198,7 +202,7 @@ Those results do not qualify a later source or schema. The current mandatory
 PostgreSQL 16/17 test creates a unique disposable database and five real LOGIN
 principals, migrates through the non-superuser owner and connects runtime/retention
 with their own credentials (current_user = session_user). Its current definition
-checks exact effective ACLs across all 58 tables and columns, SQLSTATE 42501
+checks exact effective ACLs across all 59 tables and columns, SQLSTATE 42501
 for forbidden operations, PUBLIC/column/grant-option/default drift, SET-only
 membership rejection, atomic apply rollback and denied access to future objects.
 It runs original-failure/child cancellation/settlement accounting, Join

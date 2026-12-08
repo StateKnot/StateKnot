@@ -278,7 +278,7 @@ async fn result_with_pool(
 
 async fn facts(db: &PgPool) -> Vec<(String, i64, String)> {
     let names = query_scalar::<_, String>(
-        "SELECT tablename FROM pg_tables WHERE schemaname='stateknot' AND tablename NOT IN ('graph_wait_conditions','run_retention_policies','run_legal_holds','run_retirements','run_archive_receipts') ORDER BY tablename",
+        "SELECT tablename FROM pg_tables WHERE schemaname='stateknot' AND tablename NOT IN ('graph_wait_conditions','run_retention_policies','run_legal_holds','run_retirements','run_archive_receipts','artifact_publications') ORDER BY tablename",
     )
     .fetch_all(db)
     .await

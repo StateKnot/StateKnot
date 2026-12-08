@@ -131,7 +131,7 @@ pub use graph_frames::{
 
 use crate::{
     AdmissionOutcome, AgentAdmissionCommitOutcome, AgentSubmissionCommitOutcome, AppendOutcome,
-    ArtifactRegistration, ArtifactRegistrationOutcome, ArtifactStorageLocator,
+    ArtifactPublication, ArtifactRegistration, ArtifactRegistrationOutcome, ArtifactStorageLocator,
     BarrierCommitOutcome, CheckpointCommitOutcome, CheckpointLineagePage,
     CheckpointLineagePageSize, CheckpointPointer, ConfigurationError, CorruptionQuarantineContext,
     DelayedRetryScheduleOutcome, DueTimerPage, DueTimerPageCursor, ExpiredInterruptPage,
@@ -544,6 +544,13 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             Cow::Borrowed(include_str!("../migrations/0042_run_archive_receipts.sql")),
             false,
         ),
+        Migration::new(
+            43,
+            Cow::Borrowed("Artifact publication reservations"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0043_artifact_publications.sql")),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -733,7 +740,7 @@ JOIN stateknot.scheduler_fairness_shards AS shard
 WHERE reservation.reservation_id = $1
 ";
 
-const VERIFY_SCHEMA_OBJECTS: &str = r"
+const VERIFY_SCHEMA_OBJECTS: &str = r#"
 SELECT to_regclass('stateknot.runs') IS NOT NULL
    AND (SELECT count(*) = 4 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
        to_regclass('stateknot.run_retention_policies'),
@@ -778,6 +785,38 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
        (to_regclass('stateknot.run_legal_holds'), 'run_legal_holds_immutable'),
        (to_regclass('stateknot.run_retirements'), 'run_retirements_immutable'),
        (to_regclass('stateknot.run_archive_receipts'), 'run_archive_receipts_immutable')
+   ))
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = to_regclass('stateknot.artifact_publications') AND relkind = 'r'
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND proretset
+          AND proconfig = ARRAY['search_path=pg_catalog']
+          AND prorettype = 'pg_catalog.record'::pg_catalog.regtype
+          AND proallargtypes[9:10] = ARRAY['pg_catalog.text'::regtype::oid, 'pg_catalog.bool'::regtype::oid]
+          AND proargmodes[9:10] = ARRAY['t'::"char", 't'::"char"]
+          AND proargnames[9:10] = ARRAY['object_key', 'is_registered']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.lock_artifact_publication_tenant(text)')
+          AND prokind = 'f' AND NOT prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = 'pg_catalog.void'::pg_catalog.regtype
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND to_regclass('stateknot.artifact_publications_current_identity') IS NOT NULL
+   AND to_regclass('stateknot.artifact_publications_current_registration') IS NOT NULL
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+        WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgnargs = 0 AND t.tgqual IS NULL
+          AND t.tgconstraint = 0 AND t.tgrelid = to_regclass('stateknot.artifacts')
+          AND p.prokind = 'f' AND p.prosecdef AND p.provolatile = 'v' AND NOT p.proretset
+          AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype
+          AND p.proconfig = ARRAY['search_path=pg_catalog'] AND (t.tgname, t.tgtype, t.tgfoid) IN (
+       ('artifact_publication_before_insert', 7, to_regprocedure('stateknot.guard_artifact_publication_insert()')),
+       ('artifact_publication_after_insert', 5, to_regprocedure('stateknot.commit_artifact_publication_insert()'))
    ))
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
@@ -1092,7 +1131,7 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
          AND convalidated
    )
    AND to_regprocedure('stateknot.is_uuid_v7(uuid)') IS NOT NULL
-";
+"#;
 
 const SELECT_RUN: &str = r"
 SELECT
@@ -3557,6 +3596,72 @@ impl PostgresStore {
     /// Gracefully closes the shared connection pool.
     pub async fn close(&self) {
         self.pool.close().await;
+    }
+
+    /// Reserves the final managed object key before publication I/O.
+    ///
+    /// An exact pending retry returns the same key within its one-hour database
+    /// deadline. A retry after expiry gets a new key and retires the previous
+    /// generation. An exact committed retry returns the existing registration.
+    /// The caller verifies the object before committing via [`Self::register_artifact`].
+    /// # Errors
+    /// Returns a validation, registration conflict, or database error if PostgreSQL
+    /// cannot establish current publication authority for this exact reference.
+    pub async fn reserve_artifact_publication(
+        &self,
+        registration_key: Digest,
+        artifact: &ArtifactRef,
+        storage_namespace: &str,
+    ) -> Result<ArtifactPublication, StoreError> {
+        const OPERATION: &str = "reserve Artifact publication";
+        let _ = ArtifactStorageLocator::new(storage_namespace, "stateknot/validation", None, None)?;
+        let reference_digest = Digest::sha256(&encode_artifact_ref(artifact)?);
+        let identity = artifact.identity();
+        let provenance = artifact.provenance();
+        let mut transaction = self.begin_mutation(OPERATION).await?;
+        let (object_key, is_registered) = query_as::<_, (String, bool)>(
+            "SELECT object_key, is_registered FROM stateknot.reserve_artifact_publication($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(identity.tenant_id().as_str())
+        .bind(*identity.artifact_id().as_uuid())
+        .bind(*provenance.run_id().as_uuid())
+        .bind(*provenance.event_id().as_uuid())
+        .bind(registration_key.as_bytes())
+        .bind(reference_digest.as_bytes())
+        .bind(storage_namespace)
+        .bind(Uuid::now_v7())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|source| {
+            if has_database_error_code(&source, "23505") {
+                StoreError::ArtifactRegistrationConflict
+            } else if has_database_constraint(&source, "artifact_publications_provenance_fk") {
+                StoreError::ArtifactProvenanceNotFound
+            } else if has_database_error_code(&source, "55000") {
+                StoreError::ArtifactPublicationUnavailable
+            } else {
+                StoreError::database(OPERATION, source)
+            }
+        })?;
+        let result = if is_registered {
+            let existing = load_artifact_record(&mut transaction, identity)
+                .await?
+                .filter(|record| {
+                    record.artifact() == artifact
+                        && record.registration().registration_key() == registration_key
+                        && record.locator().storage_namespace() == storage_namespace
+                        && record.locator().object_key() == object_key
+                })
+                .ok_or_else(|| StoreError::corrupt("registered Artifact publication outcome"))?;
+            ArtifactPublication::Registered(Box::new(existing))
+        } else {
+            ArtifactPublication::Reserved(object_key)
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database(OPERATION, source))?;
+        Ok(result)
     }
 
     /// Idempotently registers one immutable artifact and its private object locator.
@@ -14491,6 +14596,8 @@ fn decode_artifact_row(row: ArtifactRow) -> Result<StoredArtifact, StoreError> {
 fn map_artifact_insert_error(source: sqlx_core::Error) -> StoreError {
     if has_database_constraint(&source, "artifacts_provenance_event_fk") {
         StoreError::ArtifactProvenanceNotFound
+    } else if has_database_error_code(&source, "55000") {
+        StoreError::ArtifactPublicationUnavailable
     } else {
         StoreError::database("artifact insert", source)
     }

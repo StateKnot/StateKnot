@@ -118,6 +118,31 @@ Override、Unsigned Request、Retry Behavior、Bucket/Region Selection 与 Encry
 Storage Namespace 用于标识一个稳定物理 Backend，但不暴露 Endpoint 或 Bucket。
 若在同一 Namespace 下替换 Bucket，必须执行保持完整性的迁移；否则应分配新 Namespace。
 
+## 在已启用版本控制的后端使用受管发布
+
+使用 `StateKnotArtifactStore::initialize_managed`，传入完成迁移的 `PostgresStore`
+和已启用版本控制的后端。每个存储命名空间须绑定到同一物理后端。启动探测会校验
+目标端条件写入和能读取的明确版本。接入前检查桶权限、分片上传规则和版本控制配置。
+[PostgreSQL 部署步骤](postgresql-configuration.zh-CN.md#部署用于-run-保留与-artifact-发布的-schema-43)
+
+```rust,ignore
+let artifacts = StateKnotArtifactStore::initialize_managed(
+    objects, postgres, authorizer, namespace, options,
+)
+.await?;
+```
+
+发布端先暂存并验证内容，再通过 PostgreSQL 预约最终对象键。键位于
+`stateknot/artifacts/v2/`，绑定具体发布代次。在数据库设定的一小时时限内精确重试
+会沿用同一个键。过期后精确重试需要新键。旧代次的记录会保留，其迟到登记会被拒绝。
+登记要求当前代次和由受信写入方核验的明确 VersionId。Artifact 记录、父级关系和
+发布结果在同一个事务内提交。
+
+发布中断时重试原请求。若登记已经提交，发布端重新核验已保存对象并返回原 Artifact，
+这也包括已登记的 v1 对象。无版本的存储或自定义注册表可使用现有 `initialize` 配置。
+两个最终前缀都应禁用自动生命周期删除。已过期的代次仍可能收到迟到写入，版本发现和
+独立授权的回收流程需要覆盖这一情况。
+
 ## Remote URL Policy
 
 目前支持 Text、Structured JSON、Inline Bytes 和 External URL Part。External URL

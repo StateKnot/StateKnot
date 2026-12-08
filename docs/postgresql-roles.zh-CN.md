@@ -4,7 +4,7 @@
 
 [English](postgresql-roles.md)
 
-`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 42 的可执行最小权限
+`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 43 的可执行最小权限
 部署配置，分离迁移、服务端运行时和公平调度预留记录清理账号。它**不构成不可信
 Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新控制面投影。不得向
 用户、Tool、插件或远程 Worker 分发数据库凭证。RFC-0003 的 Worker 专用过程/服务
@@ -14,6 +14,9 @@ Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新
 schema40 新增 3 张 Run 保留元数据表，精确清单共 57 张表。运行时和调度预留清理账号
 的表授权范围仍为原有 54 张执行表。schema41 增加布尔函数，运行时在读取 Run 的
 同一快照内通过它检查退役状态。schema 42 新增不可变归档回执账本和两个专用写入例程。
+schema 43 新增受保护的 Artifact 发布账本。运行时可执行预约函数，受所有者控制的触发器
+负责验证和确认受管登记。受限账号对发布账本无直接数据权限。可为独立备份账号授予
+无转授权权利的只读访问。
 
 纯远端计算可以使用单独的 [MCP 计算 Worker](mcp-compute-worker.zh-CN.md)：
 不传数据库凭证，Driver 仍留在受信任宿主，不改变上述 SQL 角色边界。
@@ -86,7 +89,7 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 
 - 新表、函数不会自动得到运行时授权；已有表新增列会继承表级 SELECT/INSERT，但
   不会自动得到 UPDATE。新迁移必须配套审核版本化白名单，再依次
-  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 42，迁移校验和
+  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 43，迁移校验和
   由固定版本的 provider 验证。
 - 重复应用幂等，并在已有持久化历史的数据上验证。只读审计只报告漂移，修复必须显式
   应用；其他 Schema 的异常创建权限会让操作回滚，不会被广泛撤销。
