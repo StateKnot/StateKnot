@@ -75,7 +75,7 @@ pub struct RetiredRunBackupEvidence {
     migration_ledger_digest: Digest,
     tenant_id: TenantId,
     run_id: RunId,
-    retirement_operation_id: Uuid,
+    retirement_operation_id: String,
     policy_revision: i64,
     authority_digest: Digest,
     first_head: JournalHead,
@@ -165,7 +165,9 @@ impl PostgresStore {
     ///
     /// Use a trusted backup credential with access to retention metadata and
     /// recovery relations. The observed Run must still match the exact terminal
-    /// head in the retirement marker. The record limit bounds the verified
+    /// head in the retirement marker. This profile verifies root Checkpoint
+    /// lineage. Runs with scoped Checkpoints need a separate recovery profile.
+    /// The record limit bounds the verified
     /// Journal and Checkpoint history together and the hold history separately.
     ///
     /// # Errors
@@ -225,7 +227,6 @@ impl PostgresStore {
     }
 }
 
-#[derive(FromRow)]
 struct RetirementAuthority {
     operation_id: Uuid,
     policy_revision: i64,
@@ -233,6 +234,19 @@ struct RetirementAuthority {
     has_admission: bool,
     submission_key_digest: Option<Vec<u8>>,
     digest: Vec<u8>,
+}
+
+impl<'row> FromRow<'row, PgRow> for RetirementAuthority {
+    fn from_row(row: &'row PgRow) -> Result<Self, sqlx_core::Error> {
+        Ok(Self {
+            operation_id: row.try_get("operation_id")?,
+            policy_revision: row.try_get("policy_revision")?,
+            matches_run: row.try_get("matches_run")?,
+            has_admission: row.try_get("has_admission")?,
+            submission_key_digest: row.try_get("submission_key_digest")?,
+            digest: row.try_get("digest")?,
+        })
+    }
 }
 
 async fn observe(
@@ -286,7 +300,7 @@ async fn observe(
         migration_ledger_digest: backup_digest(&migrations)?,
         tenant_id: tenant_id.clone(),
         run_id,
-        retirement_operation_id: authority.operation_id,
+        retirement_operation_id: authority.operation_id.hyphenated().to_string(),
         policy_revision: authority.policy_revision,
         authority_digest,
         first_head: history.first_head,

@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use sqlx_core::{query_scalar::query_scalar, transaction::Transaction};
+use sqlx_core::{query_as::query_as, transaction::Transaction};
 use sqlx_postgres::Postgres;
 use stateknot_core::{CheckpointHead, JournalEvent, JournalHead, RunId, TenantId};
 
@@ -42,11 +42,10 @@ pub(super) async fn observe_history(
         .get()
         .checked_sub(journal_entries)
         .ok_or(StoreError::RetiredRunBackupLimit)?;
-    // Stop at the cap plus one without decoding or scanning the full checkpoint
-    // set. Count every namespace so the Root lineage must cover the whole set.
-    let checkpoint_rows = query_scalar::<_, i64>(
-        "SELECT count(*) FROM (
-             SELECT 1 FROM stateknot.run_checkpoints
+    // Count every namespace. This verifier can prove a complete root lineage.
+    let (checkpoint_rows, has_scoped_checkpoints) = query_as::<_, (i64, bool)>(
+        "SELECT count(*), coalesce(bool_or(graph_namespace <> ''), false) FROM (
+             SELECT graph_namespace FROM stateknot.run_checkpoints
               WHERE tenant_id = $1 AND run_id = $2
               LIMIT $3
          ) AS bounded_checkpoints",
@@ -61,6 +60,9 @@ pub(super) async fn observe_history(
         u32::try_from(checkpoint_rows).map_err(|_| StoreError::RetiredRunBackupLimit)?;
     if checkpoints > remaining {
         return Err(StoreError::RetiredRunBackupLimit);
+    }
+    if has_scoped_checkpoints {
+        return Err(StoreError::RetiredRunBackupUnavailable);
     }
 
     let (first_head, last_head) = Box::pin(observe_journal(

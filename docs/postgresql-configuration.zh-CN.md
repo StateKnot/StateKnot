@@ -102,8 +102,8 @@ libpq 服务配置及[受保护的密码文件](https://www.postgresql.org/docs/
 也可以接入等效的非交互式认证。
 
 1. 在备份任务中，用备份凭证连接源 Store，为已授权的租户和 Run 启动
-   `REPEATABLE READ` 只读快照。Run 的当前终态 head 必须与退役标记一致。按任务
-   资源预算设置 `NonZeroU32` 类型的 `max_records`。Journal 与 Checkpoint 链
+   `REPEATABLE READ` 只读快照。Run 的当前终态 head 必须与退役标记一致。此验证器
+   覆盖根 Checkpoint 谱系。按任务资源预算设置 `NonZeroU32` 类型的 `max_records`。Journal 与 Checkpoint 链
    记录共用该上限，法律保留记录单独适用同一上限。逻辑备份另设容量与执行时限。
 
    ```rust,ignore

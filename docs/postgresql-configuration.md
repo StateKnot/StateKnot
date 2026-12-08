@@ -122,7 +122,8 @@ or equivalent non-interactive authentication.
 
 1. In the backup job, open the source Store with the backup credential and start
    a read-only repeatable-read snapshot for the authorized tenant and Run.
-   The Run's current terminal head must match the retirement marker. Supply a
+   The Run's current terminal head must match the retirement marker. This
+   verifier supports root Checkpoint lineage. Supply a
    `NonZeroU32` as `max_records` based on the job's resource budget. It caps
    Journal and Checkpoint lineage records combined and legal hold records
    separately. Set independent archive size and duration limits for the dump.
