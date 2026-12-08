@@ -229,23 +229,100 @@ in the future and meet the requested minimum. An active event hold fails this
 fixed-retention check. Verification checks the bucket owner and SSE-KMS key,
 then independently counts and hashes the streamed bytes with SHA-256 before
 discarding them. The result carries no provider URL. It provides
-`retain_until()` and `verified_at()` for the evidence record. Restore by reading
-the same checked version and applying the [isolated PostgreSQL verification procedure](postgresql-configuration.md#verify-a-postgresql-backup-against-a-retired-run).
-Source receipt publication and deletion each require their own authorization
-and verification.
+`retain_until()` and `verified_at()` for the evidence record.
+
+### Restore the verified bytes
+
+For recovery, use `download_for_restore` in place of the final `verify` call
+above. The S3 object's uploaded bytes must be a native
+`pg_dump --format=custom` archive protected by SSE-KMS. The authenticated
+manifest binds its exact object version, byte length, and SHA-256 to the
+source `RetiredRunBackupEvidence`.
+
+Supply a trusted private, encrypted staging directory owned by the backup job.
+Allow enough disk space for the complete object within `maximum_bytes`, in
+addition to the isolated PostgreSQL database's capacity. Enforce an OS quota
+on total staging space across concurrent jobs. The method downloads
+and verifies the object in one request. It writes to an exclusive anonymous
+file and returns only after the complete download passes verification and the
+file is rewound. Call `into_parts()` on the returned
+`VerifiedS3ArchiveRestoreInput` to obtain the observed S3 evidence and the open
+file as standard input. The restore therefore reads the same checked bytes.
+
+Provision a fresh empty isolated database on the source PostgreSQL major
+version. Use the deployment's fixed absolute `pg_restore` path, a
+non-superuser restore owner, and a trusted libpq service with verified TLS and a
+protected password file. Configure the libpq service and the Store connection
+for the same isolated database. Set a separate finite `restore_timeout` for
+the native process.
+
+```rust,ignore
+use std::process::Stdio;
+use stateknot_store_postgres::PostgresStore;
+use tokio::process::Command;
+
+let input = verifier
+    .download_for_restore(&version, retain_at_least_until, staging_dir)
+    .await?;
+let (verified, stdin) = input.into_parts();
+
+let mut child = Command::new(pg_restore_bin)
+    .env_clear()
+    .kill_on_drop(true)
+    .env("PGSERVICEFILE", restore_service_file)
+    .env("PGPASSFILE", restore_passfile)
+    .args([
+        "--dbname=service=stateknot-restore-target",
+        "--no-password",
+        "--format=custom",
+        "--no-owner",
+        "--no-privileges",
+        "--single-transaction",
+        "--exit-on-error",
+    ])
+    .stdin(stdin)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()?;
+let status = match tokio::time::timeout(restore_timeout, child.wait()).await {
+    Ok(status) => status?,
+    Err(error) => {
+        child.kill().await?;
+        return Err(error.into());
+    }
+};
+if !status.success() {
+    return Err(std::io::Error::other("pg_restore failed").into());
+}
+
+let restored = PostgresStore::connect(restore_url, restore_options).await?;
+restored
+    .verify_retired_run_backup(&trusted_run_evidence, max_records)
+    .await?;
+```
+
+The command starts after verification succeeds and uses standard input with
+no archive filename. Retain `verified` and the successful isolated Store
+verification with the authenticated manifest digest. The checked Run and
+journal boundary come from the same evidence used to create the backup.
+See the [PostgreSQL backup and restore procedure](postgresql-configuration.md#verify-a-postgresql-backup-against-a-retired-run).
 
 ### Live AWS qualification
 
-Use a preprovisioned archive version in an approved AWS account with the
-independent verifier credential. Use a historical version whose key also has a
-different current version to exercise exact version selection. Run the code
-above with the authenticated manifest and approved minimum retention deadline.
-Repeat against that version with an altered expected digest and with a minimum
-deadline later than the version's retention. Both checks must fail. Store the
-verifier build revision, UTC execution time, manifest digest, and pass/fail
-outcomes in restricted evidence. Keep credentials and signed URLs out of logs.
-The procedure reads existing objects throughout. Live qualification requires
-actual AWS execution with these prerequisites.
+Hosted S3 tests use controlled HTTP responses. The PostgreSQL backup and
+restore fixture uses native tools on isolated PostgreSQL 16 and 17. Verify
+the combined path on AWS using a preprovisioned archive in an approved
+account, an independent verifier credential, and a same-major isolated
+restore target.
+
+Choose a historical archive version whose key also has a different current
+version. Use the authenticated manifest and approved minimum deadline to pass
+that version through `download_for_restore`, native `pg_restore`, and
+`verify_retired_run_backup`. Repeat with a modified expected digest and a
+minimum deadline later than the object's retention. Each must fail before
+`pg_restore` starts. Keep the build revision, UTC execution time, manifest
+digest, and outcomes in restricted evidence. Keep credentials and signed
+URLs out of logs.
 
 ## Executable evidence and release boundary
 

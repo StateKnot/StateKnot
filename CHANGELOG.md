@@ -12,6 +12,14 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Pass a verified retired-Run archive directly to isolated PostgreSQL restore.
+  The S3 verifier stages and rewinds the exact downloaded bytes after the full
+  size, SHA-256, SSE-KMS and Object Lock checks. Native PostgreSQL 16/17 fixtures
+  consume the verified handle and check the restored Run against the source
+  snapshot evidence.
+  [Operator guide](docs/artifact-storage.md#restore-the-verified-bytes) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#恢复已核验的字节).
+
 - Add read-only verification of an immutable retired-Run backup version in
   native Amazon S3. Bind the authenticated object key, VersionId, byte count,
   and SHA-256 to a signed read with the expected bucket owner. Verify the

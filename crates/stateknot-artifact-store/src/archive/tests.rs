@@ -9,6 +9,7 @@ use stateknot_core::{Digest, Timestamp};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
+    task::JoinHandle,
     time::timeout,
 };
 
@@ -16,6 +17,8 @@ use super::{
     S3ArchiveVerifier, S3ArchiveVersion, VerifiedS3ArchiveVersion, archive_http_client_builder,
 };
 use crate::{ArtifactStoreError, ArtifactStoreErrorKind};
+
+mod retired_run;
 
 const BUCKET: &str = "stateknot-test-archives";
 const OWNER: &str = "123456789012";
@@ -74,6 +77,15 @@ fn object_response(status: &str, body: &[u8], changes: &[(&str, Option<&str>)]) 
 async fn observe_archive(
     response: Vec<u8>,
 ) -> (String, Result<VerifiedS3ArchiveVersion, ArtifactStoreError>) {
+    let (origin, server) = serve_archive_once(response).await;
+    let verifier = loopback_verifier(&origin, NonZeroU64::new(1024).unwrap());
+    let result = verifier
+        .verify(&expected_version(), MINIMUM_RETENTION.parse().unwrap())
+        .await;
+    (archive_request(server).await, result)
+}
+
+async fn serve_archive_once(response: Vec<u8>) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
@@ -92,6 +104,10 @@ async fn observe_archive(
         socket.write_all(&response).await.unwrap();
         String::from_utf8(request).unwrap()
     });
+    (origin, server)
+}
+
+fn loopback_verifier(origin: &str, maximum_bytes: NonZeroU64) -> S3ArchiveVerifier {
     let signer = AmazonS3Builder::new()
         .with_region("us-east-1")
         .with_bucket_name(BUCKET)
@@ -103,23 +119,26 @@ async fn observe_archive(
         .with_endpoint(origin)
         .build()
         .unwrap();
-    let verifier = S3ArchiveVerifier {
+    S3ArchiveVerifier {
         signer,
         client: archive_http_client_builder().build().unwrap(),
         bucket: BUCKET.into(),
         expected_owner: HeaderValue::from_static(OWNER),
         expected_kms_key: KMS_KEY.into(),
-        maximum_bytes: NonZeroU64::new(1024).unwrap(),
+        maximum_bytes,
         timeout: TEST_TIMEOUT,
-    };
-    let result = verifier
-        .verify(&expected_version(), MINIMUM_RETENTION.parse().unwrap())
-        .await;
-    let request = timeout(TEST_TIMEOUT, server)
-        .await
-        .expect("archive verifier did not reach the loopback server")
-        .unwrap();
-    (request, result)
+    }
+}
+
+async fn archive_request(mut server: JoinHandle<String>) -> String {
+    match timeout(TEST_TIMEOUT, &mut server).await {
+        Ok(request) => request.unwrap(),
+        Err(_) => {
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            panic!("archive verifier did not reach the loopback server");
+        }
+    }
 }
 
 fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {

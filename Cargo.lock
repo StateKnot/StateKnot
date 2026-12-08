@@ -2904,6 +2904,7 @@ dependencies = [
  "stateknot-core",
  "stateknot-integrations",
  "stateknot-store-postgres",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "uuid",
