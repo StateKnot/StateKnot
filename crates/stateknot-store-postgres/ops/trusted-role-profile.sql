@@ -295,8 +295,9 @@ BEGIN
         END LOOP;
         IF is_operator AND EXISTS (
             SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE c.relkind='S' AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
-              AND has_sequence_privilege(principal.oid,c.oid,'SELECT,USAGE,UPDATE')
+            WHERE CASE WHEN c.relkind='S' AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
+                       THEN has_sequence_privilege(principal.oid,c.oid,'SELECT,USAGE,UPDATE')
+                       ELSE false END
         ) THEN
             RAISE EXCEPTION 'unexpected retention operator sequence access';
         END IF;
