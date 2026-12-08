@@ -5,6 +5,7 @@
 //! Parent nodes perform no provider IO; the settled Native child supplies the
 //! actual two model turns and one tool call, included once by the coordinator.
 use super::*;
+use stateknot_runtime::GraphLifecycleBarrierHandoff;
 
 struct ParentTerminalEvidence {
     direct: Arc<FreshDirectEvidence>,
@@ -214,6 +215,107 @@ fn application_calls(counters: &FreshCounters, child: &ProviderNativeFixture) ->
         child.model_calls.load(Ordering::SeqCst),
         child.tool_calls.load(Ordering::SeqCst),
     ]
+}
+
+pub(super) async fn commit_reconciled_child_parent(
+    pool: &PgPool,
+    registry: ExecutableGraphRegistry,
+    direct: Arc<FreshDirectEvidence>,
+    handoff: GraphLifecycleBarrierHandoff,
+    key: &ChildRunKey,
+    child_usage: &BudgetUsage,
+) {
+    let tenant = key.tenant_id();
+    let run = key.parent_run_id();
+    let GraphBarrierDisposition::Terminal { output } = handoff.plan().disposition() else {
+        panic!("the reconciled child must lead to a Root terminal plan");
+    };
+    let store = direct.store.clone();
+    let account = store
+        .load_child_budget_account(tenant, run)
+        .await
+        .unwrap()
+        .unwrap();
+    let terminal_calls = Arc::new(AtomicUsize::new(0));
+    let evidence = Arc::new(ParentTerminalEvidence {
+        direct,
+        terminal_calls: Arc::clone(&terminal_calls),
+    });
+    let expected_direct = evidence
+        .usage_at(tenant, run, handoff.journal_head())
+        .await
+        .unwrap();
+    let delegated = child_usage.cumulative_only();
+    assert_eq!(account.delegated_usage().unwrap(), delegated);
+    let expected_total = expected_direct.checked_accumulate(&delegated).unwrap();
+    let lifecycle = DurableGraphLifecycle::new(
+        store.clone(),
+        registry.clone(),
+        evidence,
+        DurableGraphLifecycleOptions::default(),
+    )
+    .unwrap();
+    let terminal = lifecycle.commit_barrier(handoff.clone()).await.unwrap();
+    let GraphBarrierLifecycleOutcome::Succeeded(original) = terminal else {
+        panic!("the parent must commit the reconciled child's actual Root handoff: {terminal:?}");
+    };
+    assert!(matches!(&original, BarrierCommitOutcome::Committed { .. }));
+    assert_eq!(original.event().event_id(), handoff.event_id());
+
+    let cold = test_store().await.unwrap();
+    let parent = cold.load_run(tenant, run).await.unwrap();
+    assert_eq!(parent.lifecycle().status(), RunStatus::Succeeded);
+    assert!(parent.lease().is_none() && parent.scheduler_ready_at().is_none());
+    assert_eq!(parent.journal_head(), Some(&original.event().head()));
+    assert_eq!(parent.lifecycle().terminal_usage(), Some(&expected_total));
+    assert_eq!(
+        cold.load_current_checkpoint(tenant, run)
+            .await
+            .unwrap()
+            .as_ref(),
+        Some(original.checkpoint())
+    );
+    let result = parent.lifecycle().result().unwrap();
+    assert_eq!(result.output_schema(), output.schema());
+    assert_eq!(result.output(), output.data());
+    assert_eq!(result.usage(), &expected_total);
+    assert_eq!(
+        result.usage().known_costs().get("USD".parse().unwrap()),
+        Some(Money::new("USD".parse().unwrap(), 25))
+    );
+    assert_eq!(result.usage().model_turns(), ExecutionCount::new(2));
+    assert_eq!(result.usage().tool_calls(), ExecutionCount::new(1));
+    assert_eq!(result.usage().write_calls(), ExecutionCount::new(1));
+    let settled = cold
+        .load_child_budget_account(tenant, run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.children(), account.children());
+    assert_eq!(settled.delegated_usage().unwrap(), delegated);
+    assert_eq!(settled.direct_head(), &original.event().head());
+    assert_eq!(settled.direct_usage(), &expected_direct);
+
+    let before_retry = snapshot(pool, tenant).await;
+    let retry = DurableGraphLifecycle::new(
+        cold.clone(),
+        registry,
+        Arc::new(UnavailableLifecycleEvidence),
+        DurableGraphLifecycleOptions::default(),
+    )
+    .unwrap()
+    .commit_barrier(handoff)
+    .await
+    .unwrap();
+    let GraphBarrierLifecycleOutcome::Succeeded(replayed) = retry else {
+        panic!("the cold coordinator must return the original Succeeded receipt: {retry:?}");
+    };
+    assert!(matches!(&replayed, BarrierCommitOutcome::Idempotent { .. }));
+    assert_eq!(replayed.event(), original.event());
+    assert_eq!(replayed.checkpoint(), original.checkpoint());
+    assert_eq!(terminal_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(snapshot(pool, tenant).await, before_retry);
+    cold.close().await;
 }
 
 #[tokio::test]

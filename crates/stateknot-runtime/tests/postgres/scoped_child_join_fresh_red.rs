@@ -1469,7 +1469,7 @@ async fn qualify_fresh_scoped_child_join(store: &PostgresStore, reconcile_tool: 
     assert!(f2.epoch() > f1.epoch());
     let resumed_driver = DurableGraphDriver::new(
         reconnected.clone(),
-        rebuilt,
+        rebuilt.clone(),
         DurableGraphDriverOptions::default(),
     )
     .unwrap()
@@ -1592,8 +1592,24 @@ async fn qualify_fresh_scoped_child_join(store: &PostgresStore, reconcile_tool: 
     assert_eq!(counters.resumed.load(Ordering::SeqCst), 1);
     assert_eq!(stable, business_facts(snapshot(&pool, &tenant).await, run));
     if reconcile_tool {
+        Box::pin(parent_terminal::commit_reconciled_child_parent(
+            &pool,
+            rebuilt,
+            resumed_direct,
+            handoff.as_ref().clone(),
+            &key,
+            &child_usage,
+        ))
+        .await;
+        assert_eq!(counters.launched.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.resumed.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.leaf_tail.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.root_tail.load(Ordering::SeqCst), 1);
+        assert_eq!(native.model_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(native.tool_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(native.tool_probes.load(Ordering::SeqCst), 2);
         println!(
-            "G2_UNKNOWN_CHILD_COMPLETE pending_join_verified=true reconciled=true child_cost_usd_micros=25 consumed_once=true real_return=true model_calls=2 tool_calls=1"
+            "G2_UNKNOWN_CHILD_COMPLETE pending_join_verified=true reconciled=true child_cost_usd_micros=25 consumed_once=true real_return=true model_calls=2 tool_calls=1 root_succeeded=true original_terminal_ack=true"
         );
     } else {
         println!(
