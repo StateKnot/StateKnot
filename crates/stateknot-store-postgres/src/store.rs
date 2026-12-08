@@ -29,8 +29,8 @@ use sqlx_postgres::{PgPool, PgRow, Postgres};
 use stateknot_core::{
     AgentAdmission, AgentAdmissionAuthority, AgentAdmissionBudgetLayer, AgentAdmissionIntent,
     AgentDescriptor, AgentRequest, AgentResultProvenance, AgentSubmissionKey, ArtifactId,
-    ArtifactIdentity, ArtifactRef, AttemptId, BarrierResultHeads, BoundedJson, BudgetUsage,
-    CanonicalJson, Checkpoint, CheckpointBarrier, CheckpointHead, CheckpointId,
+    ArtifactIdentity, ArtifactParents, ArtifactRef, AttemptId, BarrierResultHeads, BoundedJson,
+    BudgetUsage, CanonicalJson, Checkpoint, CheckpointBarrier, CheckpointHead, CheckpointId,
     CheckpointLineageVerifier, CheckpointState, CheckpointWrite, CompiledGraph, DeliveryFence,
     DeliveryId, DestinationId, Digest, DurableTimer, DurableTimerRecord, DurableWait, EventId,
     Failure, FencingEpoch, GraphBarrierPlanError, GraphFrameEntryPlan, GraphNamespace,
@@ -108,7 +108,10 @@ pub use root_graph_barriers::{
 
 #[path = "retired_run_backup.rs"]
 mod retired_run_backup;
-pub use retired_run_backup::{RetiredRunBackupEvidence, RetiredRunBackupSnapshot};
+pub use retired_run_backup::{
+    RetiredRunArtifactInventory, RetiredRunArtifactObject, RetiredRunBackupEvidence,
+    RetiredRunBackupSnapshot,
+};
 
 #[path = "scoped_checkpoints.rs"]
 mod scoped_checkpoints;
@@ -618,7 +621,7 @@ const SELECT_ARTIFACT_PARENTS: &str = r"
 SELECT parent_artifact_id
 FROM stateknot.artifact_parents
 WHERE tenant_id = $1 AND artifact_id = $2
-ORDER BY parent_artifact_id ASC
+ORDER BY parent_artifact_id ASC LIMIT $3
 ";
 
 const SELECT_GRAPH_DEFINITION: &str = r"
@@ -14417,6 +14420,7 @@ async fn load_artifact_record(
     let parent_rows = query_scalar::<_, Uuid>(SELECT_ARTIFACT_PARENTS)
         .bind(identity.tenant_id().as_str())
         .bind(*identity.artifact_id().as_uuid())
+        .bind(i64::try_from(ArtifactParents::MAX_LEN).expect("parent limit fits i64") + 1)
         .fetch_all(&mut **transaction)
         .await
         .map_err(|source| StoreError::database("artifact parent load", source))?;

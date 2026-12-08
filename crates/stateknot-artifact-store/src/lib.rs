@@ -13,7 +13,8 @@ mod s3;
 mod store;
 
 pub use archive::{
-    S3ArchiveVerifier, S3ArchiveVersion, VerifiedS3ArchiveRestoreInput, VerifiedS3ArchiveVersion,
+    S3ArchiveVerifier, S3ArchiveVersion, S3ArchivedArtifactBinding, VerifiedS3ArchiveRestoreInput,
+    VerifiedS3ArchiveVersion, VerifiedS3ArtifactInventory,
 };
 pub use config::{ArtifactStoreOptions, RemoteArtifactOrigin};
 pub use error::{ArtifactStoreError, ArtifactStoreErrorKind};

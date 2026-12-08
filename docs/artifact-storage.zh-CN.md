@@ -273,6 +273,37 @@ restored
 Journal 边界来自制作备份时的同一份证据。见
 [PostgreSQL 备份恢复流程](postgresql-configuration.zh-CN.md#用退役-run-验证-postgresql-备份)。
 
+### 核验恢复清单中的 Artifact
+
+释放导出快照前读取[Artifact 注册清单](postgresql-configuration.zh-CN.md#读取备份快照中的-artifact-注册清单)。
+受信备份进程通过带租户范围的注册表查找清单中的每个 ID，按存储策略归档对象字节，
+为每个 ID 保留精确的归档键和非空 VersionId。使用同一份经过认证的备份清单绑定
+原生导出文件、Artifact 清单和每项归档映射，并保存在受保护的备份记录中。读取和
+反序列化前先应用备份任务的清单字节上限。
+
+隔离恢复并核对数据库清单后，把已经认证的归档映射交给独立 S3 读取角色。为整份
+清单设置预期所有者、KMS 密钥、总下载字节上限和时限。只读核验要求每个 Artifact ID
+恰好对应一项映射，顺序同清单中的 ID 顺序。核验拒绝重复和额外项，并核对锁定版本的
+长度和 SHA-256。零字节
+Artifact 也要读取并匹配空内容的 SHA-256。空清单要求空映射。数据库导出文件继续
+要求正长度。
+
+```rust,ignore
+use stateknot_artifact_store::S3ArchivedArtifactBinding;
+
+let bindings = authenticated_artifact_versions
+    .iter()
+    .map(|entry| S3ArchivedArtifactBinding::new(entry.artifact_id, &entry.key, &entry.version_id))
+    .collect::<Result<Vec<_>, _>>()?;
+let verified = artifact_reader
+    .verify_artifact_inventory(&inventory, &bindings, retain_at_least_until)
+    .await?;
+```
+
+核验结果证明归档副本可读，并记录观测到的 COMPLIANCE 保留期限。恢复在线服务的对象
+位置需要单独执行。将注册表与对象验收证据一起保存，并在授权清理前重新检查当前引用、
+发布状态、法律保留和保留策略。
+
 ### 写入归档收据
 
 写入 schema 42 收据时，在源库导出的快照上制作备份。源库观察和隔离恢复使用相同

@@ -212,10 +212,10 @@ pub enum StoreError {
     /// No eligible retirement marker owns the current Run boundary.
     #[error("retired Run backup evidence is unavailable")]
     RetiredRunBackupUnavailable,
-    /// Verifying the Run history or authority exceeded the caller's record limit.
+    /// Verifying the Run history, authority, or Artifact inventory exceeded a record limit.
     #[error("retired Run backup verification reached its record limit")]
     RetiredRunBackupLimit,
-    /// The observed restored Run differs from its saved source evidence.
+    /// The observed restored Run or Artifact inventory differs from its saved source evidence.
     #[error("restored Run does not match its backup evidence")]
     RetiredRunBackupMismatch,
     /// No run exists inside the supplied tenant boundary.

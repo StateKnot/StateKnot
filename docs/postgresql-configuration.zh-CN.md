@@ -171,6 +171,35 @@ Schema 迁移台账校验和与保留依据摘要均吻合。保留依据摘要�
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) 和
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 文档。
 
+### 读取备份快照中的 Artifact 注册清单
+
+导出退役 Run 快照后，在释放句柄前从同一快照读取 Artifact 清单。对象数上限须为
+正数，最多 4,096 项，按该 Run 创建的 Artifact 及所有同租户父级去重计数。
+父级可以来自其他 Run。将清单和归档对象映射一同保存在经过认证的备份清单中。
+
+```rust,ignore
+let mut backup = store.begin_retired_run_backup(&tenant, run, max_records).await?;
+let inventory = backup.artifact_inventory(max_objects).await?;
+// 使用 backup.snapshot_id() 完成原生导出后，再调用 backup.finish()。
+```
+
+隔离恢复完成后认证备份清单并读取其中的 Artifact 清单。Store 在同一个可重复读
+事务内核对 Run 和 Artifact 注册表，验证内容长度及摘要、规范化引用、父级关系，
+以及绑定注册信息和存储定位信息的摘要。序列化清单省去私有定位值。
+
+```rust,ignore
+use stateknot_store_postgres::RetiredRunArtifactInventory;
+
+let inventory: RetiredRunArtifactInventory =
+    serde_json::from_slice(&authenticated_inventory_bytes)?;
+restored
+    .verify_retired_run_artifact_inventory(&inventory, max_records, max_objects)
+    .await?;
+```
+
+快照导出后才提交的注册记录归入后续清单。清理前还需要核对应用自定义引用和其他
+Run 对这些对象的使用情况。恢复任务还要核验归档对象本身。 [核验 Artifact 对象版本](artifact-storage.zh-CN.md#核验恢复清单中的-artifact)
+
 ## 显式本地开发模式
 
 可信本机上的 PostgreSQL 可以使用：
