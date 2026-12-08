@@ -290,6 +290,9 @@ async fn run_retention_privileges(fixture: &Fixture) {
         denied(&fixture.runtime, sql).await;
         denied(&fixture.retention, sql).await;
     }
+    let visibility_check = "SELECT stateknot.run_is_retired('denied', NULL::uuid)";
+    denied(&fixture.operator, visibility_check).await;
+    denied(&fixture.retention, visibility_check).await;
 }
 
 async fn drift_is_rejected(fixture: &Fixture) {
@@ -1327,6 +1330,73 @@ async fn retention_run_snapshot(owner: &PgPool, tenant_id: &TenantId, run_id: Ru
     .unwrap()
 }
 
+async fn runtime_observes_retirement(
+    runtime: &PgPool,
+    tenant_id: &TenantId,
+    run_id: RunId,
+) -> bool {
+    query_scalar("SELECT stateknot.run_is_retired($1,$2)")
+        .bind(tenant_id.as_str())
+        .bind(*run_id.as_uuid())
+        .fetch_one(runtime)
+        .await
+        .unwrap()
+}
+
+async fn retirement_preserves_scheduler_boundary(
+    runtime: &PgPool,
+    store: &PostgresStore,
+    tenant_id: &TenantId,
+    retired: RunId,
+) {
+    let fixture = crate::driver_fixture();
+    let ids = AgentRunIds::generate();
+    store
+        .register_graph_definition(tenant_id.clone(), fixture.graph.clone())
+        .await
+        .unwrap();
+    let request = crate::durable_admission_request(
+        &fixture,
+        tenant_id.clone(),
+        ids,
+        fixture.graph.output_schema().clone(),
+        fixture.graph.input_schema().clone(),
+    );
+    let admission = DurableAgentAdmission::new(store.clone(), fixture.registry).unwrap();
+    admission.admit(request).await.unwrap();
+    let control_run = ids.run_id();
+    assert!(!runtime_observes_retirement(runtime, tenant_id, control_run).await);
+
+    let page = store
+        .load_runnable_run_page(tenant_id, None, RunnableRunPageSize::new(4).unwrap())
+        .await
+        .unwrap();
+    let candidates: Vec<_> = page
+        .records()
+        .iter()
+        .map(|candidate| candidate.run().lifecycle().provenance().run_id())
+        .collect();
+    assert_eq!(candidates, [control_run]);
+    assert!(matches!(
+        store
+            .claim_lease(tenant_id, retired, AttemptId::generate())
+            .await,
+        Err(StoreError::RunNotRunnable)
+    ));
+    assert!(matches!(
+        store
+            .supersede_lease(tenant_id, retired, AttemptId::generate())
+            .await,
+        Err(StoreError::RunNotRunnable)
+    ));
+    let acquired = store
+        .claim_lease(tenant_id, control_run, AttemptId::generate())
+        .await
+        .unwrap();
+    assert_eq!(acquired.lease().fence().run_id(), control_run);
+    store.release_lease(acquired.lease().fence()).await.unwrap();
+}
+
 async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     let operator = &fixture.operator;
     // Use the ordinary successful graph created with the standalone runtime LOGIN above.
@@ -1345,6 +1415,7 @@ async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     assert_eq!(chain.last(), original.journal_head());
     assert!(!chain.is_empty());
     let original_rows = retention_run_snapshot(&fixture.owner, &tenant_id, run_id).await;
+    assert!(!runtime_observes_retirement(&fixture.runtime, &tenant_id, run_id).await);
 
     Box::pin(enable_run_retention(fixture, &tenant_id, run_id)).await;
     let pending_run = RunId::generate();
@@ -1374,6 +1445,8 @@ async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
     let receipt = retire_run(operator, &tenant_id, run_id, operation, 2)
         .await
         .unwrap();
+    assert!(runtime_observes_retirement(&fixture.runtime, &tenant_id, run_id).await);
+    assert!(!runtime_observes_retirement(&fixture.runtime, &wrong_tenant, run_id).await);
     assert_eq!(receipt["policy_revision"], 2);
     assert_eq!(receipt["recorded_by"], fixture.names[3]);
     let head = original.journal_head().unwrap();
@@ -1405,6 +1478,13 @@ async fn isolated_run_retention(fixture: &Fixture, store: &PostgresStore) {
         serde_json::to_value(original.lifecycle()).unwrap()
     );
     assert_eq!(retained_journal(store, &tenant_id, run_id).await, chain);
+    Box::pin(retirement_preserves_scheduler_boundary(
+        &fixture.runtime,
+        store,
+        &tenant_id,
+        run_id,
+    ))
+    .await;
     assert_eq!(
         retention_run_snapshot(&fixture.owner, &tenant_id, run_id).await,
         original_rows
@@ -1474,7 +1554,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 40);
+    assert_eq!(schema_version, 41);
     store.close().await;
     fixture.cleanup().await;
     println!(
@@ -1503,6 +1583,8 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
             "run_retention_default_disabled_and_policy_cas":true,
             "run_retention_overlapping_holds":true,
             "run_retirement_preserves_journal_and_checkpoint":true,
+            "run_retirement_visibility_runtime_acl":true,
+            "run_retirement_rejects_leases_and_preserves_visible_control":true,
         "populated_reapply":true,
         "isolated_retention":true,"fixture_cleaned":true,
             "invariants":"passed"

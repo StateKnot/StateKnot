@@ -1259,7 +1259,7 @@
       "source_step_sha256": "a8b10bd71fb07cfded53162c97f0c49734ae06088ddb2e14e4dc1c6a6d24744a",
       "shard": "process",
       "candidate_index": 30,
-      "equivalence": "original role qualification plus strict schema 40 runtime and Run retention operator marker validation; source_step_sha256 retains its historical identity"
+      "equivalence": "original role qualification plus strict schema 41 runtime and Run retention operator marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 41,
@@ -1291,7 +1291,7 @@
       "source_step_sha256": "dd757531640386907d8e184aad0a57dc35b1be3841561f06890a3d1afbf16f09",
       "shard": "host",
       "candidate_index": 5,
-      "equivalence": "exact original step object and run body"
+      "equivalence": "original Agent HTTP qualification plus the exact retired Run HTTP and SSE marker; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 45,
@@ -1422,7 +1422,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "7eec7dfae4362e98502da3693add81f2e69a1d0e8f4786e0fe3b99dbc2f9bc24",
+  "current_candidate_workflow_sha256": "709f7b4eec35747b0323240fe72ef183541c3ebbcf8b72f88b1e0969f1730b57",
   "explicit_extra_steps": [
     {
       "shard": "native",
