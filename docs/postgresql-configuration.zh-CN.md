@@ -91,6 +91,81 @@ schema 41 provider 的 `PostgresStore::migrate_database` 应用待执行的迁�
 [Run 保留操作指南](postgresql-roles.zh-CN.md#run-保留操作账号)和
 [退役 RFC](rfcs/0028-run-retention-and-legal-hold.md)。
 
+## 用退役 Run 验证 PostgreSQL 备份
+
+备份任务在同一个数据库快照中生成指定退役 Run 的证据，并让 PostgreSQL 导出逻辑备份。
+备份覆盖该数据库，包含其他租户的记录。备份任务须获得整库权限，并对选定的租户和 Run
+单独授权。使用独立的备份 LOGIN，授予所需的 `CONNECT`、
+Schema `USAGE`，以及对导出关系、迁移台账和保留元数据的读取权限。备份凭证与运行时、
+迁移和保留操作凭证分别管理。使用经过验证的 TLS 和部署方的凭证服务。以下命令使用
+libpq 服务配置及[受保护的密码文件](https://www.postgresql.org/docs/16/libpq-pgpass.html)，
+也可以接入等效的非交互式认证。
+
+1. 在备份任务中，用备份凭证连接源 Store，为已授权的租户和 Run 启动
+   `REPEATABLE READ` 只读快照。Run 的当前终态 head 必须与退役标记一致。此验证器
+   覆盖根 Checkpoint 谱系。按任务资源预算设置 `NonZeroU32` 类型的 `max_records`。Journal 与 Checkpoint 链
+   记录共用该上限，法律保留记录单独适用同一上限。逻辑备份另设容量与执行时限。
+
+   ```rust,ignore
+   let backup = source
+       .begin_retired_run_backup(&tenant, run_id, max_records)
+       .await?;
+   let snapshot_id = backup.snapshot_id();
+   ```
+
+2. 在备份任务中使用与源端同一主版本的 PostgreSQL 客户端，连接导出快照所在的同一
+   PostgreSQL 服务器和数据库。将 `archive_file` 指向私有加密暂存目录中的新文件，
+   将 `lock_wait_timeout` 设置为任务批准的锁等待时限。由客户端直接写入原生备份文件。
+   保持句柄存活直到命令退出，并设置有界的维护时限，确保它在导出连接的事务空闲超时内
+   完成。通过 `PostgresStoreOptions::with_transaction_timeouts` 为独立备份 Store
+   配置该超时。若导出失败或快照未能正常结束，弃用这组未完成的备份和证据，从新快照重试。
+
+   ```bash
+   umask 077
+   pg_dump --dbname='service=stateknot-backup-source' --no-password --format=custom \
+     --no-publications --no-subscriptions --lock-wait-timeout="$lock_wait_timeout" \
+     --snapshot="$snapshot_id" --file="$archive_file"
+   ```
+
+   `pg_dump` 成功后，序列化 `backup.evidence()`，再调用
+   `backup.finish().await?`。使用经过认证和加密的备份封装保存备份及证据，
+   将来源身份、PostgreSQL 主版本、备份字节数和 SHA-256、Run 证据与准确的对象版本
+   绑定。对象存储使用由部署方管理的凭证。
+
+3. 恢复前验证备份封装的真实性，并核对备份文件的字节数和摘要。将验证后的备份恢复到
+   同主版本的全新隔离数据库，使用该目标库的独立所有者账号。完整备份包含 Schema，
+   目标库应为空库。恢复期间保持业务写入端和 Worker 断开。恢复命令省略源库的所有权与
+   授权记录，因此须应用并审计目标端的角色配置，再开放给其他账号。
+
+   ```bash
+   pg_restore --dbname='service=stateknot-restore-target' --no-password --no-owner \
+     --no-privileges --single-transaction --exit-on-error \
+     "$archive_file"
+   ```
+
+4. 使用匹配 Schema 版本的 Store 连接恢复库。从已验证的备份封装反序列化证据，
+   用同一记录上限执行核验。
+
+   ```rust,ignore
+   use stateknot_store_postgres::RetiredRunBackupEvidence;
+
+   let evidence: RetiredRunBackupEvidence =
+       serde_json::from_slice(&validated_evidence_json)?;
+   restored
+       .verify_retired_run_backup(&evidence, max_records)
+       .await?;
+   ```
+
+通过核验表示选定租户和 Run 的 Journal 首尾、可选 Checkpoint head、记录计数、
+Schema 迁移台账校验和与保留依据摘要均吻合。保留依据摘要绑定退役回执、适用策略、
+法律保留以及提交键对应的接入记录和提交映射。完整部署恢复、应用重放、租户级导出和
+外部 Artifact 对象需要各自的验收。依据备份执行物理清理前，先验证对象的保留条件和
+不可改写性，再检查当前法律保留、策略和共享引用。清理操作还须具备独立授权与可续跑
+流程。参见 PostgreSQL 的
+[快照同步](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)、
+[`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) 和
+[`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 文档。
+
 ## 显式本地开发模式
 
 可信本机上的 PostgreSQL 可以使用：

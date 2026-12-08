@@ -1505,6 +1505,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     Box::pin(runtime_failure_close(&store)).await;
     Box::pin(crate::ordinary_root::qualify_trusted_graph_with_store(
         &store,
+        "role-ordinary-root-v2",
     ))
     .await;
     Box::pin(isolated_run_retention(&fixture, &store)).await;

@@ -75,6 +75,14 @@ intent. An existing retired mapping stays reserved and cannot create a second
 Run. Trusted replay, archival verification and audit use the retained original
 facts.
 
+The trusted backup job can observe a retired Run at its original marker
+and export that same PostgreSQL snapshot for logical backup. A separate Store
+can verify the source evidence on a same-major isolated restore. This profile
+checks root Checkpoint lineage and the database records needed to validate
+the Run's exact Journal and retention state. Whole-database archives require
+operator authorization, integrity protection, and a storage policy for the
+entire database. [Backup and restore procedure](../postgresql-configuration.md#retired-run-backup-evidence)
+
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and
 check the latest policy and holds under the same authority. A purge requires a

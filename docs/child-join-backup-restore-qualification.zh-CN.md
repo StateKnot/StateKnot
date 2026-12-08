@@ -9,8 +9,9 @@ Custom Format `pg_dump` 和 `pg_restore`。这是对一条持久化子 Run/Join 
 完整性演练，不是生产备份策略，也不宣称完成时间点恢复（PITR）。
 
 源数据库执行精确校验的迁移，并提交子 Run 准入、终态结算、Join 发布、带 Fence
-的父节点物理尝试、Pending Node Result 和唯一 Join 消费。备份前关闭源 Store。
-`pg_dump` 在固定 PostgreSQL 服务镜像内运行；备份流保留在内存中，证据记录其
+的父节点物理尝试、Pending Node Result 和唯一 Join 消费。源库还退役一个独立 Run，
+并为逻辑备份导出只读快照。另一连接在快照导出后提交法律保留记录。
+`pg_dump` 在固定 PostgreSQL 服务镜像内运行。备份流保留在内存中，证据记录其
 SHA-256 摘要，再用 `pg_restore --single-transaction --exit-on-error` 导入另一个
 空数据库。恢复后的 Runtime 不重新运行迁移，而是在连接时检查原始迁移校验和与
 必需的 Schema 对象。
@@ -19,7 +20,8 @@ SHA-256 摘要，再用 `pg_restore --single-transaction --exit-on-error` 导入
 Join Head 与消费记录、物理尝试、Pending Result、带校验和的当前 Checkpoint
 以及两份完整 Journal。跨租户 Run 查询必须被拒绝。重建的 Graph Registry 随后将
 恢复后的父 Run 推进至真实的非初始 Checkpoint：已消费 Join 节点不重复执行，后继
-节点执行一次。成功后仅删除本测试创建的两个唯一命名数据库。
+节点执行一次。恢复库核对退役 Run 的原始证据和 Journal，确认快照后的保留记录未被
+恢复，并拒绝篡改的证据。成功后仅删除本测试创建的两个唯一命名数据库。
 
 ## 复现
 

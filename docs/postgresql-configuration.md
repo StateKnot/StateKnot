@@ -107,6 +107,98 @@ submission mappings in subsequent backups. See the
 [Run retention operator guide](postgresql-roles.md#run-retention-operator) and
 [retirement RFC](rfcs/0028-run-retention-and-legal-hold.md).
 
+## Verify a PostgreSQL backup against a retired Run
+
+Use the backup job to bind evidence for one retired Run to the same database
+snapshot that PostgreSQL exports. The logical dump contains the database,
+including other tenants' records. Authorize the job for the complete database
+and authorize the selected tenant and Run. Use a backup-only LOGIN with
+`CONNECT`, schema `USAGE`, and read access to the dumped relations, the
+migration ledger, and the retention metadata. Keep this credential separate
+from the runtime, migration, and retention operator accounts. Use verified TLS
+and the deployment's secret provider. The commands below use libpq service
+entries and a [protected password file](https://www.postgresql.org/docs/16/libpq-pgpass.html)
+or equivalent non-interactive authentication.
+
+1. In the backup job, open the source Store with the backup credential and start
+   a read-only repeatable-read snapshot for the authorized tenant and Run.
+   The Run's current terminal head must match the retirement marker. This
+   verifier supports root Checkpoint lineage. Supply a
+   `NonZeroU32` as `max_records` based on the job's resource budget. It caps
+   Journal and Checkpoint lineage records combined and legal hold records
+   separately. Set independent archive size and duration limits for the dump.
+
+   ```rust,ignore
+   let backup = source
+       .begin_retired_run_backup(&tenant, run_id, max_records)
+       .await?;
+   let snapshot_id = backup.snapshot_id();
+   ```
+
+2. Run the PostgreSQL client for the source major version from the backup job,
+   using the same PostgreSQL server and database as the open snapshot. Set
+   `archive_file` to a new file in a private encrypted staging directory and
+   `lock_wait_timeout` to the job's approved lock wait. Stream the native archive
+   directly to the file. Keep the handle alive until the command exits, using a
+   bounded maintenance deadline that also fits the exporting connection's
+   idle-in-transaction timeout. Configure that timeout for the dedicated backup
+   Store through `PostgresStoreOptions::with_transaction_timeouts`. If dump or
+   snapshot completion fails, discard the incomplete pair and start again with
+   a fresh snapshot.
+
+   ```bash
+   umask 077
+   pg_dump --dbname='service=stateknot-backup-source' --no-password --format=custom \
+     --no-publications --no-subscriptions --lock-wait-timeout="$lock_wait_timeout" \
+     --snapshot="$snapshot_id" --file="$archive_file"
+   ```
+
+   After `pg_dump` succeeds, serialize `backup.evidence()` and call
+   `backup.finish().await?`. Preserve the evidence alongside the archive in an
+   authenticated, encrypted backup envelope. Bind the source identity,
+   PostgreSQL major, archive byte count and SHA-256, and the evidence to the
+   exact stored object version. Use deployment-managed object credentials.
+
+3. Before restore, authenticate the envelope and verify the archive length and
+   digest against it. Use the dedicated owner of a fresh isolated database on
+   the same PostgreSQL major. The dump includes the schema, so start with an
+   empty database. Keep application writers and workers
+   disconnected. Apply and audit the target roles before granting access to
+   other accounts, since the command omits source ownership and grants.
+
+   ```bash
+   pg_restore --dbname='service=stateknot-restore-target' --no-password --no-owner \
+     --no-privileges --single-transaction --exit-on-error \
+     "$archive_file"
+   ```
+
+4. Connect a Store to the restored database with the matching schema version.
+   Deserialize the evidence from the validated envelope and verify it with the
+   same record limit.
+
+   ```rust,ignore
+   use stateknot_store_postgres::RetiredRunBackupEvidence;
+
+   let evidence: RetiredRunBackupEvidence =
+       serde_json::from_slice(&validated_evidence_json)?;
+   restored
+       .verify_retired_run_backup(&evidence, max_records)
+       .await?;
+   ```
+
+A pass covers the selected tenant and Run, Journal endpoints, optional Checkpoint
+head, record counts, schema ledger checksum, and the authority digest. That
+digest binds the retirement receipt, applied policy, legal holds, and keyed
+admission and submission mappings. Use separate qualification for complete
+deployment recovery, application replay, tenant-scoped exports, and external
+Artifact objects. Before relying on a backup for destructive cleanup, verify
+the object's retention policy and immutability and recheck the current holds,
+policy, and shared references. Purge requires its own authorization and
+resumable procedure. See the PostgreSQL
+[snapshot synchronization](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION),
+[`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html), and
+[`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) documentation.
+
 ## Explicit local development
 
 For a local PostgreSQL instance on a trusted machine:
