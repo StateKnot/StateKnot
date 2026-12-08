@@ -1369,10 +1369,7 @@ async fn populated_schema_32_upgrade_keeps_waits_returns_and_checksums_before_wh
     upgraded.verify_schema().await.unwrap();
     upgraded.close().await;
     fixture.close().await;
-    query(&format!("DROP DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated_test_database(&admin, &name).await;
     admin.close().await;
 }
 

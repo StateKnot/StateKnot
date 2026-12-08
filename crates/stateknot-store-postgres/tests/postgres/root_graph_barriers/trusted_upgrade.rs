@@ -123,10 +123,7 @@ impl Fixture {
 
     async fn cleanup(self) {
         self.db.close().await;
-        query(&format!("DROP DATABASE {}", self.name))
-            .execute(&self.admin)
-            .await
-            .unwrap();
+        drop_isolated_test_database(&self.admin, &self.name).await;
         self.admin.close().await;
     }
 }

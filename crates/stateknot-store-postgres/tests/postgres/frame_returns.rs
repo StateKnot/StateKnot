@@ -1215,9 +1215,6 @@ async fn source_schema_30_upgrade_retains_terminal_and_rebound_caller_before_ret
     upgraded.verify_schema().await.unwrap();
     upgraded.close().await;
     fixture.close().await;
-    query(&format!("DROP DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated_test_database(&admin, &name).await;
     admin.close().await;
 }

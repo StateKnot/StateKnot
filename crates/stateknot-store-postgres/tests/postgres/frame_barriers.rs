@@ -1263,7 +1263,7 @@ async fn source_schema_28_upgrade_preserves_populated_scoped_history_before_real
     shared.close().await;
     let original = std::env::var(DATABASE_URL_ENV).unwrap();
     let name = format!(
-        "stateknot_frame_barrier_upgrade_{}",
+        "stateknot_frame_barrier_v28_{}",
         RunId::generate().to_string().replace('-', "")
     );
     let admin = PgPoolOptions::new()
@@ -1350,9 +1350,6 @@ async fn source_schema_28_upgrade_preserves_populated_scoped_history_before_real
     upgraded.verify_schema().await.unwrap();
     upgraded.close().await;
     fixture.close().await;
-    query(&format!("DROP DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated_test_database(&admin, &name).await;
     admin.close().await;
 }

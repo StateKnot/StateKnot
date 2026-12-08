@@ -328,9 +328,6 @@ async fn populated_source33_upgrade_preserves_facts_without_disposition_backfill
     assert_eq!(original_migrations(&pool).await, migrations);
     store.close().await;
     pool.close().await;
-    query(&format!("DROP DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated_test_database(&admin, &name).await;
     admin.close().await;
 }
