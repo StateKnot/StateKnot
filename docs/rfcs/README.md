@@ -38,6 +38,7 @@ security, or operational commitments.
 | [0024](0024-owned-bounded-mcp-stdio.md) / [中文](0024-owned-bounded-mcp-stdio.zh-CN.md) | Draft | Owned, bounded MCP stdio sessions and verified process-tree lifecycle |
 | [0025](0025-protocol-identity-and-authority.md) / [中文](0025-protocol-identity-and-authority.zh-CN.md) | Draft | MCP/A2A identity, local authority, data release and recovery mapping |
 | [0027](0027-provider-native-tool-charge-recovery.md) | Draft | Provider Native Tools charge attribution across cold recovery |
+| [0028](0028-run-retention-and-legal-hold.md) | Draft | Tenant Run retention policy, legal holds and retirement markers |
 
 ## When an RFC is required
 
