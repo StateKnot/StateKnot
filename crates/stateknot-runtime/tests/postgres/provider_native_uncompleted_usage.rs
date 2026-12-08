@@ -1,11 +1,16 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Real SDK commits outlive unfinished Driver attempts, without another Tool call.
+//! Real SDK commits outlive unfinished Driver attempts without redispatch.
 
 use super::*;
-use stateknot_core::{NodeAttempt, NodeAttemptStart, NodeAttemptStartHead, ToolInvocation};
-use stateknot_runtime::ExecutableGraph;
+use stateknot_core::{
+    ModelInvocation, ModelInvocationState, NodeAttempt, NodeAttemptOutcome, NodeAttemptStart,
+    NodeAttemptStartHead, ToolInvocation,
+};
+use stateknot_runtime::{
+    ExecutableGraph, PROVIDER_NATIVE_MODEL_NODE_ID, PROVIDER_NATIVE_TOOLS_NODE_ID,
+};
 
 use crate::commit_proxy::{CommitProxy, Cut};
 use sqlx_core::{connection::ConnectOptions, query::query, query_scalar::query_scalar};
@@ -130,12 +135,13 @@ fn composition(
     let Some(pause) = pause else {
         return original;
     };
-    pause_tools_node(&original, definition, pause)
+    pause_node(&original, definition, PROVIDER_NATIVE_TOOLS_NODE_ID, pause)
 }
 
-fn pause_tools_node(
+fn pause_node(
     original: &ExecutableGraphRegistry,
     definition: &ProviderNativeAgentGraph,
+    node_id: &str,
     pause: &Arc<Pause>,
 ) -> ExecutableGraphRegistry {
     let schemas = original.schemas().clone();
@@ -147,7 +153,7 @@ fn pause_tools_node(
         .unwrap();
     for node in definition.graph().nodes() {
         let inner = executable.node_executor(node.node_id()).unwrap();
-        if node.node_id().as_str() == stateknot_runtime::PROVIDER_NATIVE_TOOLS_NODE_ID {
+        if node.node_id().as_str() == node_id {
             builder
                 .register_node(Arc::new(PauseAfterSdk {
                     inner,
@@ -392,7 +398,7 @@ async fn interrupt_after_sdk(driver: &DurableGraphDriver, actor: &RunFence, paus
     tokio::select! {
         () = pause.entered.notified() => {},
         result = &mut driving => panic!("Driver returned before the Node completion gap: {result:?}"),
-        () = tokio::time::sleep(Duration::from_secs(90)) => panic!("real SDK Tool did not commit"),
+        () = tokio::time::sleep(Duration::from_secs(90)) => panic!("real SDK terminal did not commit"),
     }
     drop(driving);
     tokio::time::timeout(Duration::from_secs(5), pause.dropped.notified())
@@ -598,12 +604,12 @@ async fn continue_cold(
     cold.close().await;
 }
 
-fn priced_fixture(store: &PostgresStore) -> ProviderNativeFixture {
+fn priced_fixture(store: &PostgresStore, reconcile_tool: bool) -> ProviderNativeFixture {
     provider_native_fixture_with_accounting(
         store.clone(),
         false,
         false,
-        true,
+        reconcile_tool,
         None,
         NativeBudgetMode::Durable,
         Arc::new(PricedInvocationAccounting {
@@ -618,7 +624,7 @@ fn priced_fixture(store: &PostgresStore) -> ProviderNativeFixture {
 }
 
 async fn qualify(store: &PostgresStore) {
-    let fixture = priced_fixture(store);
+    let fixture = priced_fixture(store, true);
     let tenant = tenant("provider-native-uncompleted");
     let ids = AgentRunIds::generate();
     store
@@ -715,6 +721,282 @@ async fn committed_tool_without_node_completion_is_charged_once_after_cold_recov
     store.close().await;
 }
 
+async fn fail_before_model_dispatch(
+    store: &PostgresStore,
+    database_url: &str,
+    fixture: &ProviderNativeFixture,
+    activation: &NodeActivation,
+) -> RunFence {
+    let unavailable = PostgresStore::connect(database_url, store.options().clone())
+        .await
+        .unwrap();
+    let registry = composition(&unavailable, fixture, None);
+    // Only the executor's pool is closed. The Driver's independent Store
+    // can still commit the physical Node Start and retryable failure.
+    unavailable.close().await;
+    let driver = DurableGraphDriver::new(
+        store.clone(),
+        registry,
+        DurableGraphDriverOptions::new(
+            GraphReplayLimits::default(),
+            2,
+            Duration::from_secs(10),
+            Duration::from_secs(15 * 60),
+            3,
+            Duration::from_millis(25),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let fence = store
+        .claim_lease(
+            activation.tenant_id(),
+            activation.run_id(),
+            AttemptId::generate(),
+        )
+        .await
+        .unwrap()
+        .lease()
+        .fence()
+        .clone();
+    let first = driver
+        .drive(fence.clone(), CancellationSignal::never())
+        .await
+        .unwrap();
+    assert!(matches!(
+        first.outcome(),
+        GraphDriveOutcome::Yielded {
+            release: LeaseReleaseOutcome::Released
+        }
+    ));
+    assert_eq!(first.report().durable_events(), 2);
+    assert_eq!(fixture.model_calls.load(Ordering::SeqCst), 0);
+    fence
+}
+
+fn expected_model_usage(model: &ModelInvocation) -> BudgetUsage {
+    let ModelInvocationState::Committed { response } = model.state() else {
+        panic!("the real SDK Model terminal must be committed");
+    };
+    let observed = response.usage();
+    let request = serde_json_canonicalizer::to_vec(model.intent().request()).unwrap();
+    BudgetUsage::builder()
+        .model_attempts(ExecutionCount::new(1))
+        .model_turns(ExecutionCount::new(1))
+        .input_tokens(observed.input_tokens())
+        .cached_input_tokens(observed.cached_input_tokens().unwrap())
+        .output_tokens(observed.output_tokens())
+        .reasoning_tokens(observed.reasoning_tokens().unwrap())
+        .input_bytes(ByteCount::new(request.len() as u64))
+        .output_bytes(response.inline_payload_bytes())
+        .known_costs(KnownCosts::try_new([Money::new("USD".parse().unwrap(), 7)]).unwrap())
+        .build()
+        .unwrap()
+}
+
+#[allow(clippy::too_many_lines)]
+async fn qualify_model_after_zero_usage_failure(store: &PostgresStore) {
+    let database_url = std::env::var(DATABASE_URL_ENV).unwrap();
+    let fixture = priced_fixture(store, false);
+    let tenant = tenant("provider-native-model-uncompleted");
+    let ids = AgentRunIds::generate();
+    let run_id = ids.run_id();
+    store
+        .register_graph_definition(tenant.clone(), fixture.definition.graph().clone())
+        .await
+        .unwrap();
+    DurableAgentAdmission::new(store.clone(), fixture.registry.clone())
+        .unwrap()
+        .admit(provider_native_admission_request(
+            &fixture,
+            tenant.clone(),
+            ids,
+        ))
+        .await
+        .unwrap();
+    let checkpoint = store
+        .load_current_checkpoint(&tenant, run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let node = checkpoint.ready_nodes().iter().next().unwrap().clone();
+    assert_eq!(node.as_str(), PROVIDER_NATIVE_MODEL_NODE_ID);
+    let activation = NodeActivation::for_ready_root(&checkpoint, node).unwrap();
+    let plan_state = fixture
+        .definition
+        .restore_state(checkpoint.state())
+        .unwrap();
+    let ProviderNativeAgentPhase::Model { plan } = plan_state.phase() else {
+        panic!("the original checkpoint must contain the agreed Model plan");
+    };
+    let invocation_id = plan.invocation_id();
+
+    let first = fail_before_model_dispatch(store, &database_url, &fixture, &activation).await;
+    let failed_history = history(store, &activation).await;
+    assert_eq!(failed_history.len(), 1);
+    let failed = failed_history[0].completion().unwrap();
+    let NodeAttemptOutcome::Failed { failure } = failed.outcome() else {
+        panic!("the load failure must be a durable Failed completion");
+    };
+    assert_eq!(failed.start().fence(), &first);
+    assert_eq!(failure.code().as_str(), "runtime.agent.store_unavailable");
+    assert_eq!(failed.usage(), &BudgetUsage::zero());
+    assert!(matches!(
+        store
+            .load_model_invocation(&tenant, run_id, invocation_id)
+            .await,
+        Err(StoreError::ModelInvocationNotFound)
+    ));
+    let RetryAdvice::SafeAfter { delay } = failure.retry_advice() else {
+        panic!("the persisted failure must authorize retry");
+    };
+    tokio::time::sleep(Duration::from_millis(delay.as_i64().try_into().unwrap())).await;
+
+    let retry = store
+        .claim_lease(&tenant, run_id, AttemptId::generate())
+        .await
+        .unwrap()
+        .lease()
+        .fence()
+        .clone();
+    assert!(retry.epoch() > first.epoch());
+    let pause = Arc::new(Pause::default());
+    let interrupted_driver = DurableGraphDriver::new(
+        store.clone(),
+        pause_node(
+            &fixture.registry,
+            &fixture.definition,
+            PROVIDER_NATIVE_MODEL_NODE_ID,
+            &pause,
+        ),
+        DurableGraphDriverOptions::default(),
+    )
+    .unwrap();
+    interrupt_after_sdk(&interrupted_driver, &retry, &pause).await;
+    drop(interrupted_driver);
+
+    let interrupted = history(store, &activation).await;
+    assert_eq!(interrupted.len(), 2);
+    assert_eq!(
+        interrupted[0].completion().unwrap().digest(),
+        failed.digest()
+    );
+    let started = interrupted[1].start().head();
+    assert_eq!(
+        pause.starts.lock().unwrap().as_slice(),
+        std::slice::from_ref(&started)
+    );
+    assert_eq!(started.fence(), &retry);
+    assert!(interrupted[1].completion().is_none());
+    assert!(matches!(
+        store.load_pending_node_result(&activation).await,
+        Err(StoreError::PendingNodeResultNotFound)
+    ));
+    assert_eq!(fixture.model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fixture.tool_calls.load(Ordering::SeqCst), 0);
+    let original = store
+        .load_model_invocation(&tenant, run_id, invocation_id)
+        .await
+        .unwrap();
+    assert_eq!(original.intent().activation(), &activation);
+    let expected = expected_model_usage(&original);
+    assert!(original.journal_head().sequence() > started.journal_head().sequence());
+
+    let cold = PostgresStore::connect(&database_url, store.options().clone())
+        .await
+        .unwrap();
+    let cold_fixture = priced_fixture(&cold, false);
+    let recovery = cold
+        .supersede_lease(&tenant, run_id, AttemptId::generate())
+        .await
+        .unwrap()
+        .lease()
+        .fence()
+        .clone();
+    assert!(recovery.epoch() > retry.epoch());
+    let driver = DurableGraphDriver::new(
+        cold.clone(),
+        cold_fixture.registry.clone(),
+        DurableGraphDriverOptions::default(),
+    )
+    .unwrap();
+    let recovered = driver
+        .drive(recovery.clone(), CancellationSignal::never())
+        .await
+        .unwrap();
+    let GraphDriveOutcome::LifecycleBarrierReady(handoff) = recovered.into_parts().0 else {
+        panic!("cold recovery must reach the terminal lifecycle barrier");
+    };
+    assert_eq!(
+        cold_fixture.model_calls.load(Ordering::SeqCst),
+        1,
+        "only the subsequent Model turn may dispatch"
+    );
+    assert_eq!(*cold_fixture.transcript_lengths.lock().await, [1]);
+    assert_eq!(cold_fixture.tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        cold.load_model_invocation(&tenant, run_id, invocation_id)
+            .await
+            .unwrap()
+            .head(),
+        original.head()
+    );
+    let lifecycle = DurableGraphLifecycle::new(
+        cold.clone(),
+        cold_fixture.registry,
+        Arc::new(ProviderNativeAgentLifecycleEvidence::new(
+            cold_fixture.definition,
+            cold.clone(),
+        )),
+        DurableGraphLifecycleOptions::default(),
+    )
+    .unwrap();
+    let committed = lifecycle.commit_barrier(*handoff).await.unwrap();
+    assert!(matches!(
+        committed,
+        GraphBarrierLifecycleOutcome::Succeeded(BarrierCommitOutcome::Committed { .. })
+    ));
+    let run = cold.load_run(&tenant, run_id).await.unwrap();
+    let total = run.lifecycle().result().unwrap().usage();
+    assert_eq!(total.model_attempts(), ExecutionCount::new(2));
+    assert_eq!(total.model_turns(), ExecutionCount::new(2));
+    assert_eq!(total.input_tokens(), TokenCount::new(24));
+    assert_eq!(total.output_tokens(), TokenCount::new(8));
+    assert_eq!(total.tool_calls(), ExecutionCount::new(1));
+    assert_eq!(total.write_calls(), ExecutionCount::ZERO);
+    assert_eq!(
+        total.known_costs().get("USD".parse().unwrap()),
+        Some(Money::new("USD".parse().unwrap(), 25))
+    );
+    let completed = history(&cold, &activation).await;
+    assert_eq!(completed.len(), 3);
+    assert_eq!(completed[0].completion().unwrap().digest(), failed.digest());
+    assert_eq!(completed[1].start().head(), started);
+    assert!(completed[1].completion().is_none());
+    let recovered = completed[2].completion().unwrap();
+    assert_eq!(recovered.start().fence(), &recovery);
+    assert!(matches!(
+        recovered.outcome(),
+        NodeAttemptOutcome::Succeeded { .. }
+    ));
+    assert_eq!(
+        recovered.usage(),
+        &expected,
+        "the first completed attempt after the SDK terminal must retain its exact Model charge"
+    );
+    cold.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn committed_model_after_zero_usage_failure_is_charged_once_after_cold_recovery() {
+    let _guard = DATABASE_TEST_MUTEX.lock().await;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    Box::pin(qualify_model_after_zero_usage_failure(&store)).await;
+    store.close().await;
+}
+
 async fn two_tool_records(
     store: &PostgresStore,
     actor: &RunFence,
@@ -759,7 +1041,12 @@ pub(super) async fn complete_after_interrupted_reconciliation(
     let pause = Arc::new(Pause::default());
     let driver = DurableGraphDriver::new(
         store.clone(),
-        pause_tools_node(&fixture.registry, &fixture.definition, &pause),
+        pause_node(
+            &fixture.registry,
+            &fixture.definition,
+            PROVIDER_NATIVE_TOOLS_NODE_ID,
+            &pause,
+        ),
         DurableGraphDriverOptions::default(),
     )
     .unwrap();

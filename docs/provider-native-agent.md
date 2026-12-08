@@ -287,8 +287,15 @@ Older failures and custom executors can have aggregate-only completions. An
 exact receipt still proves a positive charge in mixed history. For other
 terminals, recovery retains the earlier replay rule for aggregate-only history.
 Upgrading does not reconstruct a historical invoice. Unknown outcomes and
-unpriced evidence retain their existing handling. The Model path uses the
-existing rule for histories with no completion.
+unpriced evidence retain their existing handling.
+
+Recovery checks the journal entry that started the exact physical Model call.
+A fully priced result recovered from an earlier attempt contributes its charge
+when every prior nonzero node completion predates that entry. For example,
+recovery records the charge if the first attempt failed with zero usage and a
+later attempt stopped after committing the Model response. A nonzero aggregate
+completion after the Model call started can already include the charge, so
+replay keeps the existing treatment in that case.
 
 Known failed tools remain ordered transcript outcomes. Their exact terminal
 revision is bound into the node result, and the next model turn receives the

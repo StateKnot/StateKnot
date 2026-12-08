@@ -2390,9 +2390,9 @@ async fn load_node_usage_history(
         }
         for attempt in page.records() {
             verifier.verify_next(attempt).map_err(|_| corrupt())?;
-            if attempt.completion().is_some() {
+            if let Some(completion) = attempt.completion() {
                 history
-                    .record_completion(page.tool_charges(attempt.start().attempt_id()))
+                    .record_completion(completion, page.tool_charges(attempt.start().attempt_id()))
                     .ok_or_else(corrupt)?;
             }
         }

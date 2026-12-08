@@ -27,21 +27,21 @@
       }
     },
     "runtime": {
-      "file": "local-c224-runtime-inventory.stdout",
-      "inventory": 236,
-      "bytes": 25196,
-      "sha256": "c224f29dfa4944dd4a2d14c825e10c6d915fc44f0104eefa9d2bb9fc46aeba1b",
+      "file": "local-72b4-runtime-inventory.stdout",
+      "inventory": 237,
+      "bytes": 25314,
+      "sha256": "72b431ca69372078144e77d335b2b30333a4e1b79c294208d8b80c5cf3a9fe27",
       "origin": {
         "kind": "actual-local-macos-aarch64-native-build-list",
-        "base_head": "efcbf47470e1a5152cf5c4e13ba7956320c9a260",
-        "source_scope": "working checkout with uncommitted changes",
-        "compiled_inputs": 567,
-        "compiled_sha256": "91dab1d30af6778e7a92218429797e9d455e2840947969341d76c07afffe7481",
-        "capture_directory": "cold-node-direct-fix-2026-10-29/nov06-current-native-build",
-        "original_file": "runtime-inventory.stdout",
-        "binary_sha256": "e6c9cea8a9c615a5fe728cb43c00b2c633739b0c78fb617a8a8e26b7d42895f4",
-        "build_receipt_sha256": "ebb35d7d23d3f63b23f0c8c30d98296f9d6372252eb58962012f1d983498ad82",
-        "compiler_stdout_sha256": "668e72440fcbbaa2dcfef07e5fd2722e390fbfa3fcec52b10206c1e2e6ece493",
+        "base_head": "612dedc681aa4fae4d8bdf285fbb00f8e8422280",
+        "source_scope": "working checkout with the new Model regression before the production fix",
+        "compiled_inputs": 570,
+        "compiled_inputs_sha256": "637910518237487470c0740e99485540f438cd17742d838eec1ceb6c1fa3d3a7",
+        "capture_directory": "stateknot-model-recovery-evidence-dec8/red",
+        "original_file": "inventory.stdout",
+        "binary_sha256": "ba5abd1df04db06c9ab203d0db8b6e4684236cbdbb2677854af208f6500f429d",
+        "build_receipt_sha256": "03a2936f4cbfd18ef41bb1866ad8eed33fcdfc57d50ab78681b5d5cae9bc68f4",
+        "compiler_stdout_sha256": "c46f71de2ab7d28760aba5f1f93ce2dce9220f4ed1b0b6d40df642fbfc5c0a47",
         "actual_build_exit_code": 0,
         "default_features_enabled": true,
         "selected_features": [],
@@ -61,7 +61,7 @@
   "protocol_receipt_source_is_synthetic": true,
   "protocol_receipt_source_purpose": "Unit-only consistent source binding for fabricated artifact-shaped receipts; not the historical provenance of either actual inventory list.",
   "qualification_awarded": false,
-  "verification": "The fixture preserves the original local Runtime test-list bytes. Its 236 unique names include all 235 names from local-ccf1 in the original order plus provider_native_uncompleted_usage::committed_tool_without_node_completion_is_charged_once_after_cold_recovery. The two sorted alternating lanes select 118 names each. This list is a local inventory from a reused target directory. The build receipt binds the checkout inputs used for this list. Historical c9, local-ce3b, local-f208 and local-ccf1 fixture bytes are retained. The updated Store list preserves the original 276 names in order and adds the two schema39_interruption cases. The historical Store list remains in provenance.json.",
+  "verification": "The current local Runtime list preserves all 236 names from local-c224 in order and adds provider_native_uncompleted_usage::committed_model_after_zero_usage_failure_is_charged_once_after_cold_recovery. The sorted alternating lanes select 119 and 118 names. The local build receipt binds the inputs used to produce the test list before the production fix. Historical Runtime lists and provenance are retained. The current Store list retains both schema39_interruption cases; its earlier 276-case list remains in provenance.json.",
   "retained_runtime_fixtures": [
     {
       "file": "local-ce3b-runtime-inventory.stdout",
@@ -137,6 +137,32 @@
         "head_claimed": false
       },
       "verification": "The author copied the original raw 235-list bytes with Node built-in file APIs and checked SHA-256, byte length, 235 unique actual test names, and the exact two-case delta from retained local-f208 233. Historical c9 229, local-ce3b 231 and local-f208 233 files retain their original bytes and provenance. This Runtime list came from a real local Mac aarch64 default-feature opt1 build/list with cache reuse and fresh=true, not a cold build or Linux CI. No binary, test, Linux guard or CI was executed by this author; the combined candidate is not qualified."
+    },
+    {
+      "file": "local-c224-runtime-inventory.stdout",
+      "inventory": 236,
+      "bytes": 25196,
+      "sha256": "c224f29dfa4944dd4a2d14c825e10c6d915fc44f0104eefa9d2bb9fc46aeba1b",
+      "origin": {
+        "kind": "actual-local-macos-aarch64-native-build-list",
+        "base_head": "efcbf47470e1a5152cf5c4e13ba7956320c9a260",
+        "source_scope": "working checkout with uncommitted changes",
+        "compiled_inputs": 567,
+        "compiled_sha256": "91dab1d30af6778e7a92218429797e9d455e2840947969341d76c07afffe7481",
+        "capture_directory": "cold-node-direct-fix-2026-10-29/nov06-current-native-build",
+        "original_file": "runtime-inventory.stdout",
+        "binary_sha256": "e6c9cea8a9c615a5fe728cb43c00b2c633739b0c78fb617a8a8e26b7d42895f4",
+        "build_receipt_sha256": "ebb35d7d23d3f63b23f0c8c30d98296f9d6372252eb58962012f1d983498ad82",
+        "compiler_stdout_sha256": "668e72440fcbbaa2dcfef07e5fd2722e390fbfa3fcec52b10206c1e2e6ece493",
+        "actual_build_exit_code": 0,
+        "default_features_enabled": true,
+        "selected_features": [],
+        "test_opt_level": "1",
+        "selected_artifact_fresh": false,
+        "cold_build_observed": false,
+        "linux_CI": false,
+        "head_claimed": false
+      }
     }
   ]
 }
