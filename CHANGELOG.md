@@ -12,6 +12,15 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Add schema 42 archive receipts for a retired Run. A dedicated writer records
+  the authenticated source snapshot, exact S3 object evidence and successful
+  isolated recovery after the source database rechecks the Run, latest
+  retention policy and legal holds. The operation ID retrieves the original
+  receipt after a lost acknowledgement. Live AWS qualification and the
+  physical deletion contract remain separate.
+  [Operator guide](docs/artifact-storage.md#record-the-archive-receipt) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#写入归档收据).
+
 - Pass a verified retired-Run archive directly to isolated PostgreSQL restore.
   The S3 verifier stages and rewinds the exact downloaded bytes after the full
   size, SHA-256, SSE-KMS and Object Lock checks. Native PostgreSQL 16/17 fixtures

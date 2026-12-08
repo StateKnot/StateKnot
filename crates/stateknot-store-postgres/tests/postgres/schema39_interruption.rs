@@ -94,6 +94,29 @@ async fn schema39_is_durable(db: &PgPool, expected: bool) {
     }
 }
 
+async fn schema42_archive_is_durable(db: &PgPool, expected: bool) {
+    let objects: (bool, bool, bool) = query_as(
+        "SELECT to_regclass('stateknot.run_archive_receipts') IS NOT NULL,
+                to_regprocedure('stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb)') IS NOT NULL,
+                to_regprocedure('stateknot.get_run_archive_receipt(text,uuid)') IS NOT NULL",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(objects, (expected, expected, expected));
+    if expected {
+        let empty: bool =
+            query_scalar("SELECT NOT EXISTS (SELECT FROM stateknot.run_archive_receipts)")
+                .fetch_one(db)
+                .await
+                .unwrap();
+        assert!(
+            empty,
+            "upgrading historical Runs must not invent archive receipts"
+        );
+    }
+}
+
 async fn interrupt_deployment(db: &PgPool, url: &str, phase: Phase) {
     let (operation, statement) = match phase {
         Phase::BeforeCommit => ("INSERT", "INSERT INTO _sqlx_migrations"),
@@ -176,6 +199,7 @@ async fn verify_case(db: &PgPool, url: &str, phase: Phase) {
     assert_eq!(after.len(), if committed { 39 } else { 38 });
     assert_eq!(&after[..38], initial.as_slice());
     schema39_is_durable(db, committed).await;
+    schema42_archive_is_durable(db, false).await;
     assert_eq!(original_facts(db).await, facts);
     let options = test_options(Duration::from_secs(30));
     let runtime = PostgresStore::connect(url, options.clone()).await;
@@ -192,9 +216,10 @@ async fn verify_case(db: &PgPool, url: &str, phase: Phase) {
         .await
         .unwrap();
     let recovered = migration_ledger(db).await;
-    assert_eq!(recovered.len(), 41);
+    assert_eq!(recovered.len(), 42);
     assert_eq!(&recovered[..after.len()], after.as_slice());
     schema39_is_durable(db, true).await;
+    schema42_archive_is_durable(db, true).await;
     assert_eq!(original_facts(db).await, facts);
     let expected: serde_json::Value = serde_json::from_str(include_str!(
         "../fixtures/actual_schema35_writer_source32.json"

@@ -98,6 +98,18 @@ impl RetiredRunBackupEvidence {
         self.run_id
     }
 
+    /// Returns the operation that recorded the original retirement.
+    #[must_use]
+    pub fn retirement_operation_id(&self) -> &str {
+        &self.retirement_operation_id
+    }
+
+    /// Returns the source Run and retention authority digest.
+    #[must_use]
+    pub const fn authority_digest(&self) -> Digest {
+        self.authority_digest
+    }
+
     /// Returns the first verified Journal head.
     #[must_use]
     pub const fn first_head(&self) -> &JournalHead {

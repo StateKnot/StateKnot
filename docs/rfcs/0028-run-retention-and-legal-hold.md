@@ -17,7 +17,9 @@ holds, and an immutable Run retirement marker. Trusted operators use four
 PostgreSQL functions. The marker records eligibility against the original Run,
 terminal lifecycle revision, exact journal head and applied policy revision.
 The Run, its Agent submission mapping, and all replay and audit evidence remain
-authoritative.
+authoritative. Schema 42 adds an immutable receipt for an archive whose exact
+object bytes were verified and restored against the retired Run's source
+snapshot.
 
 ## Operator contract
 
@@ -52,8 +54,8 @@ that transaction boundary. A later trusted append or change in a hold is relevan
 to any future decision to archive or remove data.
 
 The same operation and same inputs recover the original committed row after a
-lost acknowledgement. Operation UUIDv7 values are scoped to the tenant across all three retention
-ledgers. A conflicting reuse fails. A stale policy revision fails before a new
+lost acknowledgement. Operation UUIDv7 values are scoped to the tenant across the retention and
+archive receipt ledgers. A conflicting reuse fails. A stale policy revision fails before a new
 marker or policy revision can be committed. The exact replay path returns the
 committed receipt even after a policy change. SQL state `22023` identifies invalid
 inputs or isolation, `40001` a stale policy comparison, `23505` conflicting
@@ -107,6 +109,26 @@ after `pg_restore` succeeds. The PostgreSQL 16/17 CI fixture uses a controlled
 HTTP response and native dump/restore clients. Live qualification must
 exercise the same flow from an existing locked AWS object.
 
+A separate archive-writer LOGIN attests to the successful verification and
+same-major, exact-schema restore. The receipt binds separate SHA-256 hashes of
+the authenticated original manifest and source evidence bytes to the observed
+S3 version and timestamps. The source authority digest is the original 32-byte
+digest carried by the verified backup evidence. The writer uses
+`record_run_archive` in READ COMMITTED after successful native restore and Store
+verification. The transaction locks the tenant and then the Run. It recomputes
+the source authority digest under those locks, including the bounded legal hold
+history, compares the exact retirement and Journal head, and checks the latest
+policy, active holds and unresolved dependencies. The database clock checks
+the retained object's minimum deadline again at receipt time. The receipt
+records the policy revision used for that decision and the database actor.
+
+Retain the UUIDv7 operation ID and submitted proof for the authenticated job.
+After a lost acknowledgement, `get_run_archive_receipt` returns the original
+row by tenant and operation ID. Exact replay of a recorded request also returns
+that row. Conflicting reuse fails. A receipt records a completed archival
+observation for the Run. Any future purge requires independent authorization.
+[Receipt procedure](../artifact-storage.md#record-the-archive-receipt)
+
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and
 check the latest policy and holds under the same authority. A purge requires a
@@ -116,9 +138,10 @@ also validate shared references and in-flight object publication. Any destructiv
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41
-adds the runtime visibility function. Restore and validate a populated backup
+adds the runtime visibility function. Migration 42 adds the receipt table,
+recorder and exact receipt lookup. Restore and validate a populated backup
 before the maintenance window, drain all earlier writers,
-then apply migration and its matching ACL profiles with the dedicated schema
+then apply the migrations and matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
 40 writes begin, use a forward repair or a restore procedure that preserves those
 new decisions. Do not roll back by editing the migration ledger.
@@ -130,6 +153,9 @@ same operation ID. Verify the runtime and reservation cleanup credentials
 cannot use these commands. Verify that the dedicated operator can invoke the
 four functions and has no direct retention-table or core-ledger mutation
 grants. Qualify application visibility against the same migration and role
-profile, including submission retry and activity streaming. R2 exit also
-requires archival, reference-aware bounded GC, crash recovery, backup
-compatibility and growth evidence.
+profile, including submission retry and activity streaming. Qualify the
+schema 42 receipt on a populated schema 41 upgrade and the PostgreSQL 16 and 17
+restore path, including a stale source rejection and exact receipt recovery.
+Qualify the complete archive and receipt path on live AWS with the approved
+locked object and independent reader. R2 exit also requires reference-aware
+bounded GC, crash recovery, backup compatibility and growth evidence.

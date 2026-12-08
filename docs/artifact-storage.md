@@ -307,6 +307,89 @@ verification with the authenticated manifest digest. The checked Run and
 journal boundary come from the same evidence used to create the backup.
 See the [PostgreSQL backup and restore procedure](postgresql-configuration.md#verify-a-postgresql-backup-against-a-retired-run).
 
+### Record the archive receipt
+
+For a schema 42 receipt, take the backup from the source database at its
+exported snapshot. Use the matching Store build and exact migration history
+for source observation and isolated recovery on the same PostgreSQL major.
+Keep a UUIDv7 operation ID in the authenticated workflow before it starts.
+Keep the original manifest and its embedded or referenced source evidence
+bytes in the protected job record.
+
+Construct the proof only after `pg_restore` has consumed the standard input
+from `download_for_restore` successfully and `verify_retired_run_backup` has
+succeeded in the same restored database. Hash the exact complete manifest
+bytes whose authenticity was verified. Separately hash the original
+authenticated `RetiredRunBackupEvidence` bytes used for recovery. Preserve
+those bytes through deserialization and avoid reserializing either JSON
+document for its hash.
+
+```rust,ignore
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use stateknot_core::{Digest, Timestamp};
+
+let elapsed = SystemTime::now().duration_since(UNIX_EPOCH)?;
+let restored_at = Timestamp::from_unix_micros(i64::try_from(elapsed.as_micros())?)?;
+let object = verified.version();
+let proof = serde_json::json!({
+    "manifest_sha256": Digest::sha256(authenticated_manifest_bytes).to_string(),
+    "backup_evidence_sha256": Digest::sha256(authenticated_run_evidence_bytes).to_string(),
+    "bucket": verified.bucket(),
+    "bucket_owner": verified.expected_bucket_owner(),
+    "key": object.key(),
+    "version_id": object.version_id(),
+    "byte_length": i64::try_from(object.length().get())?,
+    "object_sha256": object.digest().to_string(),
+    "kms_key_arn": verified.kms_key_arn(),
+    "verified_at": verified.verified_at(),
+    "restored_at": restored_at,
+    "retention_required_until": retain_at_least_until,
+    "retain_until": verified.retain_until(),
+});
+```
+
+The proof has exactly the keys above. `byte_length` is a positive JSON integer
+within PostgreSQL `bigint` range. Each timestamp is a UTC string with six
+fractional digits and a final `Z`. Use synchronized clocks for the verifier,
+restore job and database.
+
+Connect to the original source database as the dedicated `archive_writer`
+LOGIN supplied as `archive_writer_role` to [`ops/run-archive-writer.psql`](../crates/stateknot-store-postgres/ops/run-archive-writer.psql).
+This credential can record and retrieve receipts. Keep the backup reader,
+restore target owner and S3 role separate. Pass the tenant and Run from the
+same source evidence. Use `RetiredRunBackupEvidence::retirement_operation_id()`
+as the retirement UUID and `RetiredRunBackupEvidence::authority_digest().as_bytes()`
+as the raw 32-byte source authority digest. For `psql`, encode those bytes as
+64 hex characters with no prefix in `source_authority_hex`. Set
+`max_hold_records` to the positive PostgreSQL `integer` bound used for the source
+hold observation and `proof_json` to the compact JSON proof.
+
+```sql
+SELECT * FROM stateknot.record_run_archive(
+    :'tenant',
+    :'run_id'::uuid,
+    :'operation_id'::uuid,
+    :'retirement_operation_id'::uuid,
+    pg_catalog.decode(:'source_authority_hex', 'hex'),
+    :'max_hold_records'::integer,
+    :'proof_json'::jsonb
+);
+
+SELECT * FROM stateknot.get_run_archive_receipt(:'tenant', :'operation_id'::uuid);
+```
+
+Issue the first statement in READ COMMITTED. The database rechecks the exact
+retirement and Journal boundary, source authority digest, latest policy,
+holds and unresolved dependencies under the retention locks. It also checks
+verification and recovery timestamps and the remaining retention deadline
+against its clock. Save the original request and receipt in the protected
+workflow record. If the acknowledgement is lost, look up the same tenant and
+operation first. If the row is absent, retry the same request while it still
+qualifies. Exact replay returns the original row. Conflicting reuse fails.
+The receipt records archive and restore evidence for this Run. Physical
+deletion requires a separate authorization and qualification.
+
 ### Live AWS qualification
 
 Hosted S3 tests use controlled HTTP responses. The PostgreSQL backup and
@@ -317,12 +400,13 @@ restore target.
 
 Choose a historical archive version whose key also has a different current
 version. Use the authenticated manifest and approved minimum deadline to pass
-that version through `download_for_restore`, native `pg_restore`, and
-`verify_retired_run_backup`. Repeat with a modified expected digest and a
-minimum deadline later than the object's retention. Each must fail before
-`pg_restore` starts. Keep the build revision, UTC execution time, manifest
-digest, and outcomes in restricted evidence. Keep credentials and signed
-URLs out of logs.
+that version through `download_for_restore`, native `pg_restore`,
+`verify_retired_run_backup` and the schema 42 receipt write. Read back the
+original receipt using its operation ID. Repeat verification with a modified
+expected digest and a minimum deadline later than the object's retention.
+Each must fail before `pg_restore` starts. Keep the build revision, UTC
+execution time, manifest digest and outcomes in restricted evidence. Keep
+credentials and signed URLs out of logs.
 
 ## Executable evidence and release boundary
 

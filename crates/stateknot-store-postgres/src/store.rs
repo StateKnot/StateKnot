@@ -534,6 +534,13 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            42,
+            Cow::Borrowed("Run archive receipts"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0042_run_archive_receipts.sql")),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -725,10 +732,11 @@ WHERE reservation.reservation_id = $1
 
 const VERIFY_SCHEMA_OBJECTS: &str = r"
 SELECT to_regclass('stateknot.runs') IS NOT NULL
-   AND (SELECT count(*) = 3 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
        to_regclass('stateknot.run_retention_policies'),
        to_regclass('stateknot.run_legal_holds'),
-       to_regclass('stateknot.run_retirements')
+       to_regclass('stateknot.run_retirements'),
+       to_regclass('stateknot.run_archive_receipts')
    ))
    AND (SELECT count(*) = 4 FROM pg_catalog.pg_proc
         WHERE prosecdef AND proconfig = ARRAY['search_path=pg_catalog']
@@ -745,13 +753,28 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
           AND prorettype = 'pg_catalog.bool'::pg_catalog.regtype
           AND proconfig = ARRAY['search_path=pg_catalog']
    )
-   AND (SELECT count(*) = 3 FROM pg_catalog.pg_trigger
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = to_regtype('stateknot.run_archive_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.get_run_archive_receipt(text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 's' AND proretset
+          AND prorettype = to_regtype('stateknot.run_archive_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_trigger
         WHERE NOT tgisinternal AND tgenabled IN ('O','A')
           AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
           AND (tgrelid, tgname) IN (
        (to_regclass('stateknot.run_retention_policies'), 'run_retention_policies_immutable'),
        (to_regclass('stateknot.run_legal_holds'), 'run_legal_holds_immutable'),
-       (to_regclass('stateknot.run_retirements'), 'run_retirements_immutable')
+       (to_regclass('stateknot.run_retirements'), 'run_retirements_immutable'),
+       (to_regclass('stateknot.run_archive_receipts'), 'run_archive_receipts_immutable')
    ))
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL

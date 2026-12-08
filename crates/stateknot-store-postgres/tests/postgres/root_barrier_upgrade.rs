@@ -21,7 +21,7 @@ pub(super) fn historical_row_json(table: &str) -> &'static str {
 
 async fn table_fingerprints(pool: &PgPool) -> Vec<(String, i64, String)> {
     let names = query_scalar::<_, String>(
-        "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='stateknot' AND tablename NOT IN ('root_graph_barriers','graph_wait_conditions','run_retention_policies','run_legal_holds','run_retirements') ORDER BY tablename",
+        "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname='stateknot' AND tablename NOT IN ('root_graph_barriers','graph_wait_conditions','run_retention_policies','run_legal_holds','run_retirements','run_archive_receipts') ORDER BY tablename",
     )
     .fetch_all(pool)
     .await
@@ -307,7 +307,8 @@ async fn populated_source33_upgrade_preserves_facts_without_disposition_backfill
     let retention_metadata_count = query_scalar::<_, i64>(
         "SELECT (SELECT count(*) FROM stateknot.run_retention_policies)
                 + (SELECT count(*) FROM stateknot.run_legal_holds)
-                + (SELECT count(*) FROM stateknot.run_retirements)",
+                + (SELECT count(*) FROM stateknot.run_retirements)
+                + (SELECT count(*) FROM stateknot.run_archive_receipts)",
     )
     .fetch_one(&pool)
     .await
