@@ -12,31 +12,41 @@ use std::{
 use futures_util::FutureExt;
 use serde_json::{Value, json};
 use stateknot_core::{
-    AgentResultProvenance, BoundedJson, BudgetUsage, CapabilityIdentity, CapabilityName,
-    CapabilityReference, CheckpointId, CheckpointState, CheckpointWrite, CompiledGraph, Digest,
-    EventId, Failure, FailureCategory, FailureCode, FailureId, FailureMessage, FailureOrigin,
-    GraphExecutionLimits, GraphNode, GraphReducerReference, GraphRoutes, InvocationId,
-    JournalAppend, JournalEventIntent, JournalEventKind, JournalExpectation, JournalPayload,
-    NodeId, PrincipalIdentity, ReadyNodes, RetryAdvice, RunCancellationRequest, RunId, RunStatus,
-    RunTransition, SchemaReference, Superstep, TenantId, ThreadId, Timestamp, Version,
+    AgentResultProvenance, ArtifactId, ArtifactIdentity, ArtifactModality, ArtifactName,
+    ArtifactParents, ArtifactPresentation, ArtifactProvenance, ArtifactRef, ArtifactRepresentation,
+    BoundedJson, BudgetUsage, ByteCount, CapabilityIdentity, CapabilityName, CapabilityReference,
+    CheckpointId, CheckpointState, CheckpointWrite, CompiledGraph, ContentMetadata, ContentSource,
+    Digest, EventId, Failure, FailureCategory, FailureCode, FailureId, FailureMessage,
+    FailureOrigin, GraphExecutionLimits, GraphNode, GraphReducerReference, GraphRoutes,
+    InvocationId, JournalAppend, JournalEventIntent, JournalEventKind, JournalExpectation,
+    JournalPayload, NodeId, PrincipalIdentity, ReadyNodes, RetentionClass, RetryAdvice,
+    RunCancellationRequest, RunId, RunStatus, RunTransition, SchemaReference, SecurityLabel,
+    Superstep, TenantId, ThreadId, Timestamp, Version,
 };
 use stateknot_store_postgres::{
-    JournalPageSize, PostgresStore, PostgresStoreOptions, PostgresTransportSecurity,
-    RetiredRunBackupEvidence, RunProjection, StoreError,
+    ArtifactRegistration, ArtifactStorageLocator, JournalPageSize, PostgresStore,
+    PostgresStoreOptions, PostgresTransportSecurity, RetiredRunArtifactInventory,
+    RetiredRunBackupEvidence, RetiredRunBackupSnapshot, RunProjection, StoreError,
 };
 use uuid::Uuid;
 
 use super::{
     ArtifactStoreErrorKind, KEY, MINIMUM_RETENTION, OWNER, S3ArchiveVersion, VERSION_ID,
     VerifiedS3ArchiveVersion, archive_request, loopback_verifier, object_response, request_header,
-    serve_archive_once,
+    serve_archive_many, serve_archive_once,
 };
+use crate::S3ArchivedArtifactBinding;
 
 const REQUIRE_ENV: &str = "STATEKNOT_REQUIRE_ARCHIVE_RESTORE_TESTS";
 const CONTAINER_ENV: &str = "STATEKNOT_TEST_POSTGRES_CONTAINER";
 const DATABASE_ENV: &str = "STATEKNOT_TEST_DATABASE_URL";
 const MAXIMUM_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(45);
+const ARTIFACT_LIMIT: NonZeroU32 = NonZeroU32::new(3).unwrap();
+const ARTIFACT_VERSION: &str = "fixture-artifact-version";
+const PARENT_ARTIFACT_CONTENT: &[u8] = b"shared parent from another Run";
+const FIRST_ARTIFACT_CONTENT: &[u8] = b"first selected artifact";
+const SECOND_ARTIFACT_CONTENT: &[u8] = b"second selected artifact";
 
 struct DockerPostgres {
     container: String,
@@ -235,7 +245,7 @@ fn append(tenant: &TenantId, run: RunId, before: JournalExpectation) -> JournalA
     .unwrap()
 }
 
-async fn complete_run(store: &PostgresStore, tenant: &TenantId, run: RunId) {
+async fn complete_run(store: &PostgresStore, tenant: &TenantId, run: RunId) -> EventId {
     let graph = fixture_graph();
     let reference = graph.reference();
     let checkpoint = CheckpointWrite::initial(
@@ -327,13 +337,121 @@ async fn complete_run(store: &PostgresStore, tenant: &TenantId, run: RunId) {
     let terminal = store.load_run(tenant, run).await.unwrap();
     assert_eq!(terminal.lifecycle().status(), RunStatus::Cancelled);
     assert!(terminal.checkpoint().is_some() && terminal.lease().is_none());
+    terminal.journal_head().unwrap().event_id()
 }
 
-fn check_archive_request(request: &str, version_id: &str) {
+async fn register_fixture_artifact(
+    store: &PostgresStore,
+    tenant: &TenantId,
+    run: RunId,
+    event: EventId,
+    content: &[u8],
+    parents: ArtifactParents,
+) -> ArtifactId {
+    let artifact_id = ArtifactId::generate();
+    let artifact = ArtifactRef::new(
+        ArtifactIdentity::new(tenant.clone(), artifact_id),
+        ArtifactPresentation::new(ArtifactName::new("fixture.bin").unwrap(), None),
+        ArtifactRepresentation::new(
+            "application/octet-stream".parse().unwrap(),
+            ArtifactModality::Binary,
+            ByteCount::new(u64::try_from(content.len()).unwrap()),
+            Digest::sha256(content),
+            None,
+        )
+        .unwrap(),
+        ContentMetadata::untrusted(
+            ContentSource::Artifact,
+            SecurityLabel::new("external/a2a").unwrap(),
+        ),
+        RetentionClass::new("standard").unwrap(),
+        ArtifactProvenance::new(
+            capability("archive-restore-agent").owner().clone(),
+            None,
+            run,
+            event,
+        ),
+        parents,
+    )
+    .unwrap();
+    let locator = ArtifactStorageLocator::new(
+        "archive-restore-fixture",
+        format!("objects/{artifact_id}"),
+        Some(ARTIFACT_VERSION.to_owned()),
+        None,
+    )
+    .unwrap();
+    store
+        .register_artifact(ArtifactRegistration::new(
+            Digest::sha256(artifact_id.as_uuid().as_bytes()),
+            artifact,
+            locator,
+        ))
+        .await
+        .unwrap();
+    artifact_id
+}
+
+async fn register_snapshot_artifacts(
+    store: &PostgresStore,
+    tenant: &TenantId,
+    run: RunId,
+    event: EventId,
+) -> [(ArtifactId, &'static [u8]); 3] {
+    let parent_run = RunId::generate();
+    let parent_event = Box::pin(complete_run(store, tenant, parent_run)).await;
+    let parent = register_fixture_artifact(
+        store,
+        tenant,
+        parent_run,
+        parent_event,
+        PARENT_ARTIFACT_CONTENT,
+        ArtifactParents::empty(),
+    )
+    .await;
+    let first = register_fixture_artifact(
+        store,
+        tenant,
+        run,
+        event,
+        FIRST_ARTIFACT_CONTENT,
+        ArtifactParents::new([parent]).unwrap(),
+    )
+    .await;
+    let second = register_fixture_artifact(
+        store,
+        tenant,
+        run,
+        event,
+        SECOND_ARTIFACT_CONTENT,
+        ArtifactParents::new([parent]).unwrap(),
+    )
+    .await;
+
+    let other_tenant = TenantId::new(format!("archive-other-{}", Uuid::now_v7())).unwrap();
+    let other_event = Box::pin(complete_run(store, &other_tenant, run)).await;
+    register_fixture_artifact(
+        store,
+        &other_tenant,
+        run,
+        other_event,
+        b"same Run identifier in another tenant",
+        ArtifactParents::empty(),
+    )
+    .await;
+
+    [
+        (parent, PARENT_ARTIFACT_CONTENT),
+        (first, FIRST_ARTIFACT_CONTENT),
+        (second, SECOND_ARTIFACT_CONTENT),
+    ]
+}
+
+fn check_archive_request(request: &str, key: &str, version_id: &str) {
     let mut parts = request.lines().next().unwrap().split_whitespace();
     assert_eq!(parts.next(), Some("GET"));
     let uri = reqwest::Url::parse(&format!("http://localhost{}", parts.next().unwrap())).unwrap();
-    assert_eq!(uri.path(), format!("/{}/{KEY}", super::BUCKET));
+    assert_eq!(uri.path(), format!("/{}/{key}", super::BUCKET));
     let mut versions = uri.query_pairs().filter(|(key, _)| key == "versionId");
     assert_eq!(
         versions.next().map(|(_, value)| value).as_deref(),
@@ -348,6 +466,7 @@ fn check_archive_request(request: &str, version_id: &str) {
 
 struct ExportedRunArchive {
     evidence: RetiredRunBackupEvidence,
+    artifact_inventory: Option<RetiredRunArtifactInventory>,
     bytes: Vec<u8>,
     postgres_major: u32,
 }
@@ -363,6 +482,65 @@ fn postgres_options() -> PostgresStoreOptions {
         .with_transport_security(PostgresTransportSecurity::Disabled)
         .with_pool_size(1, 4)
         .with_transaction_timeouts(Duration::from_secs(5), Duration::from_secs(60))
+}
+
+async fn check_snapshot_artifact_inventory(
+    source: &PostgresStore,
+    backup: &mut RetiredRunBackupSnapshot<'_>,
+    event: EventId,
+    limit: NonZeroU32,
+    mut source_artifacts: [(ArtifactId, &'static [u8]); 3],
+) -> RetiredRunArtifactInventory {
+    Box::pin(register_fixture_artifact(
+        source,
+        backup.evidence().tenant_id(),
+        backup.evidence().run_id(),
+        event,
+        b"registered after the snapshot",
+        ArtifactParents::empty(),
+    ))
+    .await;
+    assert!(matches!(
+        Box::pin(backup.artifact_inventory(NonZeroU32::new(2).unwrap())).await,
+        Err(StoreError::RetiredRunBackupLimit)
+    ));
+    let inventory = Box::pin(backup.artifact_inventory(ARTIFACT_LIMIT))
+        .await
+        .unwrap();
+    assert_eq!(inventory.backup_evidence(), backup.evidence());
+    source_artifacts.sort_unstable_by_key(|(id, _)| *id);
+    let observed: Vec<_> = inventory
+        .objects()
+        .iter()
+        .map(|object| {
+            (
+                object.artifact_id(),
+                object.byte_length(),
+                object.content_digest(),
+            )
+        })
+        .collect();
+    let expected_objects: Vec<_> = source_artifacts
+        .into_iter()
+        .map(|(id, content)| {
+            (
+                id,
+                u64::try_from(content.len()).unwrap(),
+                Digest::sha256(content),
+            )
+        })
+        .collect();
+    assert_eq!(observed, expected_objects);
+    assert!(matches!(
+        Box::pin(source.verify_retired_run_artifact_inventory(
+            &inventory,
+            limit,
+            NonZeroU32::new(4).unwrap(),
+        ))
+        .await,
+        Err(StoreError::RetiredRunBackupMismatch)
+    ));
+    inventory
 }
 
 async fn export_retired_run(
@@ -391,7 +569,12 @@ async fn export_retired_run(
         .unwrap();
     let tenant = TenantId::new(format!("verified-archive-{}", Uuid::now_v7())).unwrap();
     let run = RunId::generate();
-    Box::pin(complete_run(&source, &tenant, run)).await;
+    let event = Box::pin(complete_run(&source, &tenant, run)).await;
+    let source_artifacts = if let SourceAfterSnapshot::Stable = source_after_snapshot {
+        Some(Box::pin(register_snapshot_artifacts(&source, &tenant, run, event)).await)
+    } else {
+        None
+    };
 
     let policy = Uuid::now_v7();
     let operation = Uuid::now_v7();
@@ -402,7 +585,7 @@ async fn export_retired_run(
         "SELECT (stateknot.retire_run('{tenant}', '{run}', '{operation}', 1)).operation_id"
     )).await.unwrap(), operation.to_string());
 
-    let backup = source
+    let mut backup = source
         .begin_retired_run_backup(&tenant, run, limit)
         .await
         .unwrap();
@@ -424,6 +607,20 @@ async fn export_retired_run(
             Err(StoreError::RetiredRunBackupMismatch)
         ));
     }
+
+    let artifact_inventory = match source_artifacts {
+        Some(objects) => Some(
+            Box::pin(check_snapshot_artifact_inventory(
+                &source,
+                &mut backup,
+                event,
+                limit,
+                objects,
+            ))
+            .await,
+        ),
+        None => None,
+    };
 
     let archive = fixture
         .command(
@@ -448,6 +645,7 @@ async fn export_retired_run(
     assert!(archive.starts_with(b"PGDMP"));
     ExportedRunArchive {
         evidence: expected,
+        artifact_inventory,
         bytes: archive,
         postgres_major,
     }
@@ -481,7 +679,7 @@ async fn download_archive_for_restore(
         .download_for_restore(&alternate, minimum, staging.path())
         .await;
     let request = archive_request(server).await;
-    check_archive_request(&request, version_id);
+    check_archive_request(&request, KEY, version_id);
     assert!(
         matches!(wrong_result, Err(error) if error.kind() == ArtifactStoreErrorKind::Integrity)
     );
@@ -503,7 +701,7 @@ async fn download_archive_for_restore(
         .download_for_restore(&version, minimum, staging.path())
         .await;
     let request = archive_request(server).await;
-    check_archive_request(&request, version_id);
+    check_archive_request(&request, KEY, version_id);
     let (proof, input) = verified.unwrap().into_parts();
     assert_eq!(proof.version(), &version);
     assert!(staging.path().read_dir().unwrap().next().is_none());
@@ -616,6 +814,145 @@ async fn check_source_archive_receipt(
     }
 }
 
+async fn verify_archived_artifact_versions(inventory: &RetiredRunArtifactInventory) {
+    let objects: &[_; 3] = inventory.objects().try_into().unwrap();
+    let keys = objects
+        .each_ref()
+        .map(|object| format!("artifacts/{}", object.artifact_id()));
+    let versions = objects
+        .each_ref()
+        .map(|object| format!("{VERSION_ID}{}", object.artifact_id()));
+    let bindings: [_; 3] = std::array::from_fn(|index| {
+        S3ArchivedArtifactBinding::new(objects[index].artifact_id(), &keys[index], &versions[index])
+            .unwrap()
+    });
+    let responses: [_; 3] = std::array::from_fn(|index| {
+        let body = [
+            PARENT_ARTIFACT_CONTENT,
+            FIRST_ARTIFACT_CONTENT,
+            SECOND_ARTIFACT_CONTENT,
+        ]
+        .into_iter()
+        .find(|content| Digest::sha256(content) == objects[index].content_digest())
+        .unwrap();
+        object_response(
+            "200 OK",
+            body,
+            &[
+                ("content-length", Some(&body.len().to_string())),
+                ("x-amz-version-id", Some(&versions[index])),
+            ],
+        )
+    });
+    let (origin, server) = serve_archive_many(responses).await;
+    let verifier = loopback_verifier(&origin, NonZeroU64::new(1024).unwrap());
+    let observed = Box::pin(verifier.verify_artifact_inventory(
+        inventory,
+        &bindings,
+        MINIMUM_RETENTION.parse().unwrap(),
+    ))
+    .await;
+    let requests = archive_request(server).await;
+    let observed = observed.unwrap();
+    assert_eq!(observed.bucket(), super::BUCKET);
+    assert_eq!(observed.expected_bucket_owner(), OWNER);
+    assert_eq!(observed.kms_key_arn(), super::KMS_KEY);
+    assert_eq!(requests.len(), bindings.len());
+    for (index, request) in requests.iter().enumerate() {
+        check_archive_request(request, &keys[index], &versions[index]);
+    }
+}
+
+async fn verify_restored_artifact_inventory(
+    fixture: &DockerPostgres,
+    target_name: &str,
+    restored: &PostgresStore,
+    inventory: &RetiredRunArtifactInventory,
+    limit: NonZeroU32,
+) {
+    let authenticated = serde_json::to_vec(inventory).unwrap();
+    let inventory: RetiredRunArtifactInventory = serde_json::from_slice(&authenticated).unwrap();
+    let mut oversized: Value = serde_json::from_slice(&authenticated).unwrap();
+    let record = oversized["objects"][0].clone();
+    let count = usize::try_from(RetiredRunArtifactInventory::MAX_OBJECTS).unwrap() + 1;
+    oversized["objects"] = Value::Array(vec![record; count]);
+    assert!(serde_json::from_value::<RetiredRunArtifactInventory>(oversized).is_err());
+    Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+        .await
+        .unwrap();
+    Box::pin(verify_archived_artifact_versions(&inventory)).await;
+
+    let tenant = inventory.backup_evidence().tenant_id();
+    let child = inventory
+        .objects()
+        .iter()
+        .find(|object| object.content_digest() == Digest::sha256(FIRST_ARTIFACT_CONTENT))
+        .unwrap()
+        .artifact_id();
+    let version_update = |version: &str| {
+        format!(
+            "UPDATE stateknot.artifacts SET object_version = '{version}'
+             WHERE tenant_id = '{tenant}' AND artifact_id = '{child}'
+             RETURNING artifact_id"
+        )
+    };
+    assert_eq!(
+        fixture
+            .sql(target_name, &version_update("tampered-version"))
+            .await
+            .unwrap(),
+        child.to_string()
+    );
+    assert!(matches!(
+        Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+            .await,
+        Err(StoreError::RetiredRunBackupMismatch)
+    ));
+    assert_eq!(
+        fixture
+            .sql(target_name, &version_update(ARTIFACT_VERSION))
+            .await
+            .unwrap(),
+        child.to_string()
+    );
+
+    let edge = fixture
+        .sql(
+            target_name,
+            &format!(
+                "DELETE FROM stateknot.artifact_parents
+                 WHERE tenant_id = '{tenant}' AND artifact_id = '{child}'
+                 RETURNING parent_artifact_id"
+            ),
+        )
+        .await
+        .unwrap();
+    Uuid::parse_str(&edge).unwrap();
+    let error =
+        Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+            .await
+            .unwrap_err();
+    assert_eq!(error.corrupt_record(), Some("artifact parent projection"));
+
+    let removed = fixture
+        .sql(
+            target_name,
+            &format!(
+                "DELETE FROM stateknot.artifacts
+                 WHERE tenant_id = '{tenant}' AND artifact_id = '{child}'
+                 RETURNING artifact_id"
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed, child.to_string());
+    assert!(matches!(
+        Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+            .await,
+        Err(StoreError::RetiredRunBackupMismatch)
+    ));
+}
+
 async fn qualify_restore(
     fixture: &DockerPostgres,
     source_name: &str,
@@ -625,6 +962,7 @@ async fn qualify_restore(
     let limit = NonZeroU32::new(64).unwrap();
     let ExportedRunArchive {
         evidence: expected,
+        artifact_inventory,
         bytes,
         postgres_major,
     } = Box::pin(export_retired_run(
@@ -679,6 +1017,19 @@ async fn qualify_restore(
     assert_eq!(fixture.sql(target_name, &format!(
         "SELECT count(*) FROM stateknot.run_legal_holds WHERE tenant_id = '{tenant}' AND run_id = '{run}'"
     )).await.unwrap(), "0");
+    if let SourceAfterSnapshot::Stable = source_after_snapshot {
+        Box::pin(verify_restored_artifact_inventory(
+            fixture,
+            target_name,
+            &restored,
+            artifact_inventory
+                .as_ref()
+                .expect("stable archive must carry Artifact inventory"),
+            limit,
+        ))
+        .await;
+    }
+
     restored.close().await;
     check_source_archive_receipt(
         fixture,
@@ -770,6 +1121,8 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
             "wrong_digest_rejected_before_restore": true,
             "private_staging_unlinked": true,
             "source_archive_receipt_committed": true,
+            "artifact_registry_snapshot_and_parent_closure_verified": true,
+            "artifact_archive_exact_versions_verified": true,
             "receipt_archive_sha256": receipt_digest,
             "receipt_archive_bytes": receipt_size.get(),
             "stale_source_archive_receipt_rejected": true,

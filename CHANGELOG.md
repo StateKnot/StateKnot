@@ -12,6 +12,13 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Verify a retired Run's registered Artifact inventory and same-tenant parent
+  closure in the original backup and isolated restore snapshots. The independent
+  S3 reader checks the authenticated mapping to exact retained versions, including
+  zero-byte objects, under one finite byte and time budget.
+  [Operator guide](docs/artifact-storage.md#verify-artifacts-from-the-restored-inventory) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#核验恢复清单中的-artifact).
+
 - Add schema 42 archive receipts for a retired Run. A dedicated writer records
   the authenticated source snapshot, exact S3 object evidence and successful
   isolated recovery after the source database rechecks the Run, latest

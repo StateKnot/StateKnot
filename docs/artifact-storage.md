@@ -307,6 +307,43 @@ verification with the authenticated manifest digest. The checked Run and
 journal boundary come from the same evidence used to create the backup.
 See the [PostgreSQL backup and restore procedure](postgresql-configuration.md#verify-a-postgresql-backup-against-a-retired-run).
 
+### Verify Artifacts from the restored inventory
+
+Collect the [registered Artifact inventory](postgresql-configuration.md#inventory-registered-artifacts-in-the-backup-snapshot)
+before releasing the export snapshot. The trusted backup writer resolves each
+inventory ID through the tenant-qualified registry and archives the object bytes
+according to the storage policy. Keep the exact retained key and non-null
+VersionId for each ID. Authenticate one manifest that binds the native dump,
+the inventory, and every Artifact-to-archive mapping. Keep it in the protected
+backup record. Apply the backup job’s manifest byte limit before reading and
+deserializing it.
+
+After isolated database restore and inventory verification, pass the authenticated
+bindings to an independent S3 reader. Configure its expected owner, KMS key,
+total download byte ceiling, and duration for the full set. The read-only call
+requires one binding for every Artifact ID in the inventory’s ID order, rejects
+extra or duplicate mappings,
+and verifies the length and SHA-256 of each exact locked version. A zero-byte
+Artifact is read and must match the SHA-256 of an empty body. An empty inventory
+requires an empty mapping. The database dump keeps its positive-length contract.
+
+```rust,ignore
+use stateknot_artifact_store::S3ArchivedArtifactBinding;
+
+let bindings = authenticated_artifact_versions
+    .iter()
+    .map(|entry| S3ArchivedArtifactBinding::new(entry.artifact_id, &entry.key, &entry.version_id))
+    .collect::<Result<Vec<_>, _>>()?;
+let verified = artifact_reader
+    .verify_artifact_inventory(&inventory, &bindings, retain_at_least_until)
+    .await?;
+```
+
+The result attests to the availability and observed COMPLIANCE deadline of the
+archived copies. Restoring serving locations requires separate operator action.
+Keep registry and object evidence together, and apply the current reference,
+publication, legal-hold, and policy checks before authorizing any purge.
+
 ### Record the archive receipt
 
 For a schema 42 receipt, take the backup from the source database at its

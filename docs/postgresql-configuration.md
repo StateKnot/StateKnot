@@ -207,6 +207,41 @@ resumable procedure. See the PostgreSQL
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html), and
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) documentation.
 
+### Inventory registered Artifacts in the backup snapshot
+
+After exporting the retired Run snapshot and before releasing it, collect the
+Artifact inventory from that same handle. Set a positive object limit up to
+4,096. The limit counts unique artifacts produced by that Run plus their
+same-tenant parents, including parents produced by other Runs. Keep the
+inventory with the authenticated dump manifest and its archived object mappings.
+
+```rust,ignore
+let mut backup = store.begin_retired_run_backup(&tenant, run, max_records).await?;
+let inventory = backup.artifact_inventory(max_objects).await?;
+// Complete the native dump with backup.snapshot_id() before backup.finish().
+```
+
+After isolated native restore, authenticate the manifest and deserialize the
+inventory. The Store verifies the Run and its Artifact registry in one
+repeatable-read transaction. It checks the content length and digest, canonical
+reference and parent edges, and a digest binding registration and storage
+locator data. The serialized inventory omits private locator values.
+
+```rust,ignore
+use stateknot_store_postgres::RetiredRunArtifactInventory;
+
+let inventory: RetiredRunArtifactInventory =
+    serde_json::from_slice(&authenticated_inventory_bytes)?;
+restored
+    .verify_retired_run_artifact_inventory(&inventory, max_records, max_objects)
+    .await?;
+```
+
+A registration committed after the exported snapshot belongs to a later
+inventory. Application-defined references and other Runs' use of these objects
+require separate evidence before cleanup. Verify the archived object bodies as
+part of the same restore job. [Artifact version verification](artifact-storage.md#verify-artifacts-from-the-restored-inventory)
+
 ## Explicit local development
 
 For a local PostgreSQL instance on a trusted machine:

@@ -129,6 +129,18 @@ that row. Conflicting reuse fails. A receipt records a completed archival
 observation for the Run. Any future purge requires independent authorization.
 [Receipt procedure](../artifact-storage.md#record-the-archive-receipt)
 
+The optional Artifact recovery profile records the retired Run's registered
+provenance and transitive same-tenant parent set in the same snapshot as the
+native dump. One limit covers unique artifacts across the roots and parents.
+The restored Store rechecks the Run and registry in one read transaction. The authenticated
+manifest binds the dump and inventory to exact retained S3 object versions. An
+independent reader checks all bindings and their total budget before issuing
+versioned reads. The initial profile covers zero-length bodies and deduplicates
+shared parents. Registry records added after the snapshot are outside this
+observation. Application-level references, other Runs' uses, and live deletion
+eligibility require separate evidence. This profile adds no SQL migration.
+[Artifact recovery procedure](../artifact-storage.md#verify-artifacts-from-the-restored-inventory)
+
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and
 check the latest policy and holds under the same authority. A purge requires a

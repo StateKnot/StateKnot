@@ -8,6 +8,10 @@ use std::num::NonZeroU32;
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
+#[path = "retired_run_backup/artifacts.rs"]
+mod artifacts;
+pub use artifacts::{RetiredRunArtifactInventory, RetiredRunArtifactObject};
+
 #[path = "retired_run_backup/history.rs"]
 mod history;
 
@@ -86,6 +90,13 @@ pub struct RetiredRunBackupEvidence {
 }
 
 impl RetiredRunBackupEvidence {
+    fn require_current_format(&self) -> Result<(), StoreError> {
+        if self.format_version != FORMAT_VERSION {
+            return Err(StoreError::RetiredRunBackupMismatch);
+        }
+        Ok(())
+    }
+
     /// Returns the tenant of the retired Run.
     #[must_use]
     pub const fn tenant_id(&self) -> &TenantId {
@@ -218,25 +229,32 @@ impl PostgresStore {
         expected: &RetiredRunBackupEvidence,
         max_records: NonZeroU32,
     ) -> Result<(), StoreError> {
-        if expected.format_version != FORMAT_VERSION {
-            return Err(StoreError::RetiredRunBackupMismatch);
-        }
+        expected.require_current_format()?;
         let mut transaction = self.begin_repeatable_read(OPERATION).await?;
-        let observed = Box::pin(observe(
-            &mut transaction,
-            expected.tenant_id(),
-            expected.run_id(),
-            max_records,
-        ))
-        .await?;
-        if observed != *expected {
-            return Err(StoreError::RetiredRunBackupMismatch);
-        }
+        verify_backup_in_snapshot(&mut transaction, expected, max_records).await?;
         transaction
             .commit()
             .await
             .map_err(|source| StoreError::database(OPERATION, source))
     }
+}
+
+async fn verify_backup_in_snapshot(
+    transaction: &mut Transaction<'_, Postgres>,
+    expected: &RetiredRunBackupEvidence,
+    max_records: NonZeroU32,
+) -> Result<(), StoreError> {
+    let observed = Box::pin(observe(
+        transaction,
+        expected.tenant_id(),
+        expected.run_id(),
+        max_records,
+    ))
+    .await?;
+    if observed != *expected {
+        return Err(StoreError::RetiredRunBackupMismatch);
+    }
+    Ok(())
 }
 
 struct RetirementAuthority {

@@ -30,34 +30,22 @@ use tokio::{
 
 use crate::{ArtifactStoreError, ArtifactStoreErrorKind, error::classified};
 
+mod inventory;
+pub use inventory::{S3ArchivedArtifactBinding, VerifiedS3ArtifactInventory};
+
 const SIGNATURE_LIFETIME: Duration = Duration::from_secs(60);
 const RETAIN_UNTIL: &str = "x-amz-object-lock-retain-until-date";
 const KMS_KEY_ID: &str = "x-amz-server-side-encryption-aws-kms-key-id";
 const OWNER_HEADER: HeaderName = HeaderName::from_static("x-amz-expected-bucket-owner");
 
-/// An expected physical archive version from the trusted backup manifest.
 #[derive(Clone, Eq, PartialEq)]
-pub struct S3ArchiveVersion {
+struct S3VersionLocator {
     key: Path,
     version_id: Box<str>,
-    length: NonZeroU64,
-    digest: Digest,
 }
 
-impl S3ArchiveVersion {
-    /// Binds an exact archive object key and non-null version to its content.
-    ///
-    /// Archive keys use canonical slash-separated ASCII components containing
-    /// letters, digits, hyphens, underscores or periods.
-    ///
-    /// # Errors
-    /// Rejects an invalid object key or a missing, null, or invalid version.
-    pub fn new(
-        key: &str,
-        version_id: &str,
-        length: NonZeroU64,
-        digest: Digest,
-    ) -> Result<Self, ArtifactStoreError> {
+impl S3VersionLocator {
+    fn new(key: &str, version_id: &str) -> Result<Self, ArtifactStoreError> {
         if key.is_empty()
             || key.len() > 1_024
             || key.split('/').any(|part| {
@@ -78,6 +66,34 @@ impl S3ArchiveVersion {
         Ok(Self {
             key,
             version_id: version_id.into(),
+        })
+    }
+}
+
+/// An expected physical archive version from the trusted backup manifest.
+#[derive(Clone, Eq, PartialEq)]
+pub struct S3ArchiveVersion {
+    locator: S3VersionLocator,
+    length: NonZeroU64,
+    digest: Digest,
+}
+
+impl S3ArchiveVersion {
+    /// Binds an exact archive object key and non-null version to its content.
+    ///
+    /// Archive keys use canonical slash-separated ASCII components containing
+    /// letters, digits, hyphens, underscores or periods.
+    ///
+    /// # Errors
+    /// Rejects an invalid object key or a missing, null, or invalid version.
+    pub fn new(
+        key: &str,
+        version_id: &str,
+        length: NonZeroU64,
+        digest: Digest,
+    ) -> Result<Self, ArtifactStoreError> {
+        Ok(Self {
+            locator: S3VersionLocator::new(key, version_id)?,
             length,
             digest,
         })
@@ -86,13 +102,13 @@ impl S3ArchiveVersion {
     /// Returns the canonical object key.
     #[must_use]
     pub fn key(&self) -> &str {
-        self.key.as_ref()
+        self.locator.key.as_ref()
     }
 
     /// Returns the opaque physical version identifier.
     #[must_use]
     pub fn version_id(&self) -> &str {
-        &self.version_id
+        &self.locator.version_id
     }
 
     /// Returns the expected byte length.
@@ -212,6 +228,11 @@ pub struct S3ArchiveVerifier {
     expected_kms_key: Box<str>,
     maximum_bytes: NonZeroU64,
     timeout: Duration,
+}
+
+struct LockedObjectObservation {
+    retain_until: Timestamp,
+    verified_at: Timestamp,
 }
 
 impl fmt::Debug for S3ArchiveVerifier {
@@ -363,12 +384,46 @@ impl S3ArchiveVerifier {
         retain_at_least_until: Timestamp,
         staging: Option<&mut File>,
     ) -> Result<VerifiedS3ArchiveVersion, ArtifactStoreError> {
+        let observation = self
+            .read_locked_object(
+                &object.locator,
+                object.length.get(),
+                object.digest,
+                retain_at_least_until,
+                staging,
+            )
+            .await?;
+        Ok(VerifiedS3ArchiveVersion {
+            version: object.clone(),
+            bucket: self.bucket.clone(),
+            expected_bucket_owner: self.expected_bucket_owner()?.into(),
+            kms_key_arn: self.expected_kms_key.clone(),
+            retain_until: observation.retain_until,
+            verified_at: observation.verified_at,
+        })
+    }
+
+    fn expected_bucket_owner(&self) -> Result<&str, ArtifactStoreError> {
+        self.expected_owner
+            .to_str()
+            .map_err(|_| classified(ArtifactStoreErrorKind::Configuration))
+    }
+
+    async fn read_locked_object(
+        &self,
+        locator: &S3VersionLocator,
+        length: u64,
+        digest: Digest,
+        retain_at_least_until: Timestamp,
+        staging: Option<&mut File>,
+    ) -> Result<LockedObjectObservation, ArtifactStoreError> {
+        let version_id: &str = &locator.version_id;
         let options = SignedUrlOptions::new()
-            .with_query([("versionId", object.version_id())])
+            .with_query([("versionId", version_id)])
             .with_signed_header(OWNER_HEADER, self.expected_owner.clone());
         let url = self
             .signer
-            .signed_url_opts(Method::GET, &object.key, SIGNATURE_LIFETIME, &options)
+            .signed_url_opts(Method::GET, &locator.key, SIGNATURE_LIFETIME, &options)
             .await
             .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
         let response = self
@@ -380,24 +435,17 @@ impl S3ArchiveVerifier {
             .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
         let retain_until = validate_response(
             &response,
-            object,
+            version_id,
+            length,
             &self.expected_kms_key,
             retain_at_least_until,
         )?;
-        verify_bytes(response, object, staging).await?;
+        verify_bytes(response, length, digest, staging).await?;
         let verified_at = now()?;
         if retain_until <= verified_at || retain_at_least_until <= verified_at {
             return Err(classified(ArtifactStoreErrorKind::PolicyDenied));
         }
-        let owner = self
-            .expected_owner
-            .to_str()
-            .map_err(|_| classified(ArtifactStoreErrorKind::Configuration))?;
-        Ok(VerifiedS3ArchiveVersion {
-            version: object.clone(),
-            bucket: self.bucket.clone(),
-            expected_bucket_owner: owner.into(),
-            kms_key_arn: self.expected_kms_key.clone(),
+        Ok(LockedObjectObservation {
             retain_until,
             verified_at,
         })
@@ -477,7 +525,8 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Art
 
 fn validate_response(
     response: &Response,
-    object: &S3ArchiveVersion,
+    expected_version_id: &str,
+    expected_length: u64,
     kms_key: &str,
     minimum_retention: Timestamp,
 ) -> Result<Timestamp, ArtifactStoreError> {
@@ -495,9 +544,9 @@ fn validate_response(
     let headers = response.headers();
     let length = header(headers, CONTENT_LENGTH.as_str())?
         .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|value| value.parse::<NonZeroU64>().ok());
-    if header(headers, "x-amz-version-id")? != Some(object.version_id())
-        || length != Some(object.length)
+        .and_then(|value| value.parse::<u64>().ok());
+    if header(headers, "x-amz-version-id")? != Some(expected_version_id)
+        || length != Some(expected_length)
         || headers.contains_key(CONTENT_RANGE)
         || headers.contains_key("x-amz-delete-marker")
         || header(headers, "x-amz-server-side-encryption")? != Some("aws:kms")
@@ -524,11 +573,12 @@ fn validate_response(
 
 async fn verify_bytes(
     response: Response,
-    object: &S3ArchiveVersion,
+    length: u64,
+    digest: Digest,
     mut staging: Option<&mut File>,
 ) -> Result<(), ArtifactStoreError> {
     let mut stream = response.bytes_stream();
-    let mut remaining = object.length.get();
+    let mut remaining = length;
     let mut hasher = Sha256::new();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
@@ -544,7 +594,7 @@ async fn verify_bytes(
                 .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
         }
     }
-    if remaining != 0 || Digest::from_sha256(hasher.finalize().into()) != object.digest {
+    if remaining != 0 || Digest::from_sha256(hasher.finalize().into()) != digest {
         return Err(classified(ArtifactStoreErrorKind::Integrity));
     }
     if let Some(file) = staging {

@@ -18,6 +18,7 @@ use super::{
 };
 use crate::{ArtifactStoreError, ArtifactStoreErrorKind};
 
+mod inventory;
 mod retired_run;
 
 const BUCKET: &str = "stateknot-test-archives";
@@ -88,23 +89,40 @@ async fn observe_archive(
 async fn serve_archive_once(response: Vec<u8>) -> (String, JoinHandle<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { serve_archive_response(&listener, &response).await });
+    (origin, server)
+}
+
+async fn serve_archive_many<const N: usize>(
+    responses: [Vec<u8>; N],
+) -> (String, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut chunk = [0_u8; 1024];
-        loop {
-            let read = socket.read(&mut chunk).await.unwrap();
-            assert_ne!(read, 0, "request ended before the HTTP headers");
-            request.extend_from_slice(&chunk[..read]);
-            assert!(request.len() <= 16 * 1024, "request headers are oversized");
-            if request.ends_with(b"\r\n\r\n") {
-                break;
-            }
+        let mut requests = Vec::with_capacity(N);
+        for response in responses {
+            requests.push(serve_archive_response(&listener, &response).await);
         }
-        socket.write_all(&response).await.unwrap();
-        String::from_utf8(request).unwrap()
+        requests
     });
     (origin, server)
+}
+
+async fn serve_archive_response(listener: &TcpListener, response: &[u8]) -> String {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let read = socket.read(&mut chunk).await.unwrap();
+        assert_ne!(read, 0, "request ended before the HTTP headers");
+        request.extend_from_slice(&chunk[..read]);
+        assert!(request.len() <= 16 * 1024, "request headers are oversized");
+        if request.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    socket.write_all(response).await.unwrap();
+    String::from_utf8(request).unwrap()
 }
 
 fn loopback_verifier(origin: &str, maximum_bytes: NonZeroU64) -> S3ArchiveVerifier {
@@ -130,7 +148,7 @@ fn loopback_verifier(origin: &str, maximum_bytes: NonZeroU64) -> S3ArchiveVerifi
     }
 }
 
-async fn archive_request(mut server: JoinHandle<String>) -> String {
+async fn archive_request<T>(mut server: JoinHandle<T>) -> T {
     if let Ok(request) = timeout(TEST_TIMEOUT, &mut server).await {
         return request.unwrap();
     }
