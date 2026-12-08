@@ -163,6 +163,59 @@ Lifecycle Rule。Runtime Cleanup 是 Best-effort；无法删除 Staging Data 时
 Orphan Collector 完成前，运维方必须盘点 Final Prefix，并在删除疑似 Orphan 前与
 PostgreSQL 对账。
 
+## 验证 Amazon S3 中的不可变备份对象
+
+在可信备份任务中运行验证器。使用 AWS 商用分区内已启用 Object Lock 的 S3 通用存储桶，
+待验证的归档版本须由批准的客户管理 KMS 密钥加密。通过可信部署配置指定原生 AWS Region、
+预期的 12 位存储桶所有者账号以及 SSE-KMS（`aws:kms`）返回的具体密钥 ARN。
+对象读取仅连接原生 AWS HTTPS 端点，并禁用代理和重定向。
+
+使用独立、短期有效的验证角色，为其授予归档前缀的 `s3:GetObjectVersion` 和
+`s3:GetObjectRetention`，以及读取该密钥加密对象所需的 KMS 权限。上传、修改保留
+和删除权限分别交由对应的操作角色。构造验证器前，通过可信工作负载身份取得短期 AWS STS
+会话，将 `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` 和 `AWS_SESSION_TOKEN`
+注入验证器进程。验证器要求三项齐全，并直接使用这些值。凭证获取由工作负载启动方负责，
+验证器无实例元数据或网络凭证回退。每次运行均使用临时会话凭证。参见 [S3 对象锁权限](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html)
+与 [GetObject](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)。
+
+先验证运维备份清单的真实性，再从清单取得预期的对象键、VersionId、字节数和 SHA-256。
+最低保留期限取自部署的保留策略，用 `Timestamp` 表示。使用可移植的 ASCII 对象键和
+明确的非空 VersionId。对象大小及字节上限使用 `NonZeroU64`，完整验证使用大于零且
+有界的 `Duration` 超时。内部签名请求有效期为 60 秒。保持验证主机 UTC 时钟同步，
+以便在下载前后检查保留期限。
+
+```rust,ignore
+use stateknot_artifact_store::{S3ArchiveVerifier, S3ArchiveVersion};
+
+let verifier = S3ArchiveVerifier::from_env(
+    bucket,
+    region,
+    expected_bucket_owner,
+    expected_kms_key,
+    maximum_bytes,
+    timeout,
+)?;
+let version = S3ArchiveVersion::new(object_key, version_id, size, digest)?;
+let verified = verifier.verify(&version, retain_at_least_until).await?;
+```
+
+验证成功返回 `VerifiedS3ArchiveVersion`，绑定准确的 VersionId 和服务端返回的
+`COMPLIANCE` 固定保留截止时间。截止时间须未过期，且达到要求的最低期限。仍处于
+Event Hold 的版本无法通过这项固定期限验证。验证器核对存储桶所有者与 SSE-KMS
+密钥，并独立统计流式读取的字节数和计算 SHA-256，完成后丢弃字节。结果不包含服务端
+URL，验收记录可通过 `retain_until()` 与 `verified_at()` 取得对应时间。恢复时
+读取被核验的同一个版本，按[隔离 PostgreSQL 恢复验证流程](postgresql-configuration.zh-CN.md#用退役-run-验证-postgresql-备份)
+操作。源端归档回执的写入与删除分别需要相应的授权和验证。
+
+### 真实 AWS 验收
+
+使用已批准 AWS 账号中提前配置完成的归档版本及独立验证凭证。选取一个历史版本，其
+对象键另有一个不同的当前版本，检验版本选择是否准确。运行上述代码，使用已验真的
+备份清单和批准的最低保留期限。随后对同一版本分别传入修改过的预期摘要和晚于对象实际
+保留截止时间的最低期限，两次均须失败。将验证器构建版本、执行 UTC 时间、清单摘要和
+结果保存在受限的验收记录中。日志中不得包含凭证或签名 URL。此流程全程读取已有对象。
+完成真实 AWS 验收须具备上述资源和凭证，并实际执行验证。
+
 ## 可执行证据与发布边界
 
 ```console

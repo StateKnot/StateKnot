@@ -5,12 +5,14 @@
 
 #![forbid(unsafe_code)]
 
+mod archive;
 mod config;
 mod error;
 mod registry;
 mod s3;
 mod store;
 
+pub use archive::{S3ArchiveVerifier, S3ArchiveVersion, VerifiedS3ArchiveVersion};
 pub use config::{ArtifactStoreOptions, RemoteArtifactOrigin};
 pub use error::{ArtifactStoreError, ArtifactStoreErrorKind};
 pub use registry::ArtifactRegistry;
