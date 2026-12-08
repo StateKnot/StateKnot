@@ -101,11 +101,11 @@ async fn read_pending_tool(
     assert_eq!(child.last_fencing_epoch(), Some(writer.epoch()));
     assert_eq!(attempt.status(), NodeAttemptStatus::Failed);
     assert_eq!(attempt.completion().unwrap().usage(), &BudgetUsage::zero());
-    let (event, owned) = store
+    let (event, revision) = store
         .load_tool_invocation_revision(tenant, run, plan.invocation_id(), invocation.revision())
         .await
         .unwrap();
-    assert_eq!(owned.head(), invocation.head());
+    assert_eq!(revision.head(), invocation.head());
     assert_eq!(event.source().worker_fence(), Some(&writer));
 
     PendingTool {
@@ -359,7 +359,7 @@ pub(super) async fn act(input: WorkerInput) {
     match input {
         WorkerInput::Writer { key } => Box::pin(write_unknown(&key)).await,
         WorkerInput::Recovery { key, invocation } => {
-            Box::pin(recover_child(&key, invocation)).await
+            Box::pin(recover_child(&key, invocation)).await;
         }
     }
 }
