@@ -1047,10 +1047,7 @@ async fn source_schema_31_upgrade_preserves_nonempty_scoped_facts_and_commits_wh
     upgraded.verify_schema().await.unwrap();
     upgraded.close().await;
     fixture.close().await;
-    query(&format!("DROP DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
+    drop_isolated_test_database(&admin, &name).await;
     admin.close().await;
 }
 

@@ -178,9 +178,6 @@ async fn migration_twenty_preserves_v19_admissions_and_fences_existing_declared_
     upgraded.verify_schema().await.unwrap();
     pool.close().await;
     upgraded.close().await;
-    query(&format!("DROP DATABASE {name}"))
-        .execute(&administration)
-        .await
-        .unwrap();
+    drop_isolated_test_database(&administration, &name).await;
     administration.close().await;
 }

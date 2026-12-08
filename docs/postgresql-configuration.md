@@ -67,6 +67,33 @@ let store = PostgresStore::connect_config(config).await?;
 fully explicit deployment sequence. The configuration object exists to remove
 application boilerplate, not to merge privilege boundaries.
 
+## Upgrading to schema 39 and recovering from interruption
+
+The offline rehearsal covered the released `v0.1.0-alpha.1` (schema 26) and the
+schema 38 development snapshot on PostgreSQL 16 and 17. Before changing a
+deployment, restore its own backup to an isolated database and check a known
+Run with the binary that wrote its data.
+
+Drain all writers and take a final backup before running the schema 39
+migrator. Keep writers drained if
+`PostgresStore::migrate_database` returns an error or the deployment loses its
+connection. PostgreSQL may already have committed migration 39 when the
+migration process loses its acknowledgement.
+
+Retry `PostgresStore::migrate_database` with the same schema 39 binary and
+migration role. SQLx reapplies a rolled-back migration or skips an already
+committed one. The Store then checks the pinned migration history and catalog.
+Leave the deployment stopped if these checks fail and investigate the reported
+mismatch. After a successful retry, apply and audit the matching role profile
+and open the database through `PostgresStore::connect` with the runtime role
+before resuming writers.
+
+To roll back during the maintenance window, restore the verified backup to an
+isolated database, connect with the pre-upgrade binary and check a known Run's
+journal head before switching traffic. Once schema 39 writers have resumed,
+restoring that backup would lose subsequent writes, including Tool charge
+receipts. Use a forward repair to preserve those writes.
+
 ## Explicit local development
 
 For a local PostgreSQL instance on a trusted machine:
