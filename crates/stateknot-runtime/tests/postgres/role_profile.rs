@@ -1608,7 +1608,7 @@ async fn archive_receipt_fixture(
             "bucket_owner": "123456789012",
             "key": "tenant/backup/retired-run.dump",
             "version_id": "version+/fixture=",
-            "byte_length": 524288,
+            "byte_length": 524_288,
             "object_sha256": Digest::sha256(b"fixture archive bytes"),
             "kms_key_arn": "arn:aws:kms:us-east-1:123456789012:key/12345678-1234-1234-1234-123456789012",
             "verified_at": observed,
@@ -1924,6 +1924,10 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     assert_eq!(schema_version, 42);
     store.close().await;
     fixture.cleanup().await;
+    emit_role_profile_evidence(schema_version, &version);
+}
+
+fn emit_role_profile_evidence(schema_version: i64, version: &str) {
     println!(
         "\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={}",
         json!({
