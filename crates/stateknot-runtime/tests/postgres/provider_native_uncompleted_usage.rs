@@ -604,7 +604,7 @@ async fn continue_cold(
     cold.close().await;
 }
 
-fn priced_fixture(store: &PostgresStore, reconcile_tool: bool) -> ProviderNativeFixture {
+pub(super) fn priced_fixture(store: &PostgresStore, reconcile_tool: bool) -> ProviderNativeFixture {
     provider_native_fixture_with_accounting(
         store.clone(),
         false,

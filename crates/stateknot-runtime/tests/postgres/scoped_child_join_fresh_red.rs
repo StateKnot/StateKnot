@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Fresh scoped child suspension must run the actual child application to success.
-//! Covers first suspension, published recovery and once-only scoped consumption.
+//! Covers first suspension, unresolved child effects and once-only scoped consumption.
 use super::*;
-use stateknot_core::ChildRunJoinHead;
+use crate::provider_native_uncompleted_usage::priced_fixture;
+use stateknot_core::{ChildRunBudgetAccount, ChildRunJoinHead, JournalEvent, ToolInvocation};
 use stateknot_runtime::{
-    DurableChildJoinPublisher, DurableChildReconciler, DurableChildReconcilerOptions,
-    ExecutableGraph, GraphDirectUsageEvidence, GraphDirectUsageEvidenceContext,
+    AgentLoopResult, DurableChildJoinPublisher, DurableChildReconciler,
+    DurableChildReconcilerOptions, ExecutableGraph, GraphDirectUsageEvidence,
+    GraphDirectUsageEvidenceContext,
 };
 
 type RetainedKey = Arc<tokio::sync::Mutex<Option<ChildRunKey>>>;
@@ -843,24 +845,321 @@ fn fresh_registry(
     builder.build().unwrap()
 }
 
-#[tokio::test]
+async fn run_native_child(
+    store: &PostgresStore,
+    native: &ProviderNativeFixture,
+    fence: RunFence,
+) -> AgentLoopResult {
+    DurableAgentLoop::new(
+        store.clone(),
+        native.registry.clone(),
+        Arc::new(ProviderNativeAgentLifecycleEvidence::new(
+            native.definition.clone(),
+            store.clone(),
+        )),
+        DurableGraphDriverOptions::default(),
+        DurableGraphLifecycleOptions::default(),
+    )
+    .unwrap()
+    .run(fence, CancellationSignal::never())
+    .await
+    .unwrap()
+}
+
+struct AuthorizedChildToolProbe {
+    provider: ScriptedReconciliationTool,
+    approved: ToolInvocation,
+}
+
+impl ErasedTool for AuthorizedChildToolProbe {
+    fn descriptor(&self) -> &ToolDescriptor {
+        self.provider.descriptor()
+    }
+
+    fn supports_reconciliation(&self) -> bool {
+        true
+    }
+
+    fn call(&self, _: ToolContext, _: ToolInput) -> BoxFuture<'_, Result<ToolResult, ToolError>> {
+        panic!("authorization for evidence retrieval cannot dispatch a business write");
+    }
+
+    fn reconcile(
+        &self,
+        context: ToolReconciliationContext,
+        input: ToolInput,
+    ) -> BoxFuture<'_, Result<ToolReconciliationObservation, ToolReconciliationProbeError>> {
+        let original = self.approved.intent();
+        assert_eq!(context.tenant_id(), original.tenant_id());
+        assert_eq!(context.run_id(), original.run_id());
+        assert_eq!(context.invocation_id(), original.invocation_id());
+        assert_eq!(Some(context.attempt_id()), self.approved.attempt_id());
+        assert_eq!(
+            context.origin_event_id(),
+            self.approved
+                .previous()
+                .map(|head| head.journal_head().event_id())
+        );
+        assert_eq!(context.tool(), original.descriptor().metadata().identity());
+        assert_eq!(&input, original.input());
+        self.provider.reconcile(context, input)
+    }
+}
+
+async fn assert_pending_child_join(
+    store: &PostgresStore,
+    schemas: &JsonSchemaRegistry,
+    key: &ChildRunKey,
+    registered: &JournalEvent,
+    reserved: &ChildRunBudgetAccount,
+) {
+    let tenant = key.tenant_id();
+    let parent = key.parent_run_id();
+    let reconciled = DurableChildReconciler::new(
+        store.clone(),
+        schemas.clone(),
+        DurableChildReconcilerOptions::default(),
+    )
+    .unwrap()
+    .tick(tenant.clone(), None, CancellationSignal::never())
+    .await
+    .unwrap();
+    assert!(reconciled.items().is_empty());
+    let published = DurableChildJoinPublisher::new(
+        store.clone(),
+        schemas.clone(),
+        DurableChildReconcilerOptions::default(),
+    )
+    .unwrap()
+    .tick(tenant.clone(), None, CancellationSignal::never())
+    .await
+    .unwrap();
+    assert!(published.items().is_empty());
+    let join = store.load_child_join(key.parent()).await.unwrap().unwrap();
+    assert_eq!(join.registration(), registered);
+    assert!(join.head().is_none() && join.binding().is_none() && join.consumed().is_none());
+    assert!(matches!(
+        store
+            .claim_lease(tenant, parent, AttemptId::generate())
+            .await,
+        Err(StoreError::RunNotRunnable)
+    ));
+    let run = store.load_run(tenant, parent).await.unwrap();
+    assert_eq!(run.lifecycle().status(), RunStatus::Active);
+    assert_eq!(run.journal_head(), Some(&registered.head()));
+    assert!(run.lease().is_none());
+    assert!(
+        store
+            .load_child_run(key)
+            .await
+            .unwrap()
+            .settlement()
+            .is_none()
+    );
+    let account = store
+        .load_child_budget_account(tenant, parent)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&account, reserved);
+    assert!(account.entry(key).unwrap().settlement().is_none());
+    assert_eq!(account.delegated_usage().unwrap(), BudgetUsage::zero());
+}
+
 #[allow(clippy::too_many_lines)]
+async fn recover_pending_child_tool(
+    cold: &PostgresStore,
+    native: &ProviderNativeFixture,
+    prior: &RunFence,
+    deferred: &AgentLoopResult,
+) -> AgentLoopResult {
+    let AgentLoopOutcome::Deferred { not_before, .. } = deferred.outcome() else {
+        panic!("the unresolved Tool must produce a durable delayed retry: {deferred:?}");
+    };
+    let tenant = prior.tenant_id();
+    let child_run = prior.run_id();
+    let child = cold.load_run(tenant, child_run).await.unwrap();
+    assert_eq!(child.lifecycle().status(), RunStatus::Active);
+    assert!(child.lifecycle().terminal_usage().is_none() && child.lease().is_none());
+    assert_eq!(child.scheduler_not_before(), Some(*not_before));
+    assert_eq!(native.model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(native.tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(native.tool_probes.load(Ordering::SeqCst), 1);
+    let checkpoint = cold
+        .load_current_checkpoint(tenant, child_run)
+        .await
+        .unwrap()
+        .unwrap();
+    let state = native.definition.restore_state(checkpoint.state()).unwrap();
+    let ProviderNativeAgentPhase::Tools { plans, .. } = state.phase() else {
+        panic!("the original Tools checkpoint must remain active while the effect is Unknown");
+    };
+    let [plan] = plans.as_slice() else {
+        panic!("the child must have exactly one planned Tool invocation");
+    };
+    let invocation_id = plan.invocation_id();
+    let unknown = cold
+        .load_tool_invocation(tenant, child_run, invocation_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        unknown.state(),
+        ToolInvocationState::Unknown { .. }
+    ));
+    let initial = cold
+        .load_node_attempt_history_page(
+            unknown.intent().activation(),
+            None,
+            NodeAttemptHistoryPageSize::new(2).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(initial.records().len(), 1);
+    assert!(!initial.has_more());
+    assert_eq!(initial.records()[0].start().fence(), prior);
+    assert_eq!(initial.records()[0].status(), NodeAttemptStatus::Failed);
+    assert_eq!(
+        initial.records()[0].completion().unwrap().usage(),
+        &BudgetUsage::zero()
+    );
+
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while cold.observe_database_clock().await.unwrap() < *not_before {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let fresh = cold
+        .claim_lease(tenant, child_run, AttemptId::generate())
+        .await
+        .unwrap()
+        .lease()
+        .fence()
+        .clone();
+    assert!(fresh.epoch() > prior.epoch());
+    let current = cold
+        .load_tool_invocation(tenant, child_run, invocation_id)
+        .await
+        .unwrap();
+    assert_eq!(current.head(), unknown.head());
+    let mut providers = ToolProviderRegistryBuilder::new();
+    providers
+        .register(Arc::new(AuthorizedChildToolProbe {
+            provider: ScriptedReconciliationTool {
+                descriptor: current.intent().descriptor().clone(),
+                calls: Arc::clone(&native.tool_calls),
+                probes: Arc::clone(&native.tool_probes),
+                retry_after: DurationMillis::new(10_000).unwrap(),
+                known_first_call: false,
+            },
+            approved: current.clone(),
+        }))
+        .unwrap();
+    let executor = DurableInvocationExecutor::with_clock(
+        cold.clone(),
+        native.registry.schemas().clone(),
+        ModelProviderRegistryBuilder::new().build(),
+        providers.build(),
+        Arc::new(
+            ProviderNativeAgentBudgetProvider::new(native.definition.clone(), cold.clone())
+                .unwrap(),
+        ),
+        Arc::new(FixedInvocationClock {
+            observed_at: "2029-01-01T00:00:00.000000Z".parse().unwrap(),
+        }),
+        DurableInvocationExecutorOptions::default(),
+    )
+    .unwrap();
+    let resolved = executor
+        .reconcile_tool(
+            ToolReconciliationAttemptHandoff::new(
+                fresh.clone(),
+                current,
+                EventId::generate(),
+                CancellationSignal::never(),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        resolved,
+        ToolReconciliationAttemptOutcome::Resolved {
+            kind: ToolReconciliationKind::Result,
+            ..
+        }
+    ));
+    let committed = resolved.invocation().head();
+    assert_eq!(committed.attempt_id(), unknown.attempt_id());
+    assert_eq!(resolved.invocation().previous(), Some(&unknown.head()));
+    assert_eq!(native.tool_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(native.tool_probes.load(Ordering::SeqCst), 2);
+
+    let rebuilt = priced_fixture(cold, true);
+    let result = Box::pin(run_native_child(cold, &rebuilt, fresh)).await;
+    assert_eq!(rebuilt.model_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(rebuilt.tool_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(rebuilt.tool_probes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        cold.load_tool_invocation(tenant, child_run, invocation_id)
+            .await
+            .unwrap()
+            .head(),
+        committed
+    );
+    let attempts = cold
+        .load_node_attempt_history_page(
+            unknown.intent().activation(),
+            None,
+            NodeAttemptHistoryPageSize::new(2).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(attempts.records().len(), 2);
+    assert!(!attempts.has_more());
+    let charged = attempts.records()[1].completion().unwrap().usage();
+    assert_eq!(charged.tool_calls(), ExecutionCount::new(1));
+    assert_eq!(charged.write_calls(), ExecutionCount::new(1));
+    assert_eq!(
+        charged.known_costs().get("USD".parse().unwrap()),
+        Some(Money::new("USD".parse().unwrap(), 11))
+    );
+    result
+}
+
+#[tokio::test]
 async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns() {
     let _guard = DATABASE_TEST_MUTEX.lock().await;
     let Some(store) = test_store().await else {
         return;
     };
-    let native = provider_native_fixture_with_budget(
-        store.clone(),
-        false,
-        false,
-        false,
-        None,
-        NativeBudgetMode::Durable,
-    );
+    Box::pin(qualify_fresh_scoped_child_join(&store, false)).await;
+    Box::pin(qualify_fresh_scoped_child_join(&store, true)).await;
+    store.close().await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn qualify_fresh_scoped_child_join(store: &PostgresStore, reconcile_tool: bool) {
+    let native = if reconcile_tool {
+        priced_fixture(store, true)
+    } else {
+        provider_native_fixture_with_budget(
+            store.clone(),
+            false,
+            false,
+            false,
+            None,
+            NativeBudgetMode::Durable,
+        )
+    };
     let (fixture, leaf) = fresh_graphs(native.definition.graph(), native.definition.descriptor());
     let schemas = fresh_schemas(&fixture, &leaf, &native);
-    let tenant = tenant("scoped-child-join-g2-fresh");
+    let tenant = tenant(if reconcile_tool {
+        "scoped-child-join-g2-tool-unknown"
+    } else {
+        "scoped-child-join-g2-fresh"
+    });
     let ids = AgentRunIds::generate();
     let run = ids.run_id();
     let root_request = durable_admission_request(
@@ -906,7 +1205,7 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
         calls: Arc::new(AtomicUsize::new(0)),
     });
     let deployment = fresh_registry(
-        &store, &fixture, &leaf, &native, &candidate, &schemas, &direct, &counters,
+        store, &fixture, &leaf, &native, &candidate, &schemas, &direct, &counters,
     );
     for graph in [&fixture.graph, &leaf, native.definition.graph()] {
         store
@@ -921,7 +1220,9 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
         .unwrap()
         .stored()
         .clone();
-    println!("G2_FRESH_SETUP store=true registry=true admission=true");
+    if !reconcile_tool {
+        println!("G2_FRESH_SETUP store=true registry=true admission=true");
+    }
     let f1 = store
         .claim_lease(&tenant, run, AttemptId::generate())
         .await
@@ -946,15 +1247,19 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
     assert_eq!(counters.resumed.load(Ordering::SeqCst), 0);
     assert_eq!(native.model_calls.load(Ordering::SeqCst), 0);
     assert_eq!(native.tool_calls.load(Ordering::SeqCst), 0);
-    println!(
-        "G2_FRESH_BEFORE launched={} resumed={} model={} tool={} root={run}",
-        counters.launched.load(Ordering::SeqCst),
-        counters.resumed.load(Ordering::SeqCst),
-        native.model_calls.load(Ordering::SeqCst),
-        native.tool_calls.load(Ordering::SeqCst)
-    );
+    if !reconcile_tool {
+        println!(
+            "G2_FRESH_BEFORE launched={} resumed={} model={} tool={} root={run}",
+            counters.launched.load(Ordering::SeqCst),
+            counters.resumed.load(Ordering::SeqCst),
+            native.model_calls.load(Ordering::SeqCst),
+            native.tool_calls.load(Ordering::SeqCst)
+        );
+    }
     let first = driver.drive(f1.clone(), CancellationSignal::never()).await;
-    println!("G2_FRESH_RESULT {first:?}");
+    if !reconcile_tool {
+        println!("G2_FRESH_RESULT {first:?}");
+    }
     if matches!(&first, Err(GraphDriverError::ScopedChildJoinUnsupported)) {
         assert_eq!(counters.launched.load(Ordering::SeqCst), 0);
         assert_eq!(counters.resumed.load(Ordering::SeqCst), 0);
@@ -976,9 +1281,11 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
                 .is_empty()
         );
         assert_exact_release_snapshot(before, snapshot(&pool, &tenant).await, run);
-        println!(
-            "G2_FRESH_GUARD_CONFIRMED scoped_child_join_unsupported callbacks=0 child_ownership=0 frames=0 direct=0"
-        );
+        if !reconcile_tool {
+            println!(
+                "G2_FRESH_GUARD_CONFIRMED scoped_child_join_unsupported callbacks=0 child_ownership=0 frames=0 direct=0"
+            );
+        }
     }
     // The error branch above always reaches this failing positive expectation.
     // It can authenticate the expected natural RED, never count it as Green.
@@ -1017,36 +1324,63 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
             .as_ref(),
         Some(admission.checkpoint())
     );
-    println!("G2_FRESH_SUSPENDED original_owner=executing child_admitted=1 parent_active=true");
+    if !reconcile_tool {
+        println!("G2_FRESH_SUSPENDED original_owner=executing child_admitted=1 parent_active=true");
+    }
 
     let child_run = candidate.provenance().run_id();
+    let reserved = if reconcile_tool {
+        Some(
+            store
+                .load_child_budget_account(&tenant, run)
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+    } else {
+        None
+    };
     let child_lease = store
         .claim_lease(&tenant, child_run, AttemptId::generate())
         .await
         .unwrap();
-    let child_loop = DurableAgentLoop::new(
-        store.clone(),
-        native.registry.clone(),
-        Arc::new(ProviderNativeAgentLifecycleEvidence::new(
-            native.definition.clone(),
-            store.clone(),
-        )),
-        DurableGraphDriverOptions::default(),
-        DurableGraphLifecycleOptions::default(),
-    )
-    .unwrap();
-    let child_result = child_loop
-        .run(
-            child_lease.lease().fence().clone(),
-            CancellationSignal::never(),
-        )
-        .await
-        .unwrap();
+    let child_fence = child_lease.lease().fence();
+    let first_child = Box::pin(run_native_child(store, &native, child_fence.clone())).await;
+    let child_result = if let Some(reserved) = reserved {
+        let cold = test_store().await.unwrap();
+        Box::pin(assert_pending_child_join(
+            &cold,
+            &schemas,
+            &key,
+            original_join.registration(),
+            &reserved,
+        ))
+        .await;
+        assert_eq!(counters.launched.load(Ordering::SeqCst), 1);
+        assert_eq!(counters.resumed.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.leaf_tail.load(Ordering::SeqCst), 0);
+        assert_eq!(counters.root_tail.load(Ordering::SeqCst), 0);
+        let recovered = Box::pin(recover_pending_child_tool(
+            &cold,
+            &native,
+            child_fence,
+            &first_child,
+        ))
+        .await;
+        cold.close().await;
+        recovered
+    } else {
+        first_child
+    };
     assert!(
         matches!(child_result.outcome(), AgentLoopOutcome::Succeeded(_)),
         "real child application: {child_result:?}"
     );
-    assert_eq!(native.model_calls.load(Ordering::SeqCst), 2);
+    let initial_model_calls = if reconcile_tool { 1 } else { 2 };
+    assert_eq!(
+        native.model_calls.load(Ordering::SeqCst),
+        initial_model_calls
+    );
     assert_eq!(native.tool_calls.load(Ordering::SeqCst), 1);
     let child = store.load_run(&tenant, child_run).await.unwrap();
     assert_eq!(child.lifecycle().status(), RunStatus::Succeeded);
@@ -1055,6 +1389,14 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
     assert_eq!(child_usage.model_turns().get(), 2);
     assert_eq!(child_usage.tool_calls().get(), 1);
     assert_eq!(child_usage.unpriced_cost_events(), ExecutionCount::ZERO);
+    if reconcile_tool {
+        assert_eq!(child_usage.model_attempts(), ExecutionCount::new(2));
+        assert_eq!(child_usage.write_calls(), ExecutionCount::new(1));
+        assert_eq!(
+            child_usage.known_costs().get("USD".parse().unwrap()),
+            Some(Money::new("USD".parse().unwrap(), 25))
+        );
+    }
     assert!(child_result.report().node_attempts_started() > 0);
     assert!(child_result.report().node_attempts_completed() > 0);
     let terminal = serde_json::to_value(child.lifecycle()).unwrap();
@@ -1090,12 +1432,13 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
     );
     assert!(published_join.consumed().is_none());
     let settled_child_facts = child_facts(snapshot(&pool, &tenant).await, child_run);
-    println!(
-        "G2_FRESH_CHILD_CONFIRMED model_calls=2 tool_calls=1 child_succeeded=true published=true"
-    );
+    if !reconcile_tool {
+        println!(
+            "G2_FRESH_CHILD_CONFIRMED model_calls=2 tool_calls=1 child_succeeded=true published=true"
+        );
+    }
 
     drop(driver);
-    drop(child_loop);
     // Reconnect and rebuild parent bindings; the resumed handle is derived from
     // durable owning facts, never an in-memory saved GraphChildJoin.
     let reconnected = test_store().await.unwrap();
@@ -1142,7 +1485,10 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
     assert_eq!(counters.resumed.load(Ordering::SeqCst), 1);
     assert_eq!(counters.leaf_tail.load(Ordering::SeqCst), 1);
     assert_eq!(counters.root_tail.load(Ordering::SeqCst), 1);
-    assert_eq!(native.model_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        native.model_calls.load(Ordering::SeqCst),
+        initial_model_calls
+    );
     assert_eq!(native.tool_calls.load(Ordering::SeqCst), 1);
     assert_eq!(resumed_result.report().frame_returns_committed(), 1);
     let consumed = reconnected
@@ -1245,12 +1591,17 @@ async fn fresh_scoped_child_join_runs_real_child_publishes_consumes_and_returns(
     assert_eq!(again.report().frame_returns_committed(), 0);
     assert_eq!(counters.resumed.load(Ordering::SeqCst), 1);
     assert_eq!(stable, business_facts(snapshot(&pool, &tenant).await, run));
-    println!(
-        "G2_FRESH_COMPLETE consumed_once=true real_return=true root_active_handoff=true model_calls=2 tool_calls=1"
-    );
+    if reconcile_tool {
+        println!(
+            "G2_UNKNOWN_CHILD_COMPLETE pending_join_verified=true reconciled=true child_cost_usd_micros=25 consumed_once=true real_return=true model_calls=2 tool_calls=1"
+        );
+    } else {
+        println!(
+            "G2_FRESH_COMPLETE consumed_once=true real_return=true root_active_handoff=true model_calls=2 tool_calls=1"
+        );
+    }
     pool.close().await;
     reconnected.close().await;
-    store.close().await;
 }
 
 #[path = "scoped_child_join_partial_spawn.rs"]
