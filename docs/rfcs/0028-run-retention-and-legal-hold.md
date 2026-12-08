@@ -97,6 +97,16 @@ version in AWS whose key has a different current version, with positive and
 negative checks under the independent role.
 [Archive verification procedure](../artifact-storage.md#verify-an-immutable-backup-object-on-amazon-s3)
 
+The recovery path stages the archive body in a private temporary file during
+the same versioned read. It exposes the rewound file handle only after
+successful full verification. Send that handle to native `pg_restore` as
+standard input in a fresh same-major isolated database. The authenticated
+manifest binds the native custom-format dump and the source
+`RetiredRunBackupEvidence`. Verify that evidence in the same target database
+after `pg_restore` succeeds. The PostgreSQL 16/17 CI fixture uses a controlled
+HTTP response and native dump/restore clients. Live qualification must
+exercise the same flow from an existing locked AWS object.
+
 Before any physical deletion, verify an immutable archive and the retained
 journal boundary, drain the dependent outbox, confirm referenced objects and
 check the latest policy and holds under the same authority. A purge requires a

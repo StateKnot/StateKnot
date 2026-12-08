@@ -203,18 +203,87 @@ let verified = verifier.verify(&version, retain_at_least_until).await?;
 `COMPLIANCE` 固定保留截止时间。截止时间须未过期，且达到要求的最低期限。仍处于
 Event Hold 的版本无法通过这项固定期限验证。验证器核对存储桶所有者与 SSE-KMS
 密钥，并独立统计流式读取的字节数和计算 SHA-256，完成后丢弃字节。结果不包含服务端
-URL，验收记录可通过 `retain_until()` 与 `verified_at()` 取得对应时间。恢复时
-读取被核验的同一个版本，按[隔离 PostgreSQL 恢复验证流程](postgresql-configuration.zh-CN.md#用退役-run-验证-postgresql-备份)
-操作。源端归档回执的写入与删除分别需要相应的授权和验证。
+URL，验收记录可通过 `retain_until()` 与 `verified_at()` 取得对应时间。
+
+### 恢复已核验的字节
+
+恢复时，将上述最后一次 `verify` 调用换成 `download_for_restore`。S3 对象上传的
+字节须为原生 `pg_dump --format=custom` 归档，并由 SSE-KMS 保护。已验证真实性的
+清单将确切对象版本、字节数和 SHA-256 与源库的 `RetiredRunBackupEvidence` 绑定。
+
+使用备份任务独占的私有加密暂存目录。除隔离 PostgreSQL 数据库所需空间外，暂存目录
+须能容纳一个完整对象。用 `maximum_bytes` 约束单对象，用操作系统配额约束并发任务的
+暂存总量。该方法在一次请求内同时下载并校验，
+将字节写入独占的匿名文件。完整校验通过且文件回卷后才返回
+`VerifiedS3ArchiveRestoreInput`。调用其 `into_parts()` 取得 S3 验证结果及用作标准输入
+的已打开文件，恢复程序读取的就是同一批已核验字节。
+
+预先准备与源库同一 PostgreSQL 主版本的全新空库，并保持隔离。使用部署配置中固定的
+`pg_restore` 绝对路径、非超级用户恢复所有者，以及配置了 TLS 校验和受保护密码文件的
+可信 libpq 服务。libpq 服务与 Store 连接必须指向同一个隔离库。为原生进程单独设置
+有限的 `restore_timeout`。运维程序需要启用 Tokio 的 `process` 和 `time` 功能。
+
+```rust,ignore
+use std::process::Stdio;
+use stateknot_store_postgres::PostgresStore;
+use tokio::process::Command;
+
+let input = verifier
+    .download_for_restore(&version, retain_at_least_until, staging_dir)
+    .await?;
+let (verified, stdin) = input.into_parts();
+
+let mut child = Command::new(pg_restore_bin)
+    .env_clear()
+    .kill_on_drop(true)
+    .env("PGSERVICEFILE", restore_service_file)
+    .env("PGPASSFILE", restore_passfile)
+    .args([
+        "--dbname=service=stateknot-restore-target",
+        "--no-password",
+        "--format=custom",
+        "--no-owner",
+        "--no-privileges",
+        "--single-transaction",
+        "--exit-on-error",
+    ])
+    .stdin(stdin)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()?;
+let status = match tokio::time::timeout(restore_timeout, child.wait()).await {
+    Ok(status) => status?,
+    Err(error) => {
+        child.kill().await?;
+        return Err(error.into());
+    }
+};
+if !status.success() {
+    return Err(std::io::Error::other("pg_restore failed").into());
+}
+
+let restored = PostgresStore::connect(restore_url, restore_options).await?;
+restored
+    .verify_retired_run_backup(&trusted_run_evidence, max_records)
+    .await?;
+```
+
+完整校验成功后才启动命令。命令通过标准输入读取归档，不接收归档文件名。将
+`verified`、隔离 Store 验证成功的记录和已认证的清单摘要一并保存。核对的 Run 与
+Journal 边界来自制作备份时的同一份证据。见
+[PostgreSQL 备份恢复流程](postgresql-configuration.zh-CN.md#用退役-run-验证-postgresql-备份)。
 
 ### 真实 AWS 验收
 
-使用已批准 AWS 账号中提前配置完成的归档版本及独立验证凭证。选取一个历史版本，其
-对象键另有一个不同的当前版本，检验版本选择是否准确。运行上述代码，使用已验真的
-备份清单和批准的最低保留期限。随后对同一版本分别传入修改过的预期摘要和晚于对象实际
-保留截止时间的最低期限，两次均须失败。将验证器构建版本、执行 UTC 时间、清单摘要和
-结果保存在受限的验收记录中。日志中不得包含凭证或签名 URL。此流程全程读取已有对象。
-完成真实 AWS 验收须具备上述资源和凭证，并实际执行验证。
+托管的 S3 测试使用受控 HTTP 响应，PostgreSQL 备份恢复夹具在隔离的 PostgreSQL 16
+与 17 上使用原生工具。要验证联合路径，使用已批准 AWS 账号中预先配置的归档版本、
+独立验证凭证和同主版本的隔离恢复库。
+
+选取一个有不同当前版本的历史归档版本。依据验真的清单和批准的最低保留期限，依次执行
+`download_for_restore`、原生 `pg_restore` 和 `verify_retired_run_backup`。
+再分别使用修改过的预期摘要，以及晚于对象实际保留截止时间的最低期限重试，两次均须在
+启动 `pg_restore` 前失败。将构建版本、执行 UTC 时间、清单摘要和结果保存到受限的
+验收记录。日志中不得包含凭证或签名 URL。
 
 ## 可执行证据与发布边界
 

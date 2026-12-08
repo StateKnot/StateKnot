@@ -32,12 +32,13 @@ sha2.workspace = true
 stateknot-core = { version = "=0.1.0-alpha.1", path = "../stateknot-core" }
 stateknot-integrations = { version = "=0.1.0-alpha.1", path = "../stateknot-integrations" }
 stateknot-store-postgres = { version = "=0.1.0-alpha.1", path = "../stateknot-store-postgres" }
+tempfile.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["io-util", "net"] }
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true

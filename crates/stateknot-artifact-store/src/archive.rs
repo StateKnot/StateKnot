@@ -6,6 +6,8 @@
 use std::{
     fmt,
     num::NonZeroU64,
+    path::Path as FilePath,
+    process::Stdio,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,6 +23,10 @@ use reqwest::{
 };
 use sha2::{Digest as _, Sha256};
 use stateknot_core::{Digest, Timestamp};
+use tokio::{
+    fs::File,
+    io::{AsyncSeekExt as _, AsyncWriteExt as _},
+};
 
 use crate::{ArtifactStoreError, ArtifactStoreErrorKind, error::classified};
 
@@ -174,6 +180,24 @@ impl fmt::Debug for VerifiedS3ArchiveVersion {
     }
 }
 
+/// A verified S3 object and its private, rewound input for a restore process.
+///
+/// The downloaded bytes remain in a temporary file until the input is closed.
+/// The file has no pathname that the restore process must reopen.
+pub struct VerifiedS3ArchiveRestoreInput {
+    version: VerifiedS3ArchiveVersion,
+    file: std::fs::File,
+}
+
+impl VerifiedS3ArchiveRestoreInput {
+    /// Consumes the download and yields the version evidence and same input
+    /// for a trusted `pg_restore` process.
+    #[must_use]
+    pub fn into_parts(self) -> (VerifiedS3ArchiveVersion, Stdio) {
+        (self.version, Stdio::from(self.file))
+    }
+}
+
 /// Read-only verifier for fixed COMPLIANCE retention on native Amazon S3.
 ///
 /// The verifier uses a general-purpose bucket in the commercial AWS partition
@@ -276,21 +300,68 @@ impl S3ArchiveVerifier {
         object: &S3ArchiveVersion,
         retain_at_least_until: Timestamp,
     ) -> Result<VerifiedS3ArchiveVersion, ArtifactStoreError> {
-        if object.length > self.maximum_bytes || retain_at_least_until <= now()? {
-            return Err(classified(ArtifactStoreErrorKind::PolicyDenied));
-        }
+        self.check_request(object, retain_at_least_until)?;
         tokio::time::timeout(
             self.timeout,
-            self.read_locked_version(object, retain_at_least_until),
+            self.read_locked_version(object, retain_at_least_until, None),
         )
         .await
         .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?
+    }
+
+    /// Downloads and verifies the native archive before exposing restore input.
+    ///
+    /// Use a trusted private encrypted staging directory with sufficient space
+    /// for the manifest's declared length and an OS-enforced storage quota.
+    /// The same download is checked for version, size, hash, encryption and
+    /// retention, then rewound before use. Only the downloaded file handle
+    /// reaches the restore process. The method has no database side effects.
+    ///
+    /// # Errors
+    /// Rejects an invalid or unavailable object, exceeded limits, or a staging
+    /// failure. A failed check yields no input for a restore process.
+    pub async fn download_for_restore(
+        &self,
+        object: &S3ArchiveVersion,
+        retain_at_least_until: Timestamp,
+        staging_dir: &FilePath,
+    ) -> Result<VerifiedS3ArchiveRestoreInput, ArtifactStoreError> {
+        self.check_request(object, retain_at_least_until)?;
+        let staging_dir = staging_dir.to_owned();
+        tokio::time::timeout(self.timeout, async {
+            let file = tokio::task::spawn_blocking(move || tempfile::tempfile_in(staging_dir))
+                .await
+                .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?
+                .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
+            let mut file = File::from_std(file);
+            let version = self
+                .read_locked_version(object, retain_at_least_until, Some(&mut file))
+                .await?;
+            Ok(VerifiedS3ArchiveRestoreInput {
+                version,
+                file: file.into_std().await,
+            })
+        })
+        .await
+        .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?
+    }
+
+    fn check_request(
+        &self,
+        object: &S3ArchiveVersion,
+        retain_at_least_until: Timestamp,
+    ) -> Result<(), ArtifactStoreError> {
+        if object.length > self.maximum_bytes || retain_at_least_until <= now()? {
+            return Err(classified(ArtifactStoreErrorKind::PolicyDenied));
+        }
+        Ok(())
     }
 
     async fn read_locked_version(
         &self,
         object: &S3ArchiveVersion,
         retain_at_least_until: Timestamp,
+        staging: Option<&mut File>,
     ) -> Result<VerifiedS3ArchiveVersion, ArtifactStoreError> {
         let options = SignedUrlOptions::new()
             .with_query([("versionId", object.version_id())])
@@ -313,7 +384,7 @@ impl S3ArchiveVerifier {
             &self.expected_kms_key,
             retain_at_least_until,
         )?;
-        verify_bytes(response, object).await?;
+        verify_bytes(response, object, staging).await?;
         let verified_at = now()?;
         if retain_until <= verified_at || retain_at_least_until <= verified_at {
             return Err(classified(ArtifactStoreErrorKind::PolicyDenied));
@@ -337,6 +408,7 @@ fn archive_http_client_builder() -> ClientBuilder {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
         .referer(false)
         .no_gzip()
         .no_brotli()
@@ -453,6 +525,7 @@ fn validate_response(
 async fn verify_bytes(
     response: Response,
     object: &S3ArchiveVersion,
+    mut staging: Option<&mut File>,
 ) -> Result<(), ArtifactStoreError> {
     let mut stream = response.bytes_stream();
     let mut remaining = object.length.get();
@@ -465,9 +538,22 @@ async fn verify_bytes(
             .checked_sub(count)
             .ok_or_else(|| classified(ArtifactStoreErrorKind::Integrity))?;
         hasher.update(&chunk);
+        if let Some(file) = &mut staging {
+            file.write_all(&chunk)
+                .await
+                .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
+        }
     }
     if remaining != 0 || Digest::from_sha256(hasher.finalize().into()) != object.digest {
         return Err(classified(ArtifactStoreErrorKind::Integrity));
+    }
+    if let Some(file) = staging {
+        file.flush()
+            .await
+            .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
+        file.rewind()
+            .await
+            .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?;
     }
     Ok(())
 }

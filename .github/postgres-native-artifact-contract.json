@@ -1422,7 +1422,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "6c584a37348c46cd4903eda66339bf4010a0e771f3b963e6235f133881283f78",
+  "current_candidate_workflow_sha256": "5888ca7bcc81c5a3af7b0a5ce2019c9850b1637e8934debefe43c40ef058e033",
   "explicit_extra_steps": [
     {
       "shard": "native",
@@ -1480,6 +1480,11 @@
       "candidate_index": 4,
       "kind": "actual-shard-environment-metadata",
       "source_index": 8
+    },
+    {
+      "shard": "protocol",
+      "candidate_index": 16,
+      "kind": "verified-archive-restore-qualification"
     },
     {
       "shard": "host",

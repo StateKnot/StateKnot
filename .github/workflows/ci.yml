@@ -1239,6 +1239,20 @@ jobs:
           STATEKNOT_TEST_DATABASE_URL: postgres://postgres:stateknot_test_password@127.0.0.1:5432/stateknot_test
         run: cargo test -p stateknot-artifact-store --test artifact_store --locked -- --test-threads=1
 
+      - name: Restore a retired Run from verified archive input
+        env:
+          STATEKNOT_REQUIRE_ARCHIVE_RESTORE_TESTS: "1"
+          STATEKNOT_TEST_DATABASE_URL: postgres://postgres:stateknot_test_password@127.0.0.1:5432/stateknot_test
+          STATEKNOT_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -o pipefail
+          cargo test -p stateknot-artifact-store --lib --locked -- \
+            --exact archive::tests::retired_run::postgres_retired_run_restores_from_verified_archive_input \
+            --nocapture --test-threads=1 | tee verified-archive-restore.log
+          test "$(grep -c '^STATEKNOT_VERIFIED_ARCHIVE_RESTORE_EVIDENCE=' verified-archive-restore.log)" = 1
+          sed -n 's/^STATEKNOT_VERIFIED_ARCHIVE_RESTORE_EVIDENCE=//p' verified-archive-restore.log |
+            jq -e --argjson major '${{ matrix.version }}' '.postgres_major == $major'
+
   postgres-host:
     name: PostgreSQL Host and identity qualification (${{ matrix.version }})
     runs-on: ubuntu-latest
