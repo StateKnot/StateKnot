@@ -180,6 +180,10 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Check the PostgreSQL lease before an automated Tool reconciliation query.
+  The resolution transaction checks the current fence when committing
+  provider evidence. See the [Provider Native guide](docs/provider-native-agent.md#durable-dispatch-and-recovery).
+
 - Preserve frozen DIRECT usage when completing a sealed failure-close or ordinary
   whole-frame cancellation with priced settled children. A parent with no DIRECT
   cost entries keeps that representation while charging a child's `USD` cost of

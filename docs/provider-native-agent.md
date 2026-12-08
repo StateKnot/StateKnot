@@ -302,10 +302,14 @@ revision is bound into the node result, and the next model turn receives the
 failure outcome without inventing success. An `Unknown` write outcome is never
 retried as an ordinary business call. When both the immutable descriptor and
 the exact installed provider enable reconciliation, the Tool node runs one
-bounded probe for the original physical attempt. Authoritative evidence is
-committed atomically; `Pending` becomes a durable `SafeAfter` node retry under a
-later lease. Otherwise the run remains blocked for explicit manual
-reconciliation.
+bounded probe for the original physical attempt. Before querying the provider,
+the executor checks ownership in a PostgreSQL snapshot and lease expiry
+against the database clock. If another worker takes over after that snapshot,
+the resolution transaction uses the current lease to decide which worker can
+commit evidence. Recovery reads an already durable terminal revision
+directly. A `Pending` observation becomes a durable `SafeAfter` node retry
+under a later lease. Without provider reconciliation, the run waits for
+explicit manual reconciliation.
 
 Each Tool plan derives its reconciliation audit `EventId` deterministically
 from already-persisted immutable identities. No new checkpoint field or state
