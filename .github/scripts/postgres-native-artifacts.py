@@ -403,7 +403,7 @@ def validate_ci_contract(contract, workflow_sha256):
             'explicit current runtime-shards CI contract schema')
     require(contract['expected_jobs'] == 22 and contract['expected_checkouts'] == 20
             and contract['current_candidate_workflow_sha256'] == workflow_sha256
-            and contract['full_inventory'] == {'store': 278, 'runtime': 236}
+            and contract['full_inventory'] == {'store': 278, 'runtime': 237}
             and 'native_pair_owner_unchanged' not in contract,
             'explicit current runtime-shards CI contract')
     execution = contract['native_execution']

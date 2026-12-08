@@ -8,8 +8,9 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use stateknot_core::{
     AttemptId, BoxFuture, BudgetUsage, CancellationSignal, Checkpoint, ChildRunPolicyError,
     CompiledGraph, Digest, Failure, GraphFrameCompileError, GraphReducer, GraphReducerReference,
-    GraphReference, InvocationId, NodeAttemptStartHead, NodeControl, NodeId, NodeInvocationBinding,
-    NodeInvocationBindings, NodeStateChange, RetryAdvice,
+    GraphReference, InvocationId, JournalSequence, NodeAttemptCompletion, NodeAttemptStartHead,
+    NodeControl, NodeId, NodeInvocationBinding, NodeInvocationBindings, NodeStateChange,
+    RetryAdvice,
 };
 use thiserror::Error;
 
@@ -22,12 +23,20 @@ pub(crate) type ToolCharge = (NodeInvocationBinding, BudgetUsage);
 pub(crate) struct NodeUsageHistory {
     has_completion: bool,
     has_legacy_completion: bool,
+    latest_nonzero_completion: Option<JournalSequence>,
     charged: HashMap<(InvocationId, AttemptId), Digest>,
 }
 
 impl NodeUsageHistory {
-    pub(crate) fn record_completion(&mut self, charges: Option<&[ToolCharge]>) -> Option<()> {
+    pub(crate) fn record_completion(
+        &mut self,
+        completion: &NodeAttemptCompletion,
+        charges: Option<&[ToolCharge]>,
+    ) -> Option<()> {
         self.has_completion = true;
+        if completion.usage() != &BudgetUsage::zero() {
+            self.latest_nonzero_completion = Some(completion.journal_head().sequence());
+        }
         let Some(charges) = charges else {
             self.has_legacy_completion = true;
             return Some(());
@@ -127,6 +136,16 @@ impl GraphNodeContext {
         self.usage_history
             .as_ref()
             .map(|history| !history.has_completion)
+    }
+
+    pub(crate) fn model_charge_is_unrecorded(&self, started_at: JournalSequence) -> Option<bool> {
+        self.usage_history.as_ref().map(|history| {
+            // A prior charge requires a nonzero completion at or after the
+            // exact physical invocation started.
+            history
+                .latest_nonzero_completion
+                .is_none_or(|sequence| sequence < started_at)
+        })
     }
 
     pub(crate) fn previous_tool_charge(&self, binding: &NodeInvocationBinding) -> Option<bool> {

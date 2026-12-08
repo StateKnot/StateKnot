@@ -1399,12 +1399,18 @@ impl ProviderNativeModelNode {
             ModelInvocationState::Failed { error } => error.usage().is_some(),
             ModelInvocationState::Prepared | ModelInvocationState::Executing { .. } => false,
         };
+        let execution_start = invocation
+            .previous()
+            .ok_or(ProviderNativeAgentNodeError::Integrity)?
+            .journal_head()
+            .sequence();
         let usage = physical_invocation_usage(
             context,
             invocation.intent().activation(),
             invocation.journal_head(),
             usage,
             complete_usage,
+            context.model_charge_is_unrecorded(execution_start),
         )?;
         if let Some(failure) = failure {
             return Err(ProviderNativeAgentExecutionError::observed(
@@ -2038,6 +2044,7 @@ impl ProviderNativeToolsNode {
                 binding.journal_head(),
                 tool_usage(invocation, self.shared.definition.accounting.as_ref())?,
                 true,
+                context.uncompleted_usage_history(),
             )?,
         };
         Ok(ProviderNativeToolStep {
@@ -2543,16 +2550,16 @@ impl Drop for AbortOnDropToolTask {
     }
 }
 
-// Invocation readers already authenticate the complete ledger and activation.
-// A retry may consume its old terminal response. The complete Driver-prepared
-// history preserves its first charge if every attempt is still unfinished;
-// existing completion behavior and unknown or unpriced evidence are retained.
+// A recovered terminal contributes a first charge when the Driver's verified
+// attempt history excludes a prior charge. Incomplete or unpriced usage
+// still carries its budget blockers.
 fn physical_invocation_usage(
     context: &GraphNodeContext,
     activation: &NodeActivation,
     terminal: &stateknot_core::JournalHead,
     usage: BudgetUsage,
     complete_usage: bool,
+    unrecorded_charge: Option<bool>,
 ) -> Result<BudgetUsage, ProviderNativeAgentNodeError> {
     let start = context.attempt().journal_head();
     if activation != context.attempt().activation()
@@ -2566,12 +2573,8 @@ fn physical_invocation_usage(
         && complete_usage
         && usage.unpriced_cost_events() == ExecutionCount::ZERO
     {
-        match context.uncompleted_usage_history() {
-            // Every physical attempt for this exact activation is unfinished.
-            // An old SDK terminal has therefore never entered a Node charge.
+        match unrecorded_charge {
             Some(true) => Ok(usage),
-            // Preserve the existing legacy behavior; an aggregate completion
-            // does not become a new general per-K attribution proof.
             Some(false) => Ok(BudgetUsage::zero()),
             None => Err(ProviderNativeAgentNodeError::Integrity),
         }
