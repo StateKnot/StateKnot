@@ -1426,7 +1426,7 @@ pub enum ToolReconciliationAttemptExecutionError {
     /// The exact binding leaves status reconciliation to an external operator.
     #[error("installed tool binding does not implement automated reconciliation")]
     ProviderReconciliationUnsupported,
-    /// Durable state could not be loaded.
+    /// Durable state or the live lease could not be verified.
     #[error(transparent)]
     Store(#[from] StoreError),
     /// Stored run provenance crossed the retained worker fence.
@@ -1809,6 +1809,25 @@ impl DurableInvocationExecutor {
             return Err(ToolReconciliationAttemptExecutionError::Stopped { reason });
         }
         Ok(context)
+    }
+
+    async fn verify_tool_probe_lease(&self, fence: &RunFence) -> Result<(), StoreError> {
+        let observation_started = Instant::now();
+        let lease = self.store.observe_live_lease(fence).await?;
+        // Charge the observation round trip against the remaining lease
+        // time before allowing the adapter to start a query.
+        let remaining = lease
+            .lease()
+            .expires_at()
+            .unix_micros()
+            .checked_sub(lease.observed_at().unix_micros())
+            .and_then(|micros| u64::try_from(micros).ok())
+            .map(Duration::from_micros)
+            .ok_or(StoreError::LeaseExpired)?;
+        if observation_started.elapsed() >= remaining {
+            return Err(StoreError::LeaseExpired);
+        }
+        Ok(())
     }
 
     async fn recover_model_if_started(
@@ -2314,10 +2333,12 @@ impl DurableInvocationExecutor {
     /// Performs at most one bounded provider reconciliation probe and commits
     /// any authoritative evidence atomically.
     ///
-    /// The current invocation is reloaded before provider I/O. If the stable
-    /// reconciliation event already won, this returns the terminal revision
-    /// without another query or replay. `Pending` performs no durable mutation;
-    /// callers should persist a delayed node retry using the supplied interval.
+    /// The executor reloads the current invocation. A terminal revision for the
+    /// same attempt is returned directly. Before querying an unresolved
+    /// invocation, the executor verifies the exact lease against the database
+    /// clock. The resolution transaction checks the lease again when it writes.
+    /// `Pending` leaves the ledger unchanged. Callers can persist a delayed node
+    /// retry using the supplied interval.
     pub fn reconcile_tool(
         &self,
         handoff: ToolReconciliationAttemptHandoff,
@@ -2387,7 +2408,16 @@ impl DurableInvocationExecutor {
                     reason: ToolStopReason::DeadlineExceeded,
                 });
             }
-            observation = provider.reconcile(context.clone(), input) => observation?,
+            observation = async {
+                self.verify_tool_probe_lease(&handoff.fence).await?;
+                if let Some(reason) = context.stop_reason_at(Instant::now()) {
+                    return Err(ToolReconciliationAttemptExecutionError::Stopped { reason });
+                }
+                provider
+                    .reconcile(context.clone(), input)
+                    .await
+                    .map_err(ToolReconciliationAttemptExecutionError::from)
+            } => observation?,
         };
         observation.validate()?;
 

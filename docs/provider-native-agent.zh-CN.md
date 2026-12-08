@@ -250,8 +250,9 @@ Unknown 和未定价记录沿用现有处理。
 Node Result，下一轮 Model 会收到失败结果，而不是虚构 Success。Write Tool 的 `Unknown`
 Outcome 绝不会作为普通 Business Call 自动 Retry。当不可变 Descriptor 与精确安装的
 Provider 都启用 Reconciliation 时，Tool Node 会针对原 Physical Attempt 执行一次有界
-Probe；权威 Evidence 原子提交，`Pending` 则转换为后续 Lease 下的持久化 `SafeAfter`
-Node Retry。否则 Run 会保持阻塞，等待显式人工 Reconciliation。
+查询。执行器在请求提供方前使用数据库时钟核验租约归属和到期时间，提交结果的事务再次
+核验租约。恢复可直接读取已持久化的终态版本。`Pending` 转换为后续租约下持久化的
+`SafeAfter` 节点重试。未启用提供方对账时，Run 等待显式人工对账。
 
 每个 Tool Plan 都从已经持久化的不可变 Identity 确定性派生 Reconciliation Audit
 `EventId`，不增加 Checkpoint 字段或 State Schema Version；升级前已经 Admission 的 Graph

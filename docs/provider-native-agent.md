@@ -302,10 +302,13 @@ revision is bound into the node result, and the next model turn receives the
 failure outcome without inventing success. An `Unknown` write outcome is never
 retried as an ordinary business call. When both the immutable descriptor and
 the exact installed provider enable reconciliation, the Tool node runs one
-bounded probe for the original physical attempt. Authoritative evidence is
-committed atomically; `Pending` becomes a durable `SafeAfter` node retry under a
-later lease. Otherwise the run remains blocked for explicit manual
-reconciliation.
+bounded probe for the original physical attempt. The executor checks the
+owner and expiry of the lease against the database clock before querying
+the provider. The resolution transaction checks the lease again before
+committing evidence. Recovery reads an already durable terminal revision
+directly. A `Pending` observation becomes a durable `SafeAfter` node retry
+under a later lease. Without provider reconciliation, the run waits for
+explicit manual reconciliation.
 
 Each Tool plan derives its reconciliation audit `EventId` deterministically
 from already-persisted immutable identities. No new checkpoint field or state

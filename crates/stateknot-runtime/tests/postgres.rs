@@ -5876,8 +5876,50 @@ async fn provider_probe_persists_pending_then_commits_once_and_recovers_without_
     assert_eq!(unknown.status(), ToolInvocationStatus::Unknown);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    let reconciliation = ToolReconciliationAttemptHandoff::new(
+    let unknown_head = unknown.head();
+    let prior_owner = ToolReconciliationAttemptHandoff::new(
         lease.fence().clone(),
+        unknown.clone(),
+        EventId::generate(),
+        CancellationSignal::never(),
+    )
+    .unwrap();
+    let current = store
+        .supersede_lease(&tenant_id, run_id, AttemptId::generate())
+        .await
+        .unwrap()
+        .lease()
+        .clone();
+    assert!(current.fence().epoch() > lease.fence().epoch());
+    assert!(matches!(
+        executor.reconcile_tool(prior_owner.clone()).await,
+        Err(
+            stateknot_runtime::ToolReconciliationAttemptExecutionError::Store(
+                StoreError::StaleFence
+            )
+        )
+    ));
+    assert_eq!(probes.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store
+            .load_tool_invocation(&tenant_id, run_id, invocation_id)
+            .await
+            .unwrap()
+            .head(),
+        unknown_head
+    );
+    assert_eq!(
+        store
+            .load_run(&tenant_id, run_id)
+            .await
+            .unwrap()
+            .journal_head(),
+        Some(unknown_head.journal_head())
+    );
+
+    let reconciliation = ToolReconciliationAttemptHandoff::new(
+        current.fence().clone(),
         unknown,
         EventId::generate(),
         CancellationSignal::never(),
@@ -5892,13 +5934,10 @@ async fn provider_probe_persists_pending_then_commits_once_and_recovers_without_
         ToolReconciliationAttemptOutcome::Pending { retry_after, .. }
             if retry_after == DurationMillis::new(25).unwrap()
     ));
-    assert_eq!(pending.invocation().status(), ToolInvocationStatus::Unknown);
+    assert_eq!(pending.invocation().head(), unknown_head);
     assert_eq!(probes.load(Ordering::SeqCst), 1);
 
-    let resolved = executor
-        .reconcile_tool(reconciliation.clone())
-        .await
-        .unwrap();
+    let resolved = executor.reconcile_tool(reconciliation).await.unwrap();
     assert!(matches!(
         resolved,
         ToolReconciliationAttemptOutcome::Resolved {
@@ -5912,7 +5951,10 @@ async fn provider_probe_persists_pending_then_commits_once_and_recovers_without_
     );
     assert_eq!(probes.load(Ordering::SeqCst), 2);
 
-    let recovered = executor.reconcile_tool(reconciliation).await.unwrap();
+    let terminal = resolved.invocation().head();
+    // Replay can read the committed result even after ownership changes.
+    // No provider query or additional durable transition may occur.
+    let recovered = executor.reconcile_tool(prior_owner).await.unwrap();
     assert!(matches!(
         recovered,
         ToolReconciliationAttemptOutcome::Resolved {
@@ -5920,6 +5962,15 @@ async fn provider_probe_persists_pending_then_commits_once_and_recovers_without_
             ..
         }
     ));
+    assert_eq!(recovered.invocation().head(), terminal);
+    assert_eq!(
+        store
+            .load_run(&tenant_id, run_id)
+            .await
+            .unwrap()
+            .journal_head(),
+        Some(terminal.journal_head())
+    );
     assert_eq!(probes.load(Ordering::SeqCst), 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     store.close().await;
