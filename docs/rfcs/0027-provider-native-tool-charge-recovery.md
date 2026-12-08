@@ -76,7 +76,7 @@ the schema 39 binary. To roll back, restore the pre-upgrade database and its
 matching binary. Removing receipts from live history would discard billing
 evidence.
 
-The [PostgreSQL configuration guide](../postgresql-configuration.md#recovering-an-interrupted-schema-38-to-39-upgrade)
+The [PostgreSQL configuration guide](../postgresql-configuration.md#upgrading-to-schema-39-and-recovering-from-interruption)
 covers a lost migration acknowledgement and the rollback window.
 
 ## Acceptance
@@ -97,3 +97,9 @@ upgraded database with `IncompatibleSchema` and read the original digests
 again from a separate restore of the pre-upgrade backup. The Store suite
 also interrupts the deployment migrator on both sides of the schema 39 commit
 and retries through the public deployment entry point.
+
+The published `v0.1.0-alpha.1` SDK at `9f69773` wrote a non-initial
+Run on both PostgreSQL majors. The migrator at `144ca6c` preserved its four
+journal entries, two checkpoints, and the checksums of all 26 original
+migrations. The alpha SDK refused the upgraded database and read the same Run
+head and checkpoint digests after a separate restore of its pre-upgrade backup.
