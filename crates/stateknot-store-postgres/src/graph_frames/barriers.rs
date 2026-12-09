@@ -547,7 +547,7 @@ struct Row {
     barrier_checksum: Vec<u8>,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
 }
 impl<'r> FromRow<'r, PgRow> for Row {

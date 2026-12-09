@@ -21,7 +21,6 @@ aws-lc-rs = "=1.18.1"
 axum = { version = "0.8.4", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.23.1"
 bytes = "1.12.1"
-chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 fluent-uri = { version = "0.4.1", default-features = false, features = ["alloc"] }
 futures-core = "0.3.31"
 futures-util = "0.3.31"
@@ -42,7 +41,7 @@ reqwest = { version = "=0.12.28", default-features = false, features = [
     "rustls-tls-native-roots",
     "stream",
 ] }
-rmcp = { version = "=3.5.0", default-features = false, features = [
+rmcp = { version = "=3.9.0", default-features = false, features = [
     "auth",
     "client",
     "elicitation",
@@ -53,27 +52,28 @@ rmcp = { version = "=3.5.0", default-features = false, features = [
 ] }
 schemars = "1.2.2"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.157"
 serde_json_canonicalizer = "0.3.2"
 serde_yaml_ng = "0.10.0"
 sha2 = { version = "0.11.0", default-features = false }
 sqlx-core = { version = "=0.8.6", default-features = false, features = [
     "_rt-tokio",
     "_tls-rustls-ring-native-roots",
-    "chrono",
     "migrate",
+    "time",
     "uuid",
 ] }
 sqlx-postgres = { version = "=0.8.6", default-features = false, features = [
-    "chrono",
     "migrate",
+    "time",
     "uuid",
 ] }
 # rmcp exposes sse-stream 0.2 types in its HTTP client trait. Upgrade both together.
 sse-stream = "=0.2.6"
 tempfile = "=3.27.0"
 thiserror = "2.0.21"
-tokio = { version = "1.53.2", default-features = false, features = [
+time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "parsing", "macros"] }
+tokio = { version = "1.53.3", default-features = false, features = [
     "macros",
     "rt-multi-thread",
     "sync",

@@ -69,7 +69,7 @@ async fn insert_frame_checkpoint_projection(
     .bind(parent.map(|head| head.digest().as_bytes().to_vec()))
     .bind(i64::try_from(checkpoint.journal_head().sequence().get()).unwrap())
     .bind(*checkpoint.journal_head().event_id().as_uuid())
-    .bind(chrono::DateTime::from_timestamp_micros(checkpoint.journal_head().recorded_at().unix_micros()).unwrap())
+    .bind(::time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(checkpoint.journal_head().recorded_at().unix_micros()) * 1_000).unwrap())
     .bind(checkpoint.journal_head().digest().as_bytes())
     .bind(checkpoint.graph().definition_digest().as_bytes())
     .bind(schema.id().as_str())
