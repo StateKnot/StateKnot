@@ -360,6 +360,22 @@ async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cu
     assert_eq!(page.len(), 16);
     assert!(!page.contains(&unknown_request));
     let cursor = page.last().unwrap();
+    let pool = sql_pool().await;
+    let original: String = sqlx_core::query_scalar::query_scalar(
+        "SELECT queued_at::text FROM stateknot.child_run_joins
+         WHERE tenant_id=$1 AND parent_run_id=$2 AND request_digest=$3",
+    )
+    .bind(tenant.as_str())
+    .bind(*cursor.activation().run_id().as_uuid())
+    .bind(cursor.digest().as_bytes())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    set_join_queue_time(&pool, cursor, "10000-01-01 00:00:00+00").await;
+    let rejected = store.pending_child_joins_after(tenant, Some(cursor)).await;
+    set_join_queue_time(&pool, cursor, &original).await;
+    assert_eq!(rejected.unwrap_err().corrupt_record(), Some("timestamp"));
+    pool.close().await;
     store
         .publish_child_join(cursor, publish_append(&store, cursor).await)
         .await
@@ -392,22 +408,6 @@ async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cu
             .head()
             .is_none()
     );
-    let pool = sql_pool().await;
-    let original: String = sqlx_core::query_scalar::query_scalar(
-        "SELECT queued_at::text FROM stateknot.child_run_joins
-         WHERE tenant_id=$1 AND parent_run_id=$2 AND request_digest=$3",
-    )
-    .bind(tenant.as_str())
-    .bind(*cursor.activation().run_id().as_uuid())
-    .bind(cursor.digest().as_bytes())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    set_join_queue_time(&pool, cursor, "10000-01-01 00:00:00+00").await;
-    let rejected = store.pending_child_joins_after(tenant, Some(cursor)).await;
-    set_join_queue_time(&pool, cursor, &original).await;
-    assert_eq!(rejected.unwrap_err().corrupt_record(), Some("timestamp"));
-    pool.close().await;
     store.close().await;
 }
 
