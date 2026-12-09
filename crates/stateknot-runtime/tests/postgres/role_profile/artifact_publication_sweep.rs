@@ -303,7 +303,7 @@ async fn qualify_batches(
         );
     }
     let mut stale = page[0].clone();
-    stale.0 = "2000-01-01 00:00:00+00".to_owned();
+    "2000-01-01 00:00:00+00".clone_into(&mut stale.0);
     assert_rejected(
         list(sweep, tenant, NAMESPACE, Some(&stale), 1).await,
         "22023",
@@ -415,7 +415,7 @@ async fn qualify_republication(
 
 async fn qualify_locked_retry(fixture: &Fixture, tenant: &TenantId, pending: &Publication) {
     let mut writer = fixture.runtime.begin().await.unwrap();
-    let reference = Digest::sha256(&serde_json_canonicalizer::to_vec(&pending.artifact).unwrap());
+    let reference = Digest::sha256(serde_json_canonicalizer::to_vec(&pending.artifact).unwrap());
     let replacement: String = query_scalar(
         "SELECT object_key FROM stateknot.reserve_artifact_publication($1,$2,$3,$4,$5,$6,$7,$8)",
     )
