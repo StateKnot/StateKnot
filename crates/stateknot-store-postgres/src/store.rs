@@ -551,6 +551,15 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             Cow::Borrowed(include_str!("../migrations/0043_artifact_publications.sql")),
             false,
         ),
+        Migration::new(
+            44,
+            Cow::Borrowed("Artifact reference receipts"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0044_artifact_reference_receipts.sql"
+            )),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -818,6 +827,23 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
        ('artifact_publication_before_insert', 7, to_regprocedure('stateknot.guard_artifact_publication_insert()')),
        ('artifact_publication_after_insert', 5, to_regprocedure('stateknot.commit_artifact_publication_insert()'))
    ))
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
+       to_regclass('stateknot.artifact_reference_owners'),
+       to_regclass('stateknot.artifact_reference_pins')
+   ))
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_index
+        WHERE indexrelid = to_regclass('stateknot.artifact_reference_pins_target')
+          AND indrelid = to_regclass('stateknot.artifact_reference_pins')
+          AND indisvalid
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.record_artifact_references(text,uuid,text,uuid,text,bytea,text[],uuid[],bytea[])')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = 'pg_catalog.void'::pg_catalog.regtype
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
    AND to_regclass('stateknot.artifacts_provenance') IS NOT NULL
@@ -14495,7 +14521,7 @@ fn encode_graph_definition(graph: &CompiledGraph) -> Result<Vec<u8>, StoreError>
     Ok(bytes)
 }
 
-fn encode_artifact_ref(artifact: &ArtifactRef) -> Result<Vec<u8>, StoreError> {
+pub(crate) fn encode_artifact_ref(artifact: &ArtifactRef) -> Result<Vec<u8>, StoreError> {
     let bytes = serde_json_canonicalizer::to_vec(artifact)
         .map_err(|_| StoreError::encoding("artifact reference"))?;
     if !(2..=MAX_ARTIFACT_REF_BYTES).contains(&bytes.len()) {
@@ -15273,7 +15299,7 @@ VALUES (
     if inserted != 1 {
         return Err(StoreError::corrupt("agent admission insert row count"));
     }
-    Ok(())
+    crate::artifact_references::record_agent_admission(transaction, admission).await
 }
 
 enum NewAgentAdmissionOutcome {
@@ -19930,7 +19956,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    Ok(())
+    crate::artifact_references::record_tool_result(transaction, invocation).await
 }
 
 async fn update_tool_invocation_current(
@@ -20068,7 +20094,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    Ok(())
+    crate::artifact_references::record_model_intent(transaction, invocation).await
 }
 
 async fn insert_initial_model_invocation_revision(
@@ -20245,7 +20271,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    Ok(())
+    crate::artifact_references::record_model_result(transaction, invocation).await
 }
 
 async fn update_model_invocation_current(
@@ -21208,6 +21234,21 @@ WHERE tenant_id = $1
             return Err(StoreError::LeaseExpired);
         }
         return Err(StoreError::corrupt("run head row count"));
+    }
+    if let Some(projection) = projection.filter(|projection| projection.status == "succeeded") {
+        let lifecycle = decode_lifecycle(&projection.lifecycle_bytes)?;
+        let result = lifecycle
+            .result()
+            .ok_or_else(|| StoreError::corrupt("successful run Artifact references"))?;
+        crate::artifact_references::record_run_succeeded(
+            transaction,
+            event.tenant_id(),
+            event.run_id(),
+            &projection.revision,
+            &projection.lifecycle_bytes,
+            result,
+        )
+        .await?;
     }
     Ok(())
 }

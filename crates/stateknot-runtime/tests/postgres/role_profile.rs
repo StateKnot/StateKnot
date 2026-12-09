@@ -27,6 +27,10 @@ const RETENTION_METADATA: [&str; 3] = [
     "run_legal_holds",
     "run_retirements",
 ];
+const REWIND_ARTIFACT_REFERENCES: &str = "
+    DROP FUNCTION stateknot.record_artifact_references(text,uuid,text,uuid,text,bytea,text[],uuid[],bytea[]);
+    DROP TABLE stateknot.artifact_reference_pins, stateknot.artifact_reference_owners;
+    DELETE FROM public._sqlx_migrations WHERE version=44;";
 const REWIND_ARTIFACT_PUBLICATION: &str = "
     DROP TRIGGER artifact_publication_before_insert ON stateknot.artifacts;
     DROP TRIGGER artifact_publication_after_insert ON stateknot.artifacts;
@@ -391,6 +395,84 @@ async fn artifact_publication_privileges(fixture: &Fixture) {
         )
         .await;
     }
+}
+
+async fn artifact_reference_privileges(fixture: &Fixture) {
+    for pool in [
+        &fixture.runtime,
+        &fixture.retention,
+        &fixture.operator,
+        &fixture.archive_writer,
+    ] {
+        for table in ["artifact_reference_owners", "artifact_reference_pins"] {
+            for sql in [
+                format!("SELECT tenant_id FROM stateknot.{table} LIMIT 0"),
+                format!("INSERT INTO stateknot.{table} (tenant_id) SELECT 'forbidden' WHERE false"),
+                format!("UPDATE stateknot.{table} SET tenant_id=tenant_id WHERE false"),
+                format!("DELETE FROM stateknot.{table} WHERE false"),
+                format!("TRUNCATE stateknot.{table}"),
+            ] {
+                denied(pool, &sql).await;
+            }
+        }
+    }
+    for pool in [
+        &fixture.retention,
+        &fixture.operator,
+        &fixture.archive_writer,
+    ] {
+        denied(
+            pool,
+            "SELECT stateknot.record_artifact_references(
+                'forbidden',NULL::uuid,'agent_admission',NULL::uuid,'0',NULL::bytea,
+                ARRAY[]::text[],ARRAY[]::uuid[],ARRAY[]::bytea[])",
+        )
+        .await;
+    }
+}
+
+async fn qualify_artifact_reference_receipts(fixture: &Fixture) {
+    let (tenant, run, digest): (String, uuid::Uuid, Vec<u8>) = query_as(
+        "SELECT a.tenant_id, a.run_id, a.admission_digest
+           FROM stateknot.agent_admissions a
+           JOIN stateknot.artifact_reference_owners o USING (tenant_id,run_id)
+          WHERE o.owner_kind='agent_admission' AND o.owner_id=a.run_id AND o.owner_revision=0
+            AND o.owner_digest=a.admission_digest AND o.pin_count=0
+          ORDER BY a.tenant_id,a.run_id LIMIT 1",
+    )
+    .fetch_one(&fixture.owner)
+    .await
+    .expect("a real runtime admission must record an exact empty typed reference receipt");
+
+    for _ in 0..2 {
+        query(
+            "SELECT stateknot.record_artifact_references($1,$2,'agent_admission',$2,'0',$3,
+                ARRAY[]::text[],ARRAY[]::uuid[],ARRAY[]::bytea[])",
+        )
+        .bind(&tenant)
+        .bind(run)
+        .bind(&digest)
+        .execute(&fixture.runtime)
+        .await
+        .unwrap();
+    }
+
+    let counts: (i64, i64) = query_as(
+        "SELECT
+           (SELECT count(*) FROM stateknot.artifact_reference_owners
+             WHERE tenant_id=$1 AND run_id=$2 AND owner_kind='agent_admission'
+               AND owner_id=$2 AND owner_revision=0 AND owner_digest=$3 AND pin_count=0),
+           (SELECT count(*) FROM stateknot.artifact_reference_pins
+             WHERE tenant_id=$1 AND run_id=$2 AND owner_kind='agent_admission'
+               AND owner_id=$2 AND owner_revision=0)",
+    )
+    .bind(&tenant)
+    .bind(run)
+    .bind(&digest)
+    .fetch_one(&fixture.owner)
+    .await
+    .unwrap();
+    assert_eq!(counts, (1, 0));
 }
 
 async fn drift_is_rejected(fixture: &Fixture) {
@@ -1517,8 +1599,9 @@ async fn qualify_populated_archive_upgrade(fixture: &Fixture, tenant_id: &Tenant
     let prior_run = retention_run_snapshot(&fixture.owner, tenant_id, run_id).await;
 
     // Reconstruct the exact earlier schema in the disposable, populated fixture.
-    // Schemas 42 and 43 added empty ledgers and their associated routines.
+    // Schemas 42 and 43 added empty ledgers. Schema 44 receipts derive from retained owner rows.
     let mut tx = fixture.owner.begin().await.unwrap();
+    rewind_artifact_reference_receipts(&mut tx).await;
     raw_sql(REWIND_ARTIFACT_PUBLICATION)
         .execute(&mut *tx)
         .await
@@ -1913,6 +1996,7 @@ async fn qualify_populated_publication_upgrade(
         .await
         .unwrap();
     assert_eq!(publications, 0);
+    rewind_artifact_reference_receipts(&mut tx).await;
     raw_sql(REWIND_ARTIFACT_PUBLICATION)
         .execute(&mut *tx)
         .await
@@ -2136,6 +2220,73 @@ async fn release_concurrent_publications(
     gate.commit().await.unwrap();
 }
 
+async fn rewind_artifact_reference_receipts(
+    transaction: &mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::Postgres>,
+) {
+    // The synthetic sources predate this derived evidence. Keep every owner row.
+    raw_sql(REWIND_ARTIFACT_REFERENCES)
+        .execute(&mut **transaction)
+        .await
+        .unwrap();
+}
+
+async fn qualify_populated_artifact_reference_upgrade(
+    fixture: &Fixture,
+    tenant: &TenantId,
+    run: RunId,
+) {
+    let snapshot = || {
+        query_scalar::<_, Value>(
+            "SELECT jsonb_build_array(
+               (SELECT jsonb_agg(jsonb_build_array(version, encode(checksum,'hex'), success)
+                         ORDER BY version) FROM public._sqlx_migrations WHERE version<=43),
+               (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.artifact_id,p.generation)
+                  FROM stateknot.artifact_publications p
+                 WHERE p.tenant_id=$1 AND p.provenance_run_id=$2),
+               (SELECT jsonb_agg(to_jsonb(a) ORDER BY a.artifact_id)
+                  FROM stateknot.artifacts a
+                 WHERE a.tenant_id=$1 AND a.provenance_run_id=$2))",
+        )
+        .bind(tenant.as_str())
+        .bind(*run.as_uuid())
+        .fetch_one(&fixture.owner)
+    };
+
+    let previous = snapshot().await.unwrap();
+    assert_eq!(previous[0].as_array().unwrap().len(), 43);
+    assert!(!previous[1].as_array().unwrap().is_empty());
+    assert!(!previous[2].as_array().unwrap().is_empty());
+    let mut transaction = fixture.owner.begin().await.unwrap();
+    rewind_artifact_reference_receipts(&mut transaction).await;
+    let version: i64 = query_scalar("SELECT max(version) FROM public._sqlx_migrations")
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+    assert_eq!(version, 43);
+    transaction.commit().await.unwrap();
+
+    let owner_url = fixture.owner.connect_options().to_url_lossy();
+    for _ in 0..2 {
+        PostgresStore::migrate_database(owner_url.as_str(), options())
+            .await
+            .unwrap();
+    }
+    fixture.profile(true).await.unwrap();
+    assert_eq!(snapshot().await.unwrap(), previous);
+    let receipts: (i64, i64) = query_as(
+        "SELECT (SELECT count(*) FROM stateknot.artifact_reference_owners),
+                (SELECT count(*) FROM stateknot.artifact_reference_pins)",
+    )
+    .fetch_one(&fixture.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        receipts,
+        (0, 0),
+        "migration must leave historical owners unclassified"
+    );
+}
+
 async fn qualify_retirement_extensions(
     fixture: &Fixture,
     store: &PostgresStore,
@@ -2154,6 +2305,10 @@ async fn qualify_retirement_extensions(
     .await;
     Box::pin(qualify_artifact_publication(
         fixture, store, tenant_id, run_id, event_id,
+    ))
+    .await;
+    Box::pin(qualify_populated_artifact_reference_upgrade(
+        fixture, tenant_id, run_id,
     ))
     .await;
 }
@@ -2266,6 +2421,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     run_retention_privileges(&fixture).await;
     run_archive_privileges(&fixture).await;
     artifact_publication_privileges(&fixture).await;
+    Box::pin(artifact_reference_privileges(&fixture)).await;
     drift_is_rejected(&fixture).await;
     let store = PostgresStore::connect(&fixture.runtime_url, options())
         .await
@@ -2279,6 +2435,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     Box::pin(isolated_run_retention(&fixture, &store)).await;
     Box::pin(super::super::join::qualify_join_with_store(&store)).await;
     Box::pin(crate::qualify_agent_service_with_store(&store)).await;
+    Box::pin(qualify_artifact_reference_receipts(&fixture)).await;
     Box::pin(crate::qualify_provider_native_with_store(&store, false)).await;
     Box::pin(crate::qualify_provider_native_tool_recovery(
         &store,
@@ -2323,7 +2480,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 43);
+    assert_eq!(schema_version, 44);
     store.close().await;
     fixture.cleanup().await;
     emit_role_profile_evidence(schema_version, &version);
@@ -2366,6 +2523,7 @@ fn emit_role_profile_evidence(schema_version: i64, version: &str) {
     });
     evidence["artifact_publication_fencing"] = Value::Bool(true);
     evidence["artifact_publication_populated_schema42_upgrade"] = Value::Bool(true);
+    evidence["artifact_reference_receipts"] = Value::Bool(true);
     println!("\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={evidence}");
 }
 

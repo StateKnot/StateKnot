@@ -118,12 +118,24 @@ Override、Unsigned Request、Retry Behavior、Bucket/Region Selection 与 Encry
 Storage Namespace 用于标识一个稳定物理 Backend，但不暴露 Endpoint 或 Bucket。
 若在同一 Namespace 下替换 Bucket，必须执行保持完整性的迁移；否则应分配新 Namespace。
 
+## 类型化 Artifact 引用
+
+从 schema 44 起，PostgreSQL Store 在写入 Agent 准入、Model 请求或已提交响应、已提交
+Tool 结果、成功 Run 时，同步保存其类型化 Artifact 引用。多个仍在保留期内的 Run 可以
+分别引用同一个对象。每条引用保留其声明的目标租户、Artifact ID 和规范化引用摘要，也
+覆盖登记前写入的引用。登记表继续使用既有的同租户父对象完整性检查。
+
+零引用回执仅说明该记录覆盖的类型化字段里没有引用。缺少回执时，覆盖状态未知。升级时
+不会为历史记录生成回执，应用自定义 JSON 和供应商重放载荷需要各自的引用规则。逻辑
+备份须包括两张回执表。物理删除还需分别核验保留中的完整引用集、法律保留、备份保留和
+发布中的对象。[R2 保留契约](rfcs/0028-run-retention-and-legal-hold.md#typed-artifact-reference-receipts)
+
 ## 在已启用版本控制的后端使用受管发布
 
 使用 `StateKnotArtifactStore::initialize_managed`，传入完成迁移的 `PostgresStore`
 和已启用版本控制的后端。每个存储命名空间须绑定到同一物理后端。启动探测会校验
 目标端条件写入和能读取的明确版本。接入前检查桶权限、分片上传规则和版本控制配置。
-[PostgreSQL 部署步骤](postgresql-configuration.zh-CN.md#部署用于-run-保留与-artifact-发布的-schema-43)
+[PostgreSQL 部署步骤](postgresql-configuration.zh-CN.md#部署用于-run-保留与-artifact-的-schema-44)
 
 ```rust,ignore
 let artifacts = StateKnotArtifactStore::initialize_managed(

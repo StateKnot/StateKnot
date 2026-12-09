@@ -66,30 +66,33 @@ use stateknot_core::{
     ArtifactProvenance, ArtifactRef, ArtifactRepresentation, AttemptId, AuthorizationReceiptId,
     BoundedJson, BudgetLimits, BudgetUsage, ByteCount, CapabilityIdentity, CapabilityName,
     CapabilityReference, Checkpoint, CheckpointBarrier, CheckpointHead, CheckpointId,
-    CheckpointState, CheckpointWrite, CompiledGraph, ContentMetadata, ContentSource, DeliveryId,
-    DestinationId, Digest, DurationMillis, EventId, Failure, FailureCategory, FailureCode,
-    FailureId, FailureMessage, FailureOrigin, GraphExecutionLimits, GraphNamespace, GraphNode,
-    GraphReducer, GraphReducerError, GraphReducerInput, GraphReducerReference, GraphReference,
-    GraphRoutes, GraphSchemaValidationError, GraphSchemaValidator, InterruptId,
-    InterruptRequestIntent, InterruptResolutionIntent, InterruptResolver, InvocationId, IssuerId,
-    JournalAppend, JournalEventIntent, JournalEventKind, JournalExpectation, JournalHead,
-    JournalPayload, JournalSequence, ModelDescriptor, ModelError, ModelErrorPhase,
+    CheckpointState, CheckpointWrite, CompiledGraph, ContentMetadata, ContentPart, ContentSource,
+    ContentTrust, DeliveryId, DestinationId, Digest, DurationMillis, EventId, Failure,
+    FailureCategory, FailureCode, FailureId, FailureMessage, FailureOrigin, GraphExecutionLimits,
+    GraphNamespace, GraphNode, GraphReducer, GraphReducerError, GraphReducerInput,
+    GraphReducerReference, GraphReference, GraphRoutes, GraphSchemaValidationError,
+    GraphSchemaValidator, Instruction, InterruptId, InterruptRequestIntent,
+    InterruptResolutionIntent, InterruptResolver, InvocationId, IssuerId, JournalAppend,
+    JournalEventIntent, JournalEventKind, JournalExpectation, JournalHead, JournalPayload,
+    JournalSequence, Message, MessageParts, ModelDescriptor, ModelError, ModelErrorPhase,
     ModelErrorProvenance, ModelInvocationIntent, ModelInvocationStatus, ModelInvocationTransition,
-    ModelRequest, ModelResponse, NodeActivation, NodeAttemptStatus, NodeControl,
-    NodeDispatchReason, NodeId, NodeInvocationBinding, NodeInvocationBindings, NodeStateChange,
-    NodeStateUpdate, OutboxDeliveryIntent, OutboxDestinationRef, PendingNodeResultHead,
-    PendingNodeResultIntent, PrincipalIdentity, QuarantineId, ReadyNodeRecoveryPlanner, ReadyNodes,
-    RecoveryNodeKind, RetentionClass, RetryAdvice, RunCancellationRequest, RunFailure, RunId,
-    RunInterruptKind, RunStatus, RunTimerKind, RunTransition, SchedulerReservationId,
-    SchedulerShardId, SchemaId, SchemaReference, Scope, ScopeSet, SecurityLabel,
-    SkillActingWindowDuration, SkillActingWindowOpenRequest, SkillActingWindowRevocationReason,
-    SkillActivationApproval, SkillActivationApprovalId, SkillActivationScope,
-    SkillActivationSource, SkillAuthorizationSubject, SubjectId, Superstep, TenantId, ThreadId,
-    TimerFiringIntent, TimerId, TimerRegistrationIntent, Timestamp, ToolArtifacts,
-    ToolAuthorizationOperation, ToolAuthorizationProvenance, ToolAuthorizationReceipt,
-    ToolDescriptor, ToolError, ToolErrorPhase, ToolErrorProvenance, ToolExternalEffect, ToolInput,
-    ToolInvocation, ToolInvocationIntent, ToolInvocationStatus, ToolInvocationTransition,
-    ToolResult, ToolResultProvenance, Version, WaitRegistrationIntent,
+    ModelOutputItem, ModelProviderReplay, ModelProviderReplayFormat, ModelRequest, ModelResponse,
+    ModelToolOutcome, ModelToolSelection, ModelTranscript, ModelTranscriptTurn, NodeActivation,
+    NodeAttemptStatus, NodeControl, NodeDispatchReason, NodeId, NodeInvocationBinding,
+    NodeInvocationBindings, NodeStateChange, NodeStateUpdate, OutboxDeliveryIntent,
+    OutboxDestinationRef, PendingNodeResultHead, PendingNodeResultIntent, PrincipalIdentity,
+    QuarantineId, ReadyNodeRecoveryPlanner, ReadyNodes, RecoveryNodeKind, RedactionState,
+    RetentionClass, RetryAdvice, RunCancellationRequest, RunFailure, RunId, RunInterruptKind,
+    RunStatus, RunTimerKind, RunTransition, SchedulerReservationId, SchedulerShardId, SchemaId,
+    SchemaReference, Scope, ScopeSet, SecurityLabel, SkillActingWindowDuration,
+    SkillActingWindowOpenRequest, SkillActingWindowRevocationReason, SkillActivationApproval,
+    SkillActivationApprovalId, SkillActivationScope, SkillActivationSource,
+    SkillAuthorizationSubject, SubjectId, Superstep, TenantId, ThreadId, TimerFiringIntent,
+    TimerId, TimerRegistrationIntent, Timestamp, ToolArtifacts, ToolAuthorizationOperation,
+    ToolAuthorizationProvenance, ToolAuthorizationReceipt, ToolDescriptor, ToolError,
+    ToolErrorPhase, ToolErrorProvenance, ToolExternalEffect, ToolInput, ToolInvocation,
+    ToolInvocationIntent, ToolInvocationStatus, ToolInvocationTransition, ToolResult,
+    ToolResultProvenance, Version, WaitRegistrationIntent,
 };
 use stateknot_store_postgres::{
     AdmissionOutcome, AgentAdmissionCommitOutcome, AgentSubmissionCommitOutcome, AppendOutcome,
@@ -3118,6 +3121,104 @@ fn artifact_registration(
     ArtifactRegistration::new(Digest::sha256(key_material), artifact, locator)
 }
 
+fn text_artifact(
+    tenant_id: TenantId,
+    run_id: RunId,
+    event_id: EventId,
+    producer: &CapabilityIdentity,
+    trust: ContentTrust,
+) -> ArtifactRef {
+    ArtifactRef::new(
+        ArtifactIdentity::new(tenant_id, ArtifactId::generate()),
+        ArtifactPresentation::new(ArtifactName::new("reference.txt").unwrap(), None),
+        ArtifactRepresentation::new(
+            "text/plain".parse().unwrap(),
+            ArtifactModality::Text,
+            ByteCount::ZERO,
+            Digest::sha256([]),
+            None,
+        )
+        .unwrap(),
+        ContentMetadata::new(
+            ContentSource::Artifact,
+            trust,
+            SecurityLabel::new("external/artifact-reference").unwrap(),
+            RedactionState::NotApplied,
+        ),
+        RetentionClass::new("standard").unwrap(),
+        ArtifactProvenance::new(
+            producer.owner().clone(),
+            Some(producer.capability().clone()),
+            run_id,
+            event_id,
+        ),
+        ArtifactParents::empty(),
+    )
+    .unwrap()
+}
+
+async fn artifact_reference_test_pool() -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn assert_artifact_references(
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    owner: (&str, Uuid, u64, Digest),
+    artifacts: &[&ArtifactRef],
+) {
+    let (kind, owner_id, revision, owner_digest) = owner;
+    let revision = revision.to_string();
+    let (pin_count, digest): (i64, Vec<u8>) = query_as(
+        "SELECT pin_count::bigint,owner_digest FROM stateknot.artifact_reference_owners
+         WHERE tenant_id=$1 AND run_id=$2 AND owner_kind=$3 AND owner_id=$4
+           AND owner_revision=$5::text::numeric",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(kind)
+    .bind(owner_id)
+    .bind(&revision)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(pin_count, i64::try_from(artifacts.len()).unwrap());
+    assert_eq!(digest.as_slice(), owner_digest.as_bytes());
+    let actual: Vec<(String, Uuid, Vec<u8>)> = query_as(
+        "SELECT target_tenant_id,artifact_id,reference_digest FROM stateknot.artifact_reference_pins
+         WHERE tenant_id=$1 AND run_id=$2 AND owner_kind=$3 AND owner_id=$4
+           AND owner_revision=$5::text::numeric
+         ORDER BY target_tenant_id COLLATE \"C\",artifact_id,reference_digest",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(kind)
+    .bind(owner_id)
+    .bind(&revision)
+    .fetch_all(db)
+    .await
+    .unwrap();
+    let mut expected: Vec<_> = artifacts
+        .iter()
+        .map(|artifact| {
+            let identity = artifact.identity();
+            let digest = Digest::sha256(serde_json_canonicalizer::to_vec(artifact).unwrap());
+            (
+                identity.tenant_id().as_str().to_owned(),
+                *identity.artifact_id().as_uuid(),
+                digest.as_bytes().to_vec(),
+            )
+        })
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
 fn scheduler_shard(prefix: &str) -> SchedulerShardId {
     SchedulerShardId::new(format!("{prefix}-{}", RunId::generate())).unwrap()
 }
@@ -3531,7 +3632,14 @@ fn agent_admission_fixture(
     tenant_id: TenantId,
     run_id: RunId,
 ) -> (AgentAdmissionIntent, JournalAppend, CheckpointWrite) {
-    let descriptor = agent_fixture_definition();
+    agent_admission_fixture_with_descriptor(tenant_id, run_id, agent_fixture_definition())
+}
+
+fn agent_admission_fixture_with_descriptor(
+    tenant_id: TenantId,
+    run_id: RunId,
+    descriptor: AgentDescriptor,
+) -> (AgentAdmissionIntent, JournalAppend, CheckpointWrite) {
     let provenance = AgentResultProvenance::for_agent(
         tenant_id.clone(),
         run_id,
@@ -3864,6 +3972,14 @@ fn tool_invocation_intent_for_activation(
 }
 
 fn tool_result(intent: &ToolInvocationIntent, attempt_id: AttemptId) -> ToolResult {
+    tool_result_with_artifacts(intent, attempt_id, ToolArtifacts::empty())
+}
+
+fn tool_result_with_artifacts(
+    intent: &ToolInvocationIntent,
+    attempt_id: AttemptId,
+    artifacts: ToolArtifacts,
+) -> ToolResult {
     ToolResult::new(
         ToolResultProvenance::new(
             intent.invocation_id(),
@@ -3876,7 +3992,7 @@ fn tool_result(intent: &ToolInvocationIntent, attempt_id: AttemptId) -> ToolResu
             "transaction_id": "txn-integration"
         }))
         .unwrap(),
-        ToolArtifacts::empty(),
+        artifacts,
     )
 }
 
@@ -3916,6 +4032,75 @@ fn model_request() -> ModelRequest {
     ))
     .unwrap();
     serde_json::from_value(fixture["requests"]["valid"][0].clone()).unwrap()
+}
+
+fn model_request_with_references(
+    prior_tool: &ToolInvocationIntent,
+    [instruction, message, prior_model, prior_result, opaque]: [&ArtifactRef; 5],
+) -> ModelRequest {
+    let base = model_request();
+    let template = &base.instructions()[0];
+    let instruction = Instruction::new(
+        template.identity().clone(),
+        instruction.clone().into(),
+        template.provenance().clone(),
+    )
+    .unwrap();
+    let messages: serde_json::Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-message-v1.json"
+    ))
+    .unwrap();
+    let template: Message =
+        serde_json::from_value(messages["messages"]["valid"][0].clone()).unwrap();
+    let part = ContentPart::from(message.clone());
+    let message = Message::new(
+        template.message_id(),
+        template.role(),
+        MessageParts::try_new([part.clone(), part]).unwrap(),
+        template.provenance().clone(),
+    )
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-model-response-v1.json"
+    ))
+    .unwrap();
+    let mut response = fixture["responses"]["valid"][1].clone();
+    response["provenance"]["model"] =
+        serde_json::to_value(model_descriptor().metadata().identity()).unwrap();
+    response["output"][0] =
+        json!(ModelOutputItem::content(ContentPart::from(prior_model.clone())).unwrap());
+    let response: ModelResponse = serde_json::from_value(response).unwrap();
+    let call_id = response
+        .tool_calls()
+        .next()
+        .unwrap()
+        .provider_call_id()
+        .unwrap()
+        .clone();
+    let replay = ModelProviderReplay::new(
+        ModelProviderReplayFormat::new("stateknot.test.references.v1").unwrap(),
+        BoundedJson::try_from_value(json!([{"artifact_shaped_opaque_json": opaque}])).unwrap(),
+    )
+    .unwrap();
+    let result = tool_result_with_artifacts(
+        prior_tool,
+        AttemptId::generate(),
+        ToolArtifacts::try_new([prior_result.clone()]).unwrap(),
+    );
+    let turn = ModelTranscriptTurn::new(
+        response.with_provider_replay(replay).unwrap(),
+        [ModelToolOutcome::succeeded(call_id, result)],
+    )
+    .unwrap();
+    ModelRequest::builder(base.limits().clone())
+        .instruction(instruction)
+        .message(message)
+        .transcript(ModelTranscript::try_new([turn]).unwrap())
+        .tool(prior_tool.descriptor().clone())
+        .tool_selection(ModelToolSelection::Auto {})
+        .max_tool_calls_per_response(stateknot_core::ExecutionCount::new(1))
+        .build()
+        .unwrap()
 }
 
 fn model_invocation_intent(
@@ -10725,6 +10910,22 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
     ));
 
     let result_event_id = EventId::generate();
+    let artifact = text_artifact(
+        tenant_id.clone(),
+        run_id,
+        executing.event().event_id(),
+        intent.descriptor().metadata().identity(),
+        ContentTrust::Untrusted,
+    );
+    assert!(matches!(
+        store.load_artifact(artifact.identity()).await,
+        Err(StoreError::ArtifactNotFound)
+    ));
+    let result = tool_result_with_artifacts(
+        &intent,
+        physical_attempt,
+        ToolArtifacts::try_new([artifact.clone()]).unwrap(),
+    );
     let result_append = || {
         worker_append(
             tenant_id.clone(),
@@ -10740,7 +10941,7 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
             result_append(),
             &executing.invocation().head(),
             ToolInvocationTransition::RecordResult {
-                result: tool_result(&intent, physical_attempt),
+                result: result.clone(),
             },
         )
         .await
@@ -10755,9 +10956,7 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         .advance_tool_invocation(
             result_append(),
             &executing.invocation().head(),
-            ToolInvocationTransition::RecordResult {
-                result: tool_result(&intent, physical_attempt),
-            },
+            ToolInvocationTransition::RecordResult { result },
         )
         .await
         .expect("lost result acknowledgement must converge");
@@ -10765,6 +10964,21 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         result_retry,
         ToolInvocationCommitOutcome::Idempotent { .. }
     ));
+    let db = artifact_reference_test_pool().await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "tool_result",
+            *invocation_id.as_uuid(),
+            committed.invocation().revision().get(),
+            committed.invocation().digest(),
+        ),
+        &[&artifact],
+    )
+    .await;
+    db.close().await;
 
     let mut cursor = None;
     let mut statuses = Vec::new();
@@ -11275,7 +11489,39 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         .clone();
 
     let invocation_id = InvocationId::generate();
-    let intent = model_invocation_intent(checkpoint.checkpoint(), invocation_id);
+    let model = model_descriptor();
+    let model_artifact = |tenant_id, trust| {
+        text_artifact(
+            tenant_id,
+            run_id,
+            checkpoint.event().event_id(),
+            model.metadata().identity(),
+            trust,
+        )
+    };
+    let instruction = model_artifact(tenant_id.clone(), ContentTrust::ApplicationControlled);
+    let foreign = model_artifact(tenant("model-external-reference"), ContentTrust::Untrusted);
+    let prior_model = model_artifact(tenant_id.clone(), ContentTrust::Untrusted);
+    let prior_tool = tool_invocation_intent(checkpoint.checkpoint(), InvocationId::generate());
+    let prior_result = text_artifact(
+        tenant_id.clone(),
+        run_id,
+        checkpoint.event().event_id(),
+        prior_tool.descriptor().metadata().identity(),
+        ContentTrust::Untrusted,
+    );
+    let opaque = model_artifact(tenant_id.clone(), ContentTrust::Untrusted);
+    let request = model_request_with_references(
+        &prior_tool,
+        [&instruction, &foreign, &prior_model, &prior_result, &opaque],
+    );
+    let intent = ModelInvocationIntent::new(
+        pending_activation(checkpoint.checkpoint(), &[]),
+        invocation_id,
+        model,
+        request,
+    )
+    .unwrap();
     let prepare_event_id = EventId::generate();
     let prepare_append = || {
         worker_append(
@@ -11405,6 +11651,14 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
     ));
 
     let response_event_id = EventId::generate();
+    assert!(matches!(
+        store.load_artifact(foreign.identity()).await,
+        Err(StoreError::ArtifactNotFound)
+    ));
+    let mut response = serde_json::to_value(model_response(&intent, physical_attempt)).unwrap();
+    response["output"] =
+        json!([ModelOutputItem::content(ContentPart::from(foreign.clone())).unwrap()]);
+    let response: ModelResponse = serde_json::from_value(response).unwrap();
     let response_append = || {
         worker_append(
             tenant_id.clone(),
@@ -11420,7 +11674,7 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
             response_append(),
             &executing.invocation().head(),
             ModelInvocationTransition::RecordResponse {
-                response: model_response(&intent, physical_attempt),
+                response: response.clone(),
             },
         )
         .await
@@ -11435,9 +11689,7 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         .advance_model_invocation(
             response_append(),
             &executing.invocation().head(),
-            ModelInvocationTransition::RecordResponse {
-                response: model_response(&intent, physical_attempt),
-            },
+            ModelInvocationTransition::RecordResponse { response },
         )
         .await
         .expect("lost model response acknowledgement must converge");
@@ -11445,6 +11697,34 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         response_retry,
         ModelInvocationCommitOutcome::Idempotent { .. }
     ));
+    let db = artifact_reference_test_pool().await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "model_intent",
+            *invocation_id.as_uuid(),
+            0,
+            intent.intent_digest(),
+        ),
+        &[&instruction, &foreign, &prior_model, &prior_result],
+    )
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "model_result",
+            *invocation_id.as_uuid(),
+            committed.invocation().revision().get(),
+            committed.invocation().digest(),
+        ),
+        &[&foreign],
+    )
+    .await;
+    db.close().await;
 
     let mut cursor = None;
     let mut statuses = Vec::new();
@@ -17181,6 +17461,19 @@ async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_eviden
         .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
         .await
         .unwrap();
+    assert_artifact_references(
+        &administration,
+        &tenant_id,
+        run_id,
+        (
+            "agent_admission",
+            *run_id.as_uuid(),
+            0,
+            stored.admission().digest(),
+        ),
+        &[],
+    )
+    .await;
     query(
         "UPDATE stateknot.agent_admissions \
          SET admission_bytes = admission_bytes || convert_to(' ', 'UTF8') \
@@ -17211,7 +17504,26 @@ async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_ro
         .await
         .unwrap();
     let run_id = RunId::generate();
-    let (intent, append, checkpoint) = agent_admission_fixture(tenant_id.clone(), run_id);
+    let descriptor = agent_fixture_definition();
+    let artifact = text_artifact(
+        tenant_id.clone(),
+        run_id,
+        EventId::generate(),
+        descriptor.metadata().identity(),
+        ContentTrust::ApplicationControlled,
+    );
+    let template = &descriptor.instructions().as_slice()[0];
+    let instruction = Instruction::new(
+        template.identity().clone(),
+        artifact.clone().into(),
+        template.provenance().clone(),
+    )
+    .unwrap();
+    let mut descriptor = serde_json::to_value(descriptor).unwrap();
+    descriptor["instructions"] = json!([instruction]);
+    let descriptor: AgentDescriptor = serde_json::from_value(descriptor).unwrap();
+    let (intent, append, checkpoint) =
+        agent_admission_fixture_with_descriptor(tenant_id.clone(), run_id, descriptor.clone());
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..2 {
         let store = store.clone();
@@ -17238,16 +17550,43 @@ async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_ro
         .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
         .await
         .unwrap();
+    let stored = store
+        .load_agent_admission(&tenant_id, run_id)
+        .await
+        .unwrap();
+    assert_artifact_references(
+        &administration,
+        &tenant_id,
+        run_id,
+        (
+            "agent_admission",
+            *run_id.as_uuid(),
+            0,
+            stored.admission().digest(),
+        ),
+        &[&artifact],
+    )
+    .await;
     query(
-        "CREATE FUNCTION stateknot.reject_agent_admission_test() RETURNS trigger \
-         LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''injected Agent admission failure''; END'",
+        "CREATE FUNCTION stateknot.reject_agent_admission_test() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NOT EXISTS (
+                 SELECT FROM stateknot.artifact_reference_pins
+                 WHERE tenant_id=NEW.tenant_id AND run_id=NEW.run_id AND owner_kind='agent_admission'
+             ) THEN
+                 RAISE EXCEPTION 'missing Artifact pin before deferred test failure';
+             END IF;
+             RAISE EXCEPTION 'injected Agent admission failure';
+         END;
+         $$",
     )
     .execute(&administration)
     .await
     .unwrap();
     query(
-        "CREATE TRIGGER reject_agent_admission_test \
-         BEFORE INSERT ON stateknot.agent_admissions \
+        "CREATE CONSTRAINT TRIGGER reject_agent_admission_test \
+         AFTER INSERT ON stateknot.agent_admissions DEFERRABLE INITIALLY DEFERRED \
          FOR EACH ROW EXECUTE FUNCTION stateknot.reject_agent_admission_test()",
     )
     .execute(&administration)
@@ -17256,18 +17595,29 @@ async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_ro
 
     let rollback_run = RunId::generate();
     let (rollback_intent, rollback_append, rollback_checkpoint) =
-        agent_admission_fixture(tenant_id.clone(), rollback_run);
-    assert!(matches!(
-        Box::pin(store.admit_agent_run(
-            rollback_intent,
-            rollback_append,
-            rollback_checkpoint,
-            &AcceptGraphSchemas,
-        ))
-        .await,
-        Err(StoreError::Database { .. })
-    ));
-    for table in ["runs", "run_events", "run_checkpoints", "agent_admissions"] {
+        agent_admission_fixture_with_descriptor(tenant_id.clone(), rollback_run, descriptor);
+    let failure = Box::pin(store.admit_agent_run(
+        rollback_intent,
+        rollback_append,
+        rollback_checkpoint,
+        &AcceptGraphSchemas,
+    ))
+    .await;
+    let Err(StoreError::Database { source, .. }) = failure else {
+        panic!("deferred Agent admission failure must abort the transaction");
+    };
+    assert_eq!(
+        source.as_database_error().unwrap().message(),
+        "injected Agent admission failure"
+    );
+    for table in [
+        "runs",
+        "run_events",
+        "run_checkpoints",
+        "agent_admissions",
+        "artifact_reference_owners",
+        "artifact_reference_pins",
+    ] {
         let count = query_scalar::<_, i64>(&format!(
             "SELECT count(*) FROM stateknot.{table} WHERE tenant_id = $1 AND run_id = $2"
         ))

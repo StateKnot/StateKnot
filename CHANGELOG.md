@@ -12,6 +12,13 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Record typed Artifact references with Agent admissions, Model requests and
+  committed responses, committed Tool results and successful Runs. Schema 44
+  retains independent pins for shared targets and distinguishes an explicit
+  empty typed receipt from an uncovered historical record.
+  [Operator guide](docs/artifact-storage.md#typed-artifact-references) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#类型化-artifact-引用).
+
 - Reserve a managed Artifact generation before final publication to versioned
   storage. Schema 43 binds the exact request and provenance to its own key.
   Retries recover a committed locator or use the active generation. An expired

@@ -512,6 +512,22 @@ async fn root_terminal_preserves_true_model_evidence_and_full_agent_result() {
         &model_usage,
     ))
     .await;
+    let artifact = text_artifact(
+        fence.tenant_id().clone(),
+        fence.run_id(),
+        last.journal_head().event_id(),
+        result.provenance().agent(),
+        ContentTrust::Untrusted,
+    );
+    let result = AgentResult::new(
+        result.provenance().clone(),
+        result.completed_at(),
+        result.output_schema().clone(),
+        result.output().clone(),
+        AgentArtifacts::try_new([artifact.clone()]).unwrap(),
+        result.usage().clone(),
+    )
+    .unwrap();
     let plan = planned(&graph, continued.checkpoint(), &last);
     let (append, intent) = Box::pin(prepared(
         &store,
@@ -576,6 +592,26 @@ async fn root_terminal_preserves_true_model_evidence_and_full_agent_result() {
         .unwrap(),
         RootGraphBarrierCommitOutcome::Idempotent(_)
     ));
+    let lifecycle_bytes: Vec<u8> =
+        query_scalar("SELECT lifecycle_bytes FROM stateknot.runs WHERE tenant_id=$1 AND run_id=$2")
+            .bind(fence.tenant_id().as_str())
+            .bind(*fence.run_id().as_uuid())
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_artifact_references(
+        &db,
+        fence.tenant_id(),
+        fence.run_id(),
+        (
+            "run_succeeded",
+            *fence.run_id().as_uuid(),
+            saved.committed_lifecycle().revision().get(),
+            Digest::sha256(lifecycle_bytes),
+        ),
+        &[&artifact],
+    )
+    .await;
     store.verify_schema().await.unwrap();
     db.close().await;
     store.close().await;
