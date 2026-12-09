@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 - Status: Draft
 - Authors: StateKnot contributors
 - Created: 2026-11-26
+- Review: [PR #200](https://github.com/StateKnot/StateKnot/pull/200)
+- Prototype: [initial implementation and executable fixtures](https://github.com/StateKnot/StateKnot/commit/926617019a0ce881fd4ed2b8476ce5e42f9e51f6)
 - Related: [dependency policy failure](https://github.com/StateKnot/StateKnot/actions/runs/45785800604), [patched dependency baseline](https://github.com/StateKnot/StateKnot/pull/187)
 
 ## Motivation
@@ -77,6 +79,16 @@ on readback. An application that needs this legacy wire value can serialize
 the old value and deserialize the resulting JSON string into `A2aTimestamp`.
 The original in-memory identity cannot be recovered from that message.
 
+## Security and privacy
+
+Peer timestamps enter through the A2A SDK parser inside the configured request,
+response body and SSE limits. A malformed timestamp fails wire decoding.
+Parsing directly through the Rust API returns an invalid-text error identifying
+the timestamp field, with the input omitted. The task timestamp represents
+task state or a list filter. Authentication and tenant binding follow the
+credential and identity rules in the [A2A client profile](../a2a-client.md)
+and [server profile](../a2a-server.md).
+
 ## Persistence and operations
 
 Core continues to represent UTC microseconds in years 0000 through 9999.
@@ -85,7 +97,8 @@ It rejects leap seconds. Core schema fingerprints, canonical bytes, digests
 and the database column type `timestamptz` are compatibility fixtures.
 Replace the internal calendar library and the SQLx codec together. The new
 codec must read previously stored values and apply Core range checks on
-ingress, including to a database row from outside the supported year range.
+ingress, including when an out-of-range database timestamp would otherwise
+become the continuation of a child-work sweep.
 The migration adds no SQL and needs no data rewrite.
 
 Before deployment, rebuild the whole application and verify its task filters
