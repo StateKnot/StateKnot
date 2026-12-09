@@ -17493,6 +17493,7 @@ async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_eviden
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
 async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_rows() {
     let _database_test_guard = DATABASE_TEST_MUTEX.lock().await;
     let Some(store) = test_store().await else {
