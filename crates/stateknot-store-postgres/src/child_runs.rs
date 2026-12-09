@@ -448,6 +448,7 @@ impl PostgresStore {
         };
         let mut listing = query_as::<_, (Vec<u8>, Vec<u8>, Uuid)>(sql).bind(tenant.as_str());
         if let Some((at, child)) = cursor {
+            from_database_time(at)?;
             listing = listing.bind(at).bind(child);
         }
         let rows = listing

@@ -61,6 +61,11 @@ editing its leap-second components, recover its historical wire value with
 That wire form has already normalized the unusual leap marker.
 [Compatibility RFC](rfcs/0026-a2a-timestamp.md)
 
+Before deploying the new preview, rebuild the entire application and check its
+task filters against known timestamps. Take the pre-upgrade backup required by
+the release policy and verify recovery with the qualified restore procedure
+for that release. [Upgrade policy](versioning-and-releases.md#durable-data-and-upgrade-policy)
+
 ## Implemented operation surface
 
 | Operation | HTTP+JSON route below the interface | JSON-RPC method | Result |

@@ -296,6 +296,7 @@ async fn child_join_real_child_success_is_published_from_its_own_driver_and_leas
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cursor() {
     let _guard = DATABASE_TEST_MUTEX.lock().await;
     let Some(store) = test_store().await else {
@@ -391,7 +392,52 @@ async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cu
             .head()
             .is_none()
     );
+    let pool = sql_pool().await;
+    let original: String = sqlx_core::query_scalar::query_scalar(
+        "SELECT queued_at::text FROM stateknot.child_run_joins
+         WHERE tenant_id=$1 AND parent_run_id=$2 AND request_digest=$3",
+    )
+    .bind(tenant.as_str())
+    .bind(*cursor.activation().run_id().as_uuid())
+    .bind(cursor.digest().as_bytes())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    set_join_queue_time(&pool, cursor, "10000-01-01 00:00:00+00").await;
+    let rejected = store.pending_child_joins_after(tenant, Some(cursor)).await;
+    set_join_queue_time(&pool, cursor, &original).await;
+    assert_eq!(rejected.unwrap_err().corrupt_record(), Some("timestamp"));
+    pool.close().await;
     store.close().await;
+}
+
+async fn set_join_queue_time(
+    pool: &sqlx_postgres::PgPool,
+    request: &ChildRunJoinRequest,
+    value: &str,
+) {
+    let mut transaction = pool.begin().await.unwrap();
+    query("ALTER TABLE stateknot.child_run_joins DISABLE TRIGGER child_joins_immutable")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let changed = query(
+        "UPDATE stateknot.child_run_joins SET queued_at=$4::text::timestamptz
+         WHERE tenant_id=$1 AND parent_run_id=$2 AND request_digest=$3",
+    )
+    .bind(request.activation().tenant_id().as_str())
+    .bind(*request.activation().run_id().as_uuid())
+    .bind(request.digest().as_bytes())
+    .bind(value)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    query("ALTER TABLE stateknot.child_run_joins ENABLE TRIGGER child_joins_immutable")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
 }
 
 #[tokio::test]

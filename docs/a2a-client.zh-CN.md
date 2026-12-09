@@ -56,6 +56,10 @@ Core 和 PostgreSQL 继续使用微秒。
 保留该值以往发给对端的时间。旧协议在序列化、再读取时已将这种特殊闰秒归一化。
 [兼容性 RFC](rfcs/0026-a2a-timestamp.md)
 
+部署新预览版前，请重新构建整个应用，用已知时间验证任务筛选结果。按发布政策
+保留升级前备份，并用该版本已验收的恢复流程验证备份可恢复。
+[升级政策](versioning-and-releases.zh-CN.md)
+
 ## 已实现的 Operation Surface
 
 | Operation | Interface 下的 HTTP+JSON Route | JSON-RPC Method | Result |

@@ -1398,6 +1398,18 @@ async fn run_load_preserves_postgres_microseconds_and_rejects_out_of_range_rows(
         ),
         ("9999-12-31 23:59:59.999999+00", Timestamp::MAX),
     ] {
+        let encoded = time::OffsetDateTime::from_unix_timestamp_nanos(
+            i128::from(expected.unix_micros()) * 1_000,
+        )
+        .unwrap();
+        let matches_text: bool = query_scalar("SELECT $1::timestamptz = $2::text::timestamptz")
+            .bind(encoded)
+            .bind(sql_time)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(matches_text, "{sql_time}");
+
         let lifecycle = stateknot_core::RunLifecycle::admitted(identity.clone(), expected);
         query(
             "UPDATE stateknot.runs SET admitted_at = $3::text::timestamptz,
