@@ -2,7 +2,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Only the synthetic historical-schema fixture can discard the empty
--- retention, archive and publication catalogues. Production rollback restores a verified backup.
+-- retention, archive and publication catalogues. The derived Artifact reference
+-- receipts are absent in the reconstructed source schema. Keep their owner
+-- records in place. Production rollback restores a verified backup.
 DO $retention_fixture$
 BEGIN
     IF to_regclass('stateknot.artifact_publications') IS NOT NULL THEN
@@ -24,6 +26,8 @@ BEGIN
     END IF;
 END;
 $retention_fixture$;
+DROP FUNCTION IF EXISTS stateknot.record_artifact_references(text,uuid,text,uuid,text,bytea,text[],uuid[],bytea[]);
+DROP TABLE IF EXISTS stateknot.artifact_reference_pins, stateknot.artifact_reference_owners;
 DROP TRIGGER IF EXISTS artifact_publication_before_insert ON stateknot.artifacts;
 DROP TRIGGER IF EXISTS artifact_publication_after_insert ON stateknot.artifacts;
 DROP FUNCTION IF EXISTS stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid);
@@ -46,7 +50,7 @@ DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, state
 DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
-DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43);
+DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44);
 
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.

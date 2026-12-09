@@ -175,13 +175,47 @@ check the latest policy and holds under the same authority. A purge requires a
 separate bounded, resumable, idempotent transaction contract. Artifact GC must
 also validate shared references and in-flight object publication. Any destructive operation must verify all of those conditions independently.
 
+## Typed Artifact reference receipts
+
+Migration 44 records the typed Artifact references alongside their exact
+retained owner in the same PostgreSQL transaction. Covered owners are Agent
+admission instructions, a Model request including its transcript and successful
+prior Tool outcomes, a committed Model response, a committed or reconciled Tool
+result, and the Agent result of a successful Run. Copies of a successful Run's
+terminal payload share the Run's lifecycle receipt. Artifact registry lineage
+keeps its existing same-tenant foreign keys and reverse index.
+
+The owner key records its tenant, Run, kind, identity and revision. PostgreSQL
+checks its digest against the source record. Each pin stores the declared target
+tenant and Artifact ID plus the SHA-256 of the complete canonical reference.
+Duplicate exact references collapse within one owner. Independent owners retain
+their own pins, and distinct reference digests remain separate. Typed Model
+inputs and results can preserve references with no registry row and references
+whose declared tenant differs from the owner. Registration and resolution still
+require their existing storage and authorization checks. The trusted runtime
+supplies the typed projection and can invoke the recorder. The exact same
+receipt can be retried. A conflicting digest or pin set fails the transaction.
+
+A zero-pin receipt proves only that its covered typed fields contain no Artifact
+reference. SQL writes that bypass the Store and pre-upgrade rows without a
+receipt remain uncovered. Journal, Checkpoint and application-defined JSON
+payloads, extensions and provider replay remain opaque. A future collector must
+account for every retained owner and lineage link, establish how opaque
+payloads and historical records are covered, and serialize eligibility with
+new reference and publication writes. Before deleting a target, resolve each
+relevant pin against the registry and verify its lineage. An unregistered
+target or a mismatched reference digest leaves that lineage unverified. A
+receipt grants no purging authority.
+[Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/218)
+
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41
 adds the runtime visibility function. Migration 42 adds the receipt table,
 recorder and exact receipt lookup. Migration 43 adds the Artifact publication
-ledger, reservation function and registry triggers. Restore and validate a populated backup
-before the maintenance window, drain all earlier writers,
+ledger, reservation function and registry triggers. Migration 44 adds the
+protected owner and pin tables with their source-checking recorder. Restore and
+validate a populated backup before the maintenance window, drain all earlier writers,
 then apply the migrations and matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
 40 writes begin, use a forward repair or a restore procedure that preserves those
@@ -200,6 +234,10 @@ restore path, including a stale source rejection and exact receipt recovery.
 Qualify managed Artifact publication on a populated schema 42 upgrade with
 concurrent exact reservations, expiry and generation replacement, old writer
 refusal, legacy replay and exact-version object verification.
+Qualify migration 44 against a populated schema 43 upgrade. Verify positive and
+empty typed projections through the Store, exact replay, rejection of conflicting
+receipts and atomic rollback. Audit runtime execution and independent backup
+reads while rejecting direct writes to the receipt tables.
 Qualify the complete archive and receipt path on live AWS with the approved
 locked object and independent reader. R2 exit also requires reference-aware
 bounded GC, crash recovery, backup compatibility and growth evidence.

@@ -5,7 +5,7 @@
 [简体中文](postgresql-roles.zh-CN.md)
 
 `trusted-server-roles-v1` is an executable least-privilege deployment profile for
-the **trusted server-side** PostgreSQL 16/17 provider at schema 43. It separates
+the **trusted server-side** PostgreSQL 16/17 provider at schema 44. It separates
 migration, application runtime and fairness-reservation retention credentials.
 Migration38 extends the complete frame-closure guard with the separately versioned
 published, unconsumed Join stop proof. Migration39 records which terminal Tool
@@ -19,7 +19,11 @@ dedicated archive writer. Schema 43 adds a protected Artifact publication ledger
 The runtime can execute the reservation function. The owner-controlled triggers
 validate and finalize managed registrations. The profile denies all direct
 ledger privileges to restricted credentials. An independent backup LOGIN can
-receive read-only access without a grant option.
+receive read-only access without a grant option. Schema 44 records typed
+Artifact references with their retained sources. The runtime can invoke
+`stateknot.record_artifact_references` and has no direct receipt-table grants.
+The independent database backup LOGIN needs SELECT on both receipt tables
+without a grant option. See the [Artifact guide](artifact-storage.md#typed-artifact-references).
 For effect-free remote computation, the separate
 [MCP compute Worker profile](mcp-compute-worker.md) transmits no database
 credentials and retains the Driver in the trusted host.

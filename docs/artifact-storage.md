@@ -127,13 +127,31 @@ its endpoint or bucket. Changing the backing bucket under the same namespace
 requires an integrity-preserving migration; otherwise allocate a new
 namespace.
 
+## Typed Artifact references
+
+Starting at schema 44, the PostgreSQL Store records typed Artifact references
+with each new Agent admission, Model request or committed response, committed
+Tool result or successful Run. A reference can protect the same object
+independently in multiple retained Runs. The target preserves the declared
+tenant, Artifact ID and canonical reference digest, including a reference
+written before registration. Registry parent links retain their existing
+same-tenant integrity checks.
+
+A receipt with zero pins covers only the typed fields of that record. A missing
+receipt leaves coverage unknown. Historical records receive no synthetic
+receipts during upgrade, and application-defined JSON and provider replay
+require their own reference policy. Include both receipt tables in logical
+backups. Physical deletion requires separate proof of the complete retained
+reference set, legal holds, backup retention and in-flight publications.
+[R2 retention contract](rfcs/0028-run-retention-and-legal-hold.md#typed-artifact-reference-receipts)
+
 ## Managed publication on a versioned backend
 
 Use `StateKnotArtifactStore::initialize_managed` with a migrated
 `PostgresStore` and a versioned backend. Keep each storage namespace bound to
 one physical backend. The startup probe requires conditional destination writes
 and a readable concrete version. Review the bucket permissions, multipart
-rules, and versioning before admitting traffic. [PostgreSQL deployment](postgresql-configuration.md#applying-schema-43-for-run-retention-and-artifact-publication)
+rules, and versioning before admitting traffic. [PostgreSQL deployment](postgresql-configuration.md#applying-schema-44-for-run-retention-and-artifacts)
 
 ```rust,ignore
 let artifacts = StateKnotArtifactStore::initialize_managed(

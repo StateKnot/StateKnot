@@ -37,7 +37,7 @@
 //! across node, model, tool, remote-agent, or human work.
 //!
 //! This pre-alpha slice assumes a trusted server-side pool. Do not distribute
-//! its database credentials to untrusted workers. The schema-43 trusted-server
+//! its database credentials to untrusted workers. The schema-44 trusted-server
 //! profile in `ops/trusted-role-profile.psql` separates migration, runtime and
 //! fairness-reservation credentials. Deployments that operate Run retention
 //! apply and audit `ops/run-retention-operator.psql` for the dedicated LOGIN.
@@ -47,6 +47,7 @@
 
 #![forbid(unsafe_code)]
 
+mod artifact_references;
 mod config;
 mod error;
 mod model;
