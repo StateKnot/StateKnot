@@ -4,13 +4,13 @@
 //! Local condition persistence; no historical walk or database authority is
 //! inferred here. Whole writers/readers supply already authenticated originals.
 
-use chrono::{DateTime, Utc};
 use sqlx_core::{
     from_row::FromRow, query::query, query_as::query_as, row::Row as _, transaction::Transaction,
 };
 use sqlx_postgres::{PgRow, Postgres};
 use stateknot_core::{Digest, NodeWait, Timestamp};
 use thiserror::Error;
+use time::OffsetDateTime;
 
 use super::{
     ConditionObservation, GraphWaitPreparationError, PreparedConditionRecord,
@@ -162,9 +162,9 @@ fn kind_text<T: serde::Serialize>(kind: &T) -> Result<String, GraphWaitDatabaseE
     }
 }
 
-fn database_time(time: Timestamp) -> Result<DateTime<Utc>, GraphWaitDatabaseError> {
-    DateTime::from_timestamp_micros(time.unix_micros())
-        .ok_or_else(|| GraphWaitPreparationError::Encoding.into())
+fn database_time(time: Timestamp) -> Result<OffsetDateTime, GraphWaitDatabaseError> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(time.unix_micros()) * 1_000)
+        .map_err(|_| GraphWaitPreparationError::Encoding.into())
 }
 
 fn sequence(value: u64) -> Result<i64, GraphWaitDatabaseError> {

@@ -957,7 +957,7 @@ async fn anchored_record(
             .map_err(|e| StoreError::database("closure event", e))?
             != *record.event.event_id().as_uuid()
         || row
-            .try_get::<DateTime<Utc>, _>("journal_recorded_at")
+            .try_get::<OffsetDateTime, _>("journal_recorded_at")
             .map_err(|e| StoreError::database("closure clock", e))?
             != to_database_time(record.event.recorded_at())?
     {
@@ -1129,7 +1129,7 @@ pub(super) fn verified_record<'a>(
                     .map_err(|e| StoreError::database("closed caller event", e))?
                     != *record.event.event_id().as_uuid()
                 || saved
-                    .try_get::<DateTime<Utc>, _>("journal_recorded_at")
+                    .try_get::<OffsetDateTime, _>("journal_recorded_at")
                     .map_err(|e| StoreError::database("closed caller clock", e))?
                     != to_database_time(record.event.recorded_at())?
                 || completion.start() != &frame.caller
@@ -1639,7 +1639,7 @@ pub(super) async fn load_completion(
             .map_err(|e| StoreError::database("closed physical event", e))?
             != *completion.journal_head().event_id().as_uuid()
         || saved
-            .try_get::<DateTime<Utc>, _>("journal_recorded_at")
+            .try_get::<OffsetDateTime, _>("journal_recorded_at")
             .map_err(|e| StoreError::database("closed physical clock", e))?
             != to_database_time(completion.journal_head().recorded_at())?
     {

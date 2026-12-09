@@ -9,21 +9,25 @@
   },
   "roles": {
     "store": {
-      "file": "local-14b0-store-inventory.stdout",
-      "inventory": 278,
-      "bytes": 24480,
-      "sha256": "14b0a848da4bc4f9ac13ee3d970bb7890c95bc9fa1d2eeb245c5f6397c492547",
+      "file": "hosted-50d7-store-inventory.stdout",
+      "inventory": 279,
+      "bytes": 24557,
+      "sha256": "50d78417df90a50e24fb297381f4ee6d274a8f9e10061f3be6b3d6e005cb81ee",
       "origin": {
-        "kind": "actual-local-macos-aarch64-native-build-list",
-        "base_head": "d9c8c573e6ef8546dab4354a296a791dcf090e19",
-        "source_scope": "working checkout including schema 39 interruption tests",
-        "compiled_inputs_sha256": "47a8f3fa0411e8d94b7100054b893d053c2ada048d629525377d2430ec1fb481",
-        "binary_sha256": "86d1d5af9c7128fea3425cf15e684ec1552260393a57b17e118eeb377540f5ee",
-        "build_receipt_sha256": "2e4322bb0ac9c9c6891602a08080df024ba3b54871584b03b901c772ff2c35e7",
+        "kind": "actual-linux-hosted-native-producer-list",
+        "base_head": "e1d46720bf1331d0b51018507787fd76cf329681",
+        "checkout_commit": "7a3753d1a599bce4daf6145302758e7a25ad8df6",
+        "checkout_tree": "3dcadf75dfe7d0975b2c40883e9ca90c3a26733a",
+        "run_id": 48148621288,
+        "job_id": 147769375241,
+        "artifact_id": 16209541884,
+        "artifact_zip_sha256": "15a7beb759d9b6c11f9f17add3462f63803f1b78980c22eb68f1de7160114956",
+        "original_file": "postgres-native-parallel/store-inventory.stdout",
+        "actual_build_exit_code": 0,
         "test_opt_level": "1",
-        "capture_directory": "p7-39-list-final",
-        "cold_build_observed": false,
-        "linux_CI": false
+        "cold_build_observed": true,
+        "linux_CI": true,
+        "qualification_awarded": false
       }
     },
     "runtime": {
@@ -61,7 +65,7 @@
   "protocol_receipt_source_is_synthetic": true,
   "protocol_receipt_source_purpose": "Unit-only consistent source binding for fabricated artifact-shaped receipts; not the historical provenance of either actual inventory list.",
   "qualification_awarded": false,
-  "verification": "The current local Runtime list preserves all 236 names from local-c224 in order and adds provider_native_uncompleted_usage::committed_model_after_zero_usage_failure_is_charged_once_after_cold_recovery. The sorted alternating lanes select 119 and 118 names. The local build receipt binds the inputs used to produce the test list before the production fix. Historical Runtime lists and provenance are retained. The current Store list retains both schema39_interruption cases; its earlier 276-case list remains in provenance.json.",
+  "verification": "The current local Runtime list preserves all 236 names from local-c224 in order and adds provider_native_uncompleted_usage::committed_model_after_zero_usage_failure_is_charged_once_after_cold_recovery. The sorted alternating lanes select 119 and 118 names. The local build receipt binds the inputs used to produce the test list before the production fix. Historical Runtime lists and provenance are retained. The hosted Store list preserves all 278 prior cases in order and adds run_load_preserves_postgres_microseconds_and_rejects_out_of_range_rows. Its producer stopped at the prior inventory guard after a successful no-run build; this list supplies the build inventory fixture. The prior Store lists remain available.",
   "retained_runtime_fixtures": [
     {
       "file": "local-ce3b-runtime-inventory.stdout",
@@ -162,6 +166,26 @@
         "cold_build_observed": false,
         "linux_CI": false,
         "head_claimed": false
+      }
+    }
+  ],
+  "retained_store_fixtures": [
+    {
+      "file": "local-14b0-store-inventory.stdout",
+      "inventory": 278,
+      "bytes": 24480,
+      "sha256": "14b0a848da4bc4f9ac13ee3d970bb7890c95bc9fa1d2eeb245c5f6397c492547",
+      "origin": {
+        "kind": "actual-local-macos-aarch64-native-build-list",
+        "base_head": "d9c8c573e6ef8546dab4354a296a791dcf090e19",
+        "source_scope": "working checkout including schema 39 interruption tests",
+        "compiled_inputs_sha256": "47a8f3fa0411e8d94b7100054b893d053c2ada048d629525377d2430ec1fb481",
+        "binary_sha256": "86d1d5af9c7128fea3425cf15e684ec1552260393a57b17e118eeb377540f5ee",
+        "build_receipt_sha256": "2e4322bb0ac9c9c6891602a08080df024ba3b54871584b03b901c772ff2c35e7",
+        "test_opt_level": "1",
+        "capture_directory": "p7-39-list-final",
+        "cold_build_observed": false,
+        "linux_CI": false
       }
     }
   ]

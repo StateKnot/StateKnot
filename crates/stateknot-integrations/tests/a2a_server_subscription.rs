@@ -949,8 +949,12 @@ async fn assert_retirement_overload(binding: Binding, mut response: Response) {
             let timestamp = value
                 .pointer_mut("/error/details/0/metadata/timestamp")
                 .unwrap();
-            let parsed = chrono::DateTime::parse_from_rfc3339(timestamp.as_str().unwrap()).unwrap();
-            assert_eq!(parsed.offset().local_minus_utc(), 0);
+            let parsed = ::time::OffsetDateTime::parse(
+                timestamp.as_str().unwrap(),
+                &::time::format_description::well_known::Rfc3339,
+            )
+            .unwrap();
+            assert_eq!(parsed.offset().whole_seconds(), 0);
             *timestamp = Value::String("validated-dynamic-UTC-timestamp".to_owned());
             assert_eq!(
                 value,
@@ -1046,9 +1050,13 @@ fn normalize_error_timestamp(error: &mut Value, expected_reason: &str) {
     let metadata = info.get_mut("metadata").unwrap().as_object_mut().unwrap();
     assert_eq!(metadata.len(), 1);
     let timestamp = metadata.get_mut("timestamp").unwrap();
-    let parsed = chrono::DateTime::parse_from_rfc3339(timestamp.as_str().unwrap()).unwrap();
-    assert_eq!(parsed.offset().local_minus_utc(), 0);
-    // The locked SDK generates this single field with Utc::now() separately
+    let parsed = ::time::OffsetDateTime::parse(
+        timestamp.as_str().unwrap(),
+        &::time::format_description::well_known::Rfc3339,
+    )
+    .unwrap();
+    assert_eq!(parsed.offset().whole_seconds(), 0);
+    // The locked SDK generates this single field from its UTC clock separately
     // for each conversion. Every other field remains in the complete equality.
     *timestamp = Value::String("validated-dynamic-UTC-timestamp".to_owned());
 }
