@@ -212,6 +212,56 @@ ORDER BY retired_at, artifact_id, generation;
 [保留 RFC](rfcs/0028-run-retention-and-legal-hold.md#sweep-expired-managed-artifact-publications) ·
 [AWS 精确版本删除](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
 
+### 在 Amazon S3 核验退役发布的对象版本
+
+在受信维护任务中运行原生 Amazon S3 检查器，使用专用的短期只读 STS 会话。
+在获批的桶上授予 ``s3:ListBucketVersions``，并通过 ``s3:prefix`` 条件限制到受管对象
+前缀。在对应对象前缀上授予 ``s3:GetObjectVersion``。从受信部署配置读取存储命名
+空间、桶、原生 AWS Region 和预期的 12 位桶所有者账号。请求超时最多 60 秒。
+[AWS 版本枚举](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html) ·
+[AWS 精确版本读取](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
+从 schema 46 扫描结果选择一条已退役记录，使用其中的租户、Artifact ID、发布代次、
+存储命名空间和确切对象键构造发布标识。构造器会检查受管对象键是否匹配该标识。
+S3 请求应在 PostgreSQL 事务之外执行。
+
+```rust,ignore
+use std::time::Duration;
+use stateknot_artifact_store::{S3ManagedPublication, S3PublicationInspector};
+
+let inspector = S3PublicationInspector::from_env(
+    storage_namespace, bucket, aws_region, expected_bucket_owner, Duration::from_secs(30),
+)?;
+let publication = S3ManagedPublication::new(
+    storage_namespace, &tenant_id, artifact_id, generation, object_key,
+)?;
+let page = inspector.list_versions(&publication, None).await?;
+```
+
+``ListObjectVersions`` 请求将确切的受管对象键用作前缀，并对预期桶所有者签名。
+单页最多接收 64 条对象存储记录和 512 KiB 响应 XML。检查器先对键字段进行 URL
+解码，再比较确切的对象键，并原样保留版本标识。每页仅返回该键的明确对象版本。
+处理完一页后，将返回的游标与发布标识和可信存储配置一并保存。即使读到空页，
+下一轮仍应从头扫描，以发现迟到写入生成的版本。
+[AWS 版本分页](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html)
+
+对账时用 ``observe_version(&publication, version_id)`` 核验已记录的 VersionId。
+检查器先签名查询确切版本的 HEAD。遇到含义不明的 404 时，可对同一版本签名发起
+Range GET 并有界读取错误响应。只有 AWS 明确返回 ``NoSuchVersion``，才能记录该
+版本在查询时缺失。权限错误、通用 404、删除标记和元数据不一致均保持未确认状态。
+归档内容和保留期限由独立归档验证器核验。
+[AWS HEAD 错误行为](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) ·
+[AWS 精确版本读取](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
+只在受信任务中处理版本列表和签名 URL。物理删除须经过独立授权，并核验当前保留
+策略、法律保全、归档和共享引用。上线前，在获批的 AWS 环境中使用同一受管键的多个
+版本和一个不同的当前版本核验只读会话，覆盖桶所有者、分页、明确缺失和拒绝路径。
+会话缺少 `s3:ListBucket` 时，S3 可能对缺失对象键返回 403。对 SSE-KMS 加密对象
+发起精确版本 Range GET 时，还可能需要 KMS 权限。使用实际部署的角色和加密配置
+确认响应行为。
+[AWS HEAD 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) ·
+[AWS GET 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
 ## Remote URL Policy
 
 目前支持 Text、Structured JSON、Inline Bytes 和 External URL Part。External URL
