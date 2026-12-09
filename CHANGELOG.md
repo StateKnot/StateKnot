@@ -12,6 +12,13 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Record durable Artifact archive evidence for an immutable Run archive.
+  Schema 45 binds the same manifest and verified exact S3 versions, and
+  rechecks the source registry, retention policy and legal holds as one
+  PostgreSQL transaction.
+  [Operator guide](docs/artifact-storage.md#record-the-artifact-archive-proof) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#写入-artifact-归档证明).
+
 - Backfill typed Artifact reference receipts from historical PostgreSQL Run
   records. Bounded pages use the original source, scope the continuation to the
   Run and journal boundary, and permit exact retries after a lost acknowledgment.

@@ -5,7 +5,7 @@
 [简体中文](postgresql-roles.zh-CN.md)
 
 `trusted-server-roles-v1` is an executable least-privilege deployment profile for
-the **trusted server-side** PostgreSQL 16/17 provider at schema 44. It separates
+the **trusted server-side** PostgreSQL 16/17 provider at schema 45. It separates
 migration, application runtime and fairness-reservation retention credentials.
 Migration38 extends the complete frame-closure guard with the separately versioned
 published, unconsumed Join stop proof. Migration39 records which terminal Tool
@@ -192,11 +192,12 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 ```
 
 Apply the profile and repeat with `apply=false` to audit the effective grants.
-The writer can connect, resolve the `stateknot` schema, and execute
-`record_run_archive` and `get_run_archive_receipt`. Source backup reads and
-isolated restore credentials are separately provisioned. Use the writer's
-protected libpq service for the receipt command after completing the
-[archive verification and restore procedure](artifact-storage.md#restore-the-verified-bytes).
+The writer can connect and resolve the `stateknot` schema. It can execute
+`record_run_archive`, `get_run_archive_receipt`, `record_run_archive_artifacts`
+and `get_run_archive_artifact_receipt`. The grant is limited to those
+functions. Provision separate credentials for backup reads and the isolated
+restore. Use the writer's protected libpq service after completing the
+[archive verification and restore procedure](artifact-storage.md#record-the-artifact-archive-proof).
 
 ## Executable evidence and limits
 
@@ -206,7 +207,7 @@ Those results do not qualify a later source or schema. The current mandatory
 PostgreSQL 16/17 test creates a unique disposable database and five real LOGIN
 principals, migrates through the non-superuser owner and connects runtime/retention
 with their own credentials (current_user = session_user). Its current definition
-checks exact effective ACLs across all 59 tables and columns, SQLSTATE 42501
+checks exact effective ACLs across all 62 framework tables and their columns, SQLSTATE 42501
 for forbidden operations, PUBLIC/column/grant-option/default drift, SET-only
 membership rejection, atomic apply rollback and denied access to future objects.
 It runs original-failure/child cancellation/settlement accounting, Join

@@ -3,14 +3,19 @@
 
 use std::fmt;
 
+use serde_json::{Value, json};
 use stateknot_core::{ArtifactId, Digest, Timestamp};
-use stateknot_store_postgres::RetiredRunArtifactInventory;
+use stateknot_store_postgres::{
+    RetiredRunArtifactInventory, RetiredRunBackupEvidence, VerifiedRetiredRunArtifactInventory,
+};
 
 use crate::{ArtifactStoreError, ArtifactStoreErrorKind, error::classified};
 
 use super::{S3ArchiveVerifier, S3VersionLocator, now};
 
 const MAX_INVENTORY_OBJECTS: usize = RetiredRunArtifactInventory::MAX_OBJECTS as usize;
+const MAX_ARCHIVE_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BACKUP_EVIDENCE_BYTES: usize = 16 * 1024;
 
 /// The exact locked S3 version assigned to an Artifact in a trusted manifest.
 #[derive(Clone, Eq, PartialEq)]
@@ -129,6 +134,75 @@ impl<'a> VerifiedS3ArtifactInventory<'a> {
     #[must_use]
     pub const fn verified_at(&self) -> Timestamp {
         self.observation.verified_at
+    }
+
+    /// Prepares the Artifact archive receipt proof for the matching native backup.
+    ///
+    /// The trusted workflow supplies the exact authenticated manifest and Run
+    /// evidence used to verify and restore the native dump. That manifest must
+    /// bind the dump, the source inventory, and each verified Artifact version.
+    /// The manifest and Run evidence are limited to 16 MiB and 16 KiB respectively.
+    ///
+    /// # Errors
+    /// Rejects oversized, empty or invalid evidence, or a mismatch between the
+    /// authenticated Run evidence, the restored inventory and this verification.
+    pub fn archive_receipt_proof(
+        &self,
+        restored: &VerifiedRetiredRunArtifactInventory<'_>,
+        authenticated_manifest_bytes: &[u8],
+        authenticated_backup_evidence_bytes: &[u8],
+    ) -> Result<Value, ArtifactStoreError> {
+        if authenticated_manifest_bytes.len() > MAX_ARCHIVE_MANIFEST_BYTES
+            || authenticated_backup_evidence_bytes.len() > MAX_BACKUP_EVIDENCE_BYTES
+        {
+            return Err(classified(ArtifactStoreErrorKind::PolicyDenied));
+        }
+        if authenticated_manifest_bytes
+            .iter()
+            .all(u8::is_ascii_whitespace)
+            || restored.inventory() != self.inventory()
+        {
+            return Err(classified(ArtifactStoreErrorKind::Integrity));
+        }
+        let backup: RetiredRunBackupEvidence =
+            serde_json::from_slice(authenticated_backup_evidence_bytes)
+                .map_err(|_| classified(ArtifactStoreErrorKind::Integrity))?;
+        if &backup != self.inventory().backup_evidence() {
+            return Err(classified(ArtifactStoreErrorKind::Integrity));
+        }
+
+        let inventory_bytes = serde_json_canonicalizer::to_vec(self.inventory())
+            .map_err(|_| classified(ArtifactStoreErrorKind::Integrity))?;
+        let objects: Vec<_> = self
+            .inventory()
+            .objects()
+            .iter()
+            .zip(self.bindings())
+            .map(|(object, binding)| {
+                json!({
+                    "artifact_id": object.artifact_id(),
+                    "byte_length": object.byte_length(),
+                    "content_sha256": object.content_digest(),
+                    "registration_sha256": object.registration_digest(),
+                    "key": binding.key(),
+                    "version_id": binding.version_id(),
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "manifest_sha256": Digest::sha256(authenticated_manifest_bytes),
+            "backup_evidence_sha256": Digest::sha256(authenticated_backup_evidence_bytes),
+            "inventory_sha256": Digest::sha256(inventory_bytes),
+            "bucket": self.bucket(),
+            "bucket_owner": self.expected_bucket_owner(),
+            "kms_key_arn": self.kms_key_arn(),
+            "verified_at": self.verified_at(),
+            "retention_required_until": self.retain_at_least_until(),
+            "retain_until": self.retain_until(),
+            "total_bytes": self.total_bytes(),
+            "objects": objects,
+        }))
     }
 }
 

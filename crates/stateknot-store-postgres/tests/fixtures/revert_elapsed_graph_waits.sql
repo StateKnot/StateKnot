@@ -12,6 +12,11 @@ BEGIN
             RAISE EXCEPTION 'historical fixture contains Artifact publication records';
         END IF;
     END IF;
+    IF to_regclass('stateknot.run_archive_artifact_receipts') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM stateknot.run_archive_artifact_receipts) THEN
+            RAISE EXCEPTION 'historical fixture contains Run Artifact archive receipts';
+        END IF;
+    END IF;
     IF to_regclass('stateknot.run_archive_receipts') IS NOT NULL THEN
         IF EXISTS (SELECT FROM stateknot.run_archive_receipts) THEN
             RAISE EXCEPTION 'historical fixture contains Run archive receipts';
@@ -26,6 +31,13 @@ BEGIN
     END IF;
 END;
 $retention_fixture$;
+DROP TRIGGER IF EXISTS artifact_archive_lineage_before_insert ON stateknot.artifact_parents;
+DROP FUNCTION IF EXISTS stateknot.guard_artifact_archive_lineage_write();
+DROP FUNCTION IF EXISTS stateknot.get_run_archive_artifact_receipt(text,uuid);
+DROP FUNCTION IF EXISTS stateknot.record_run_archive_artifacts(text,uuid,uuid,jsonb);
+DROP FUNCTION IF EXISTS stateknot.validate_run_archive_artifact_objects(text,uuid,jsonb);
+DROP FUNCTION IF EXISTS stateknot.run_archive_artifact_registration_digest(stateknot.artifacts);
+DROP TABLE IF EXISTS stateknot.run_archive_artifact_receipts;
 DROP FUNCTION IF EXISTS stateknot.record_artifact_references(text,uuid,text,uuid,text,bytea,text[],uuid[],bytea[]);
 DROP TABLE IF EXISTS stateknot.artifact_reference_pins, stateknot.artifact_reference_owners;
 DROP TRIGGER IF EXISTS artifact_publication_before_insert ON stateknot.artifacts;
@@ -50,7 +62,7 @@ DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, state
 DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
-DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44);
+DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44, 45);
 
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.

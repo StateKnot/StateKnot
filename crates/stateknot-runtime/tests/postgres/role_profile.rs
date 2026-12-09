@@ -27,6 +27,15 @@ const RETENTION_METADATA: [&str; 3] = [
     "run_legal_holds",
     "run_retirements",
 ];
+const REWIND_ARTIFACT_ARCHIVE: &str = "
+    DROP TRIGGER artifact_archive_lineage_before_insert ON stateknot.artifact_parents;
+    DROP FUNCTION stateknot.guard_artifact_archive_lineage_write();
+    DROP FUNCTION stateknot.get_run_archive_artifact_receipt(text,uuid);
+    DROP FUNCTION stateknot.record_run_archive_artifacts(text,uuid,uuid,jsonb);
+    DROP FUNCTION stateknot.validate_run_archive_artifact_objects(text,uuid,jsonb);
+    DROP FUNCTION stateknot.run_archive_artifact_registration_digest(stateknot.artifacts);
+    DROP TABLE stateknot.run_archive_artifact_receipts;
+    DELETE FROM public._sqlx_migrations WHERE version=45;";
 const REWIND_ARTIFACT_REFERENCES: &str = "
     DROP FUNCTION stateknot.record_artifact_references(text,uuid,text,uuid,text,bytea,text[],uuid[],bytea[]);
     DROP TABLE stateknot.artifact_reference_pins, stateknot.artifact_reference_owners;
@@ -200,7 +209,9 @@ impl Fixture {
 }
 
 async fn denied(pool: &PgPool, sql: &str) {
-    let error = query(sql).execute(pool).await.unwrap_err();
+    let Err(error) = query(sql).execute(pool).await else {
+        panic!("forbidden SQL succeeded for {sql}");
+    };
     assert_eq!(
         error.as_database_error().unwrap().code().as_deref(),
         Some("42501"),
@@ -334,6 +345,12 @@ async fn run_archive_privileges(fixture: &Fixture) {
         )
         .await;
         denied(pool, "SELECT stateknot.record_run_archive('forbidden',NULL::uuid,NULL::uuid,NULL::uuid,NULL::bytea,1,'{}'::jsonb)").await;
+        denied(pool, "SELECT stateknot.record_run_archive_artifacts('forbidden',NULL::uuid,NULL::uuid,'{}'::jsonb)").await;
+        denied(
+            pool,
+            "SELECT stateknot.get_run_archive_artifact_receipt('forbidden',NULL::uuid)",
+        )
+        .await;
     }
     for pool in [
         &fixture.runtime,
@@ -341,12 +358,23 @@ async fn run_archive_privileges(fixture: &Fixture) {
         &fixture.operator,
         &fixture.archive_writer,
     ] {
+        for table in ["run_archive_receipts", "run_archive_artifact_receipts"] {
+            for sql in [
+                format!("SELECT * FROM stateknot.{table} LIMIT 0"),
+                format!("INSERT INTO stateknot.{table} (tenant_id) SELECT 'forbidden' WHERE false"),
+                format!("UPDATE stateknot.{table} SET tenant_id=tenant_id WHERE false"),
+                format!("DELETE FROM stateknot.{table} WHERE false"),
+                format!("TRUNCATE stateknot.{table}"),
+            ] {
+                denied(pool, &sql).await;
+            }
+        }
         for sql in [
-            "SELECT * FROM stateknot.run_archive_receipts LIMIT 0",
-            "INSERT INTO stateknot.run_archive_receipts (tenant_id) SELECT 'forbidden' WHERE false",
-            "UPDATE stateknot.run_archive_receipts SET tenant_id=tenant_id WHERE false",
-            "DELETE FROM stateknot.run_archive_receipts WHERE false",
-            "TRUNCATE stateknot.run_archive_receipts",
+            "SELECT stateknot.guard_artifact_archive_lineage_write()",
+            "SELECT stateknot.validate_run_archive_artifact_objects('forbidden',NULL::uuid,'[]'::jsonb)",
+            r#"SELECT stateknot.run_archive_artifact_registration_digest(
+                jsonb_populate_record(NULL::stateknot.artifacts, '{"tenant_id":"forbidden"}'::jsonb)
+            )"#,
         ] {
             denied(pool, sql).await;
         }
@@ -1871,6 +1899,14 @@ async fn check_archive_receipt(
     .await
     .unwrap();
     assert_eq!(retrieved, recorded);
+    Box::pin(qualify_populated_artifact_archive_upgrade(
+        fixture, &input, operation,
+    ))
+    .await;
+    Box::pin(check_empty_artifact_archive_receipt(
+        fixture, &input, operation,
+    ))
+    .await;
     assert_retention_error(
         put_run_policy(&fixture.operator, tenant_id, operation, 2, Some(0)).await,
         "23505",
@@ -1898,15 +1934,142 @@ async fn check_archive_receipt(
     .await;
     Box::pin(concurrently_disable_archive_policy(fixture, &fresh)).await;
     assert_eq!(input.record(writer, operation).await.unwrap(), recorded);
-    for mutation in [
-        "UPDATE stateknot.run_archive_receipts SET recorded_at=recorded_at WHERE false",
-        "DELETE FROM stateknot.run_archive_receipts WHERE false",
-        "TRUNCATE stateknot.run_archive_receipts",
+    for (mutation, expected) in [
+        (
+            "UPDATE stateknot.run_archive_receipts SET recorded_at=recorded_at WHERE false",
+            "55000",
+        ),
+        (
+            "DELETE FROM stateknot.run_archive_receipts WHERE false",
+            "55000",
+        ),
+        ("TRUNCATE stateknot.run_archive_receipts", "0A000"),
+        (
+            "TRUNCATE stateknot.run_archive_receipts, stateknot.run_archive_artifact_receipts",
+            "55000",
+        ),
     ] {
         let error = query(mutation).execute(&fixture.owner).await.unwrap_err();
         assert_eq!(
             error.as_database_error().unwrap().code().as_deref(),
-            Some("55000")
+            Some(expected),
+            "{mutation}: {error}",
+        );
+    }
+}
+
+async fn qualify_populated_artifact_archive_upgrade(
+    fixture: &Fixture,
+    input: &ArchiveReceiptInput,
+    operation: uuid::Uuid,
+) {
+    let snapshot = || {
+        query_scalar::<_, Value>(
+            "SELECT jsonb_build_array(
+               (SELECT jsonb_agg(jsonb_build_array(version,encode(checksum,'hex'),success)
+                         ORDER BY version) FROM public._sqlx_migrations WHERE version<=44),
+               (SELECT to_jsonb(receipt) FROM stateknot.run_archive_receipts receipt
+                 WHERE tenant_id=$1 AND operation_id=$2))",
+        )
+        .bind(input.tenant_id.as_str())
+        .bind(operation)
+        .fetch_one(&fixture.owner)
+    };
+    let previous = snapshot().await.unwrap();
+    assert_eq!(previous[0].as_array().unwrap().len(), 44);
+    assert!(previous[1].is_object());
+
+    let mut transaction = fixture.owner.begin().await.unwrap();
+    raw_sql(REWIND_ARTIFACT_ARCHIVE)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let version: i64 = query_scalar("SELECT max(version) FROM public._sqlx_migrations")
+        .fetch_one(&mut *transaction)
+        .await
+        .unwrap();
+    assert_eq!(version, 44);
+    transaction.commit().await.unwrap();
+
+    let owner_url = fixture.owner.connect_options().to_url_lossy();
+    for _ in 0..2 {
+        PostgresStore::migrate_database(owner_url.as_str(), options())
+            .await
+            .unwrap();
+    }
+    fixture.profile(true).await.unwrap();
+    fixture.profile(false).await.unwrap();
+    assert_eq!(snapshot().await.unwrap(), previous);
+    let receipts: i64 =
+        query_scalar("SELECT count(*) FROM stateknot.run_archive_artifact_receipts")
+            .fetch_one(&fixture.owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        receipts, 0,
+        "schema 45 must not invent archive verification evidence"
+    );
+}
+
+async fn check_empty_artifact_archive_receipt(
+    fixture: &Fixture,
+    input: &ArchiveReceiptInput,
+    operation: uuid::Uuid,
+) {
+    let proof = json!({
+        "manifest_sha256": input.proof["manifest_sha256"],
+        "backup_evidence_sha256": input.proof["backup_evidence_sha256"],
+        "inventory_sha256": Digest::sha256(b"fixture verified empty Artifact inventory"),
+        "bucket": input.proof["bucket"],
+        "bucket_owner": input.proof["bucket_owner"],
+        "kms_key_arn": input.proof["kms_key_arn"],
+        "verified_at": input.proof["verified_at"],
+        "retention_required_until": input.proof["retention_required_until"],
+        "retain_until": null,
+        "total_bytes": 0,
+        "objects": [],
+    });
+    let writer = &fixture.archive_writer;
+    let record = |proof: &Value| {
+        query_scalar::<_, Value>(
+            "SELECT to_jsonb(receipt) FROM stateknot.record_run_archive_artifacts($1,$2,$3,$4) receipt",
+        )
+        .bind(input.tenant_id.as_str())
+        .bind(*input.run_id.as_uuid())
+        .bind(operation)
+        .bind(proof.clone())
+        .fetch_one(writer)
+    };
+    let (initial, replay) = tokio::join!(record(&proof), record(&proof));
+    let recorded = initial.unwrap();
+    assert_eq!(replay.unwrap(), recorded);
+    assert_eq!(recorded["proof"], proof);
+    assert_eq!(recorded["recorded_by"], fixture.names[4]);
+    assert_eq!(recorded["policy_revision"], 2);
+    let loaded: Value = query_scalar(
+        "SELECT to_jsonb(receipt) FROM stateknot.get_run_archive_artifact_receipt($1,$2) receipt",
+    )
+    .bind(input.tenant_id.as_str())
+    .bind(operation)
+    .fetch_one(writer)
+    .await
+    .unwrap();
+    assert_eq!(loaded, recorded);
+
+    let mut changed = proof;
+    changed["inventory_sha256"] = json!(Digest::sha256(b"different verified inventory"));
+    assert_retention_error(record(&changed).await, "23505");
+    for mutation in [
+        "UPDATE stateknot.run_archive_artifact_receipts SET recorded_at=recorded_at WHERE false",
+        "DELETE FROM stateknot.run_archive_artifact_receipts WHERE false",
+        "TRUNCATE stateknot.run_archive_artifact_receipts",
+    ] {
+        assert_retention_error(
+            query(mutation)
+                .execute(&fixture.owner)
+                .await
+                .map(|_| Value::Null),
+            "55000",
         );
     }
 }
@@ -2263,6 +2426,10 @@ async fn rewind_artifact_reference_receipts(
     transaction: &mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::Postgres>,
 ) {
     // The synthetic sources predate this derived evidence. Keep every owner row.
+    raw_sql(REWIND_ARTIFACT_ARCHIVE)
+        .execute(&mut **transaction)
+        .await
+        .unwrap();
     raw_sql(REWIND_ARTIFACT_REFERENCES)
         .execute(&mut **transaction)
         .await
@@ -2519,7 +2686,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 44);
+    assert_eq!(schema_version, 45);
     store.close().await;
     fixture.cleanup().await;
     emit_role_profile_evidence(schema_version, &version);
@@ -2563,6 +2730,7 @@ fn emit_role_profile_evidence(schema_version: i64, version: &str) {
     evidence["artifact_publication_fencing"] = Value::Bool(true);
     evidence["artifact_publication_populated_schema42_upgrade"] = Value::Bool(true);
     evidence["artifact_reference_receipts"] = Value::Bool(true);
+    evidence["artifact_archive_receipts"] = Value::Bool(true);
     println!("\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={evidence}");
 }
 

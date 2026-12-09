@@ -65,6 +65,20 @@ impl RetiredRunArtifactInventory {
     }
 }
 
+/// Evidence returned after comparing the authentic source inventory with a restored database.
+#[derive(Debug)]
+pub struct VerifiedRetiredRunArtifactInventory<'a> {
+    inventory: &'a RetiredRunArtifactInventory,
+}
+
+impl<'a> VerifiedRetiredRunArtifactInventory<'a> {
+    /// Returns the exact source inventory matched in the restored snapshot.
+    #[must_use]
+    pub const fn inventory(&self) -> &'a RetiredRunArtifactInventory {
+        self.inventory
+    }
+}
+
 /// The expected body and the registry commitment for a tenant-qualified Artifact ID.
 ///
 /// The containing inventory supplies the tenant. The body may be empty.
@@ -94,6 +108,12 @@ impl RetiredRunArtifactObject {
     #[must_use]
     pub const fn content_digest(&self) -> Digest {
         self.content_digest
+    }
+
+    /// Returns the digest of the exact source registry record and private locator.
+    #[must_use]
+    pub const fn registration_digest(&self) -> Digest {
+        self.registration_digest
     }
 }
 
@@ -191,6 +211,27 @@ impl PostgresStore {
             .commit()
             .await
             .map_err(|source| StoreError::database(OPERATION, source))
+    }
+
+    /// Verifies the retired Run and Artifact registry and returns matching restore evidence.
+    ///
+    /// Connect to the isolated database restored from the verified native dump
+    /// and supply the inventory from that dump's authenticated manifest.
+    ///
+    /// # Errors
+    /// Returns the same verification errors as
+    /// [`Self::verify_retired_run_artifact_inventory`].
+    pub async fn verify_retired_run_artifact_inventory_evidence<'a>(
+        &self,
+        expected: &'a RetiredRunArtifactInventory,
+        maximum_records: NonZeroU32,
+        maximum_objects: NonZeroU32,
+    ) -> Result<VerifiedRetiredRunArtifactInventory<'a>, StoreError> {
+        self.verify_retired_run_artifact_inventory(expected, maximum_records, maximum_objects)
+            .await?;
+        Ok(VerifiedRetiredRunArtifactInventory {
+            inventory: expected,
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema-44 trusted-server ACL profiles. Apply and audit use the same grants.
+-- Schema-45 trusted-server ACL profiles. Apply and audit use the same grants.
 -- Execute in one transaction with search_path=pg_catalog (see .psql wrapper).
 DO $profile$
 DECLARE
@@ -26,9 +26,24 @@ DECLARE
         'stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb)'
     )::oid;
     archive_read_routine constant oid := to_regprocedure('stateknot.get_run_archive_receipt(text,uuid)')::oid;
-    archive_writer_routines constant oid[] := ARRAY[archive_record_routine,archive_read_routine];
+    artifact_archive_record constant oid := to_regprocedure(
+        'stateknot.record_run_archive_artifacts(text,uuid,uuid,jsonb)'
+    )::oid;
+    artifact_archive_read constant oid := to_regprocedure(
+        'stateknot.get_run_archive_artifact_receipt(text,uuid)'
+    )::oid;
+    artifact_archive_guard constant oid := to_regprocedure('stateknot.guard_artifact_archive_lineage_write()')::oid;
+    artifact_archive_objects constant oid := to_regprocedure(
+        'stateknot.validate_run_archive_artifact_objects(text,uuid,jsonb)'
+    )::oid;
+    artifact_archive_registration_digest constant oid := to_regprocedure(
+        'stateknot.run_archive_artifact_registration_digest(stateknot.artifacts)'
+    )::oid;
+    archive_writer_routines constant oid[] := ARRAY[
+        archive_record_routine,archive_read_routine,artifact_archive_record,artifact_archive_read
+    ];
     artifact_ledgers constant text[] := ARRAY[
-        'artifact_publications','artifact_reference_owners','artifact_reference_pins'
+        'artifact_publications','artifact_reference_owners','artifact_reference_pins','run_archive_artifact_receipts'
     ];
     protected_tables constant text[] := artifact_ledgers || ARRAY['run_archive_receipts'];
     visibility_routine constant oid := to_regprocedure('stateknot.run_is_retired(text,uuid)')::oid;
@@ -54,7 +69,7 @@ DECLARE
         'outbox_attempt_completions', 'outbox_attempts', 'outbox_deliveries',
         'outbox_destinations', 'pending_node_result_consumptions',
         'pending_node_result_model_bindings', 'pending_node_result_tool_bindings',
-        'pending_node_results', 'root_graph_barriers', 'run_archive_receipts', 'run_attempt_claims', 'run_checkpoints',
+        'pending_node_results', 'root_graph_barriers', 'run_archive_artifact_receipts', 'run_archive_receipts', 'run_attempt_claims', 'run_checkpoints',
         'run_events', 'run_failure_closes', 'run_legal_holds', 'run_quarantines', 'run_retention_policies',
         'run_retirements', 'run_wait_registrations', 'runs',
         'scheduler_fairness_reservations', 'scheduler_fairness_shards',
@@ -154,14 +169,14 @@ BEGIN
         END IF;
     END LOOP;
     IF (SELECT array_agg(version ORDER BY version) FROM public._sqlx_migrations WHERE success)
-       IS DISTINCT FROM ARRAY(SELECT generate_series(1,44)::bigint)
-       OR (SELECT count(*) FROM public._sqlx_migrations) <> 44 THEN
-        RAISE EXCEPTION 'profile requires exact schema version 44';
+       IS DISTINCT FROM ARRAY(SELECT generate_series(1,45)::bigint)
+       OR (SELECT count(*) FROM public._sqlx_migrations) <> 45 THEN
+        RAISE EXCEPTION 'profile requires exact schema version 45';
     END IF;
     SELECT array_agg(relname::text ORDER BY relname COLLATE "C") INTO actual_tables
       FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relkind IN ('r','p','v','m','f','S');
     IF actual_tables IS DISTINCT FROM tables THEN
-        RAISE EXCEPTION 'profile table inventory does not match schema 44';
+        RAISE EXCEPTION 'profile table inventory does not match schema 45';
     END IF;
     IF array_position(operator_routines,NULL::oid) IS NOT NULL
        OR EXISTS (
@@ -172,13 +187,47 @@ BEGIN
     END IF;
     IF NOT EXISTS (
         SELECT FROM pg_class WHERE oid=to_regclass('stateknot.run_archive_receipts') AND relkind='r'
-    ) OR (SELECT count(*) FROM pg_proc WHERE oid=ANY(archive_writer_routines)
+    ) OR (SELECT count(*) FROM pg_proc WHERE oid IN (archive_record_routine,archive_read_routine)
           AND prokind='f' AND prosecdef AND proconfig=ARRAY['search_path=pg_catalog']
           AND prorettype='stateknot.run_archive_receipts'::regtype
           AND proretset=(oid=archive_read_routine)
           AND ((oid=archive_record_routine AND provolatile='v')
                OR (oid=archive_read_routine AND provolatile='s'))) <> 2 THEN
         RAISE EXCEPTION 'profile requires the schema-42 receipt table and exact archive writer functions';
+    END IF;
+    IF NOT EXISTS (
+        SELECT FROM pg_class WHERE oid=to_regclass('stateknot.run_archive_artifact_receipts') AND relkind='r'
+    ) OR (SELECT count(*) FROM pg_proc WHERE oid IN (artifact_archive_record,artifact_archive_read)
+          AND prokind='f' AND prosecdef AND proconfig=ARRAY['search_path=pg_catalog']
+          AND prorettype=to_regtype('stateknot.run_archive_artifact_receipts')
+          AND proretset=(oid=artifact_archive_read)
+          AND ((oid=artifact_archive_record AND provolatile='v')
+               OR (oid=artifact_archive_read AND provolatile='s'))) <> 2
+      OR NOT EXISTS (
+        SELECT FROM pg_proc WHERE oid=artifact_archive_guard
+          AND prokind='f' AND prosecdef AND provolatile='v' AND NOT proretset
+          AND prorettype='trigger'::regtype AND proconfig=ARRAY['search_path=pg_catalog']
+    ) OR NOT EXISTS (
+        SELECT FROM pg_trigger
+        WHERE tgrelid=to_regclass('stateknot.artifact_parents')
+          AND tgname='artifact_archive_lineage_before_insert' AND tgfoid=artifact_archive_guard
+          AND tgtype=7 AND NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgconstraint=0 AND tgqual IS NULL AND tgnargs=0
+    ) OR NOT EXISTS (
+        SELECT FROM pg_trigger
+        WHERE tgrelid=to_regclass('stateknot.run_archive_artifact_receipts')
+          AND tgname='run_archive_artifact_receipts_immutable'
+          AND tgfoid=to_regprocedure('stateknot.reject_run_retention_edit()')
+          -- Statement-level BEFORE UPDATE (16), DELETE (8) and TRUNCATE (32).
+          AND tgtype=58 AND NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgconstraint=0 AND tgqual IS NULL AND tgnargs=0
+    ) OR (SELECT count(*) FROM pg_proc
+          WHERE oid IN (artifact_archive_objects,artifact_archive_registration_digest)
+            AND prokind='f' AND NOT prosecdef AND NOT proretset AND provolatile='s'
+            AND proconfig=ARRAY['search_path=pg_catalog']
+            AND ((oid=artifact_archive_objects AND prorettype='numeric'::regtype)
+              OR (oid=artifact_archive_registration_digest AND prorettype='bytea'::regtype))) <> 2 THEN
+        RAISE EXCEPTION 'profile requires the schema-45 Artifact archive receipt table, functions and lineage guard';
     END IF;
     IF NOT EXISTS (
         SELECT FROM pg_proc WHERE oid=visibility_routine AND prokind='f'
@@ -238,7 +287,8 @@ BEGIN
              AND (proowner<>owner_id
                   OR (prosecdef AND oid<>visibility_routine
                       AND NOT oid=ANY(operator_routines) AND NOT oid=ANY(archive_writer_routines)
-                      AND NOT oid=ANY(publication_definers) AND oid<>reference_recorder))
+                      AND NOT oid=ANY(publication_definers) AND oid<>reference_recorder
+                      AND oid<>artifact_archive_guard))
        ) THEN
         RAISE EXCEPTION 'profile requires owner-controlled objects and only allowlisted definer functions';
     END IF;
@@ -296,8 +346,9 @@ BEGIN
         restricted_id := coalesce(archive_writer_id,operator_id);
         restricted_routines := CASE WHEN archive_writer_id IS NOT NULL
                                     THEN archive_writer_routines ELSE operator_routines END;
+        -- Recognize an archive writer provisioned before schema 45 as well.
         other_restricted_routines := CASE WHEN archive_writer_id IS NOT NULL
-                                          THEN operator_routines ELSE archive_writer_routines END;
+            THEN operator_routines ELSE ARRAY[archive_record_routine,archive_read_routine] END;
         -- Refuse to repurpose an existing restricted LOGIN. Inspect its direct
         -- routine suite so PUBLIC drift still runs through the normal audit.
         IF (SELECT count(*) FROM pg_proc p WHERE p.oid=ANY(other_restricted_routines)
@@ -464,12 +515,20 @@ BEGIN
           AND (acl.grantee=0 OR acl.privilege_type<>'SELECT' OR acl.is_grantable)
     ) OR EXISTS (
         SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',owner_id))) acl
-        WHERE p.oid IN (publication_reserve,publication_guard,publication_commit,publication_lock,reference_recorder)
+        WHERE p.oid IN (publication_reserve,publication_guard,publication_commit,publication_lock,
+                        reference_recorder,artifact_archive_guard,artifact_archive_objects,
+                        artifact_archive_registration_digest)
           AND acl.grantee<>owner_id
           AND NOT (p.oid IN (publication_reserve,reference_recorder) AND acl.grantee=runtime_id
                    AND NOT acl.is_grantable)
+    ) OR EXISTS (
+        SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',owner_id))) acl
+        WHERE p.oid IN (artifact_archive_record,artifact_archive_read)
+          AND acl.grantee<>owner_id
+          AND (acl.grantee=0 OR acl.is_grantable
+               OR (archive_writer_id IS NOT NULL AND acl.grantee<>archive_writer_id))
     ) THEN
-        RAISE EXCEPTION 'unexpected direct privilege on the Artifact publication or reference receipt boundary';
+        RAISE EXCEPTION 'unexpected direct privilege on the Artifact publication or receipt boundary';
     END IF;
 END
 $profile$;
