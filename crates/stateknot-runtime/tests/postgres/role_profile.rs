@@ -470,7 +470,7 @@ async fn qualify_artifact_reference_receipts(fixture: &Fixture) {
     assert_eq!(
         conflict
             .as_database_error()
-            .and_then(|error| error.code())
+            .and_then(sqlx_core::error::DatabaseError::code)
             .as_deref(),
         Some("23505"),
     );

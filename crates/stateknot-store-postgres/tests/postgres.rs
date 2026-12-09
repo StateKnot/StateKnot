@@ -17529,24 +17529,10 @@ async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_eviden
         Err(StoreError::AgentAdmissionConflict)
     ));
 
-    let administration = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
-        .await
-        .unwrap();
-    assert_artifact_references(
-        &administration,
-        &tenant_id,
-        run_id,
-        (
-            "agent_admission",
-            *run_id.as_uuid(),
-            0,
-            stored.admission().digest(),
-        ),
-        &[],
-    )
-    .await;
+    let administration = artifact_reference_test_pool().await;
+    let digest = stored.admission().digest();
+    let owner = ("agent_admission", *run_id.as_uuid(), 0, digest);
+    assert_artifact_references(&administration, &tenant_id, run_id, owner, &[]).await;
     query(
         "UPDATE stateknot.agent_admissions \
          SET admission_bytes = admission_bytes || convert_to(' ', 'UTF8') \
