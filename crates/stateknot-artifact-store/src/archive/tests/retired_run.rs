@@ -971,9 +971,9 @@ async fn verify_restored_artifact_inventory(
     limit: NonZeroU32,
     authenticated: &AuthenticatedArchive,
 ) -> ArtifactReceiptProofs {
-    let authenticated = serde_json::to_vec(inventory).unwrap();
-    let inventory: RetiredRunArtifactInventory = serde_json::from_slice(&authenticated).unwrap();
-    let mut oversized: Value = serde_json::from_slice(&authenticated).unwrap();
+    let inventory_bytes = serde_json::to_vec(inventory).unwrap();
+    let inventory: RetiredRunArtifactInventory = serde_json::from_slice(&inventory_bytes).unwrap();
+    let mut oversized: Value = serde_json::from_slice(&inventory_bytes).unwrap();
     let record = oversized["objects"][0].clone();
     let count = usize::try_from(RetiredRunArtifactInventory::MAX_OBJECTS).unwrap() + 1;
     oversized["objects"] = Value::Array(vec![record; count]);
