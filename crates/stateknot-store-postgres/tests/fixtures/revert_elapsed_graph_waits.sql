@@ -45,6 +45,9 @@ DROP TRIGGER IF EXISTS artifact_publication_after_insert ON stateknot.artifacts;
 DROP FUNCTION IF EXISTS stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid);
 DROP FUNCTION IF EXISTS stateknot.guard_artifact_publication_insert();
 DROP FUNCTION IF EXISTS stateknot.commit_artifact_publication_insert();
+DROP FUNCTION IF EXISTS stateknot.retire_expired_artifact_publications(text,text,integer);
+DROP FUNCTION IF EXISTS stateknot.list_retired_artifact_publications(text,text,timestamptz,uuid,uuid,integer);
+DROP FUNCTION IF EXISTS stateknot.validate_artifact_publication_sweep_scope(text,text,integer);
 DROP FUNCTION IF EXISTS stateknot.lock_artifact_publication_tenant(text);
 DROP TABLE IF EXISTS stateknot.artifact_publications;
 DROP FUNCTION IF EXISTS stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb);
@@ -62,7 +65,7 @@ DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, state
 DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
-DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44, 45);
+DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44, 45, 46);
 
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.

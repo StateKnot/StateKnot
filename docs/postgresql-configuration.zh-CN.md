@@ -81,10 +81,12 @@ SQLx 会重新执行已回滚的迁移，或跳过已提交的迁移。随后 St
 核对一个已知 Run 的最后一条 journal 记录后再切换流量。一旦 schema 39 恢复写入，
 还原旧备份会丢失之后写入的数据，包括工具计费凭据。要保留这些写入，应向前修复。
 
-## 部署用于 Run 保留与 Artifact 的 schema 45
+<a id="部署用于-run-保留与-artifact-的-schema-45"></a>
+
+## 部署用于 Run 保留与 Artifact 的 schema 46
 
 升级前验证包含实际数据的部署备份，并排空所有写入端。使用独立迁移凭证，通过
-schema 45 provider 的 `PostgresStore::migrate_database` 应用待执行的迁移，包括
+schema 46 provider 的 `PostgresStore::migrate_database` 应用待执行的迁移，包括
 旧库上的 schema 40。应用并审计匹配的运行时角色配置。启用 Run 保留
 操作时，同样应用并审计独立的操作角色。需要登记归档回执时，配置专用的
 [归档回执账号](postgresql-roles.zh-CN.md#run-归档回执账号)。恢复流量前，使用运行时凭证连接数据库，
@@ -99,7 +101,10 @@ schema 43 新增 Artifact 发布账本并保护受管登记。启用受管发布
 [版本化对象存储要求](artifact-storage.zh-CN.md#在已启用版本控制的后端使用受管发布)。
 schema 44 新增类型化引用回执和反向查询索引。schema 45 增加持久化 Artifact 归档证明，
 并让父对象写入和登记范围的核验共用租户发布锁。先在隔离的非空 schema 44 恢复库验证
-升级，核对原迁移摘要和已有 Run、Artifact 及归档回执。恢复写入前应用并审计角色配置。
+当时的升级，核对原迁移摘要和已有 Run、Artifact 及归档回执。schema 46 增加到期与退役
+发布代次索引，以及可选的 [发布巡检账号](postgresql-roles.zh-CN.md#artifact-发布巡检账号)。
+在隔离的非空 schema 45 恢复库验证升级，核对巡检能按批次退役过期且未提交的代次，
+以及受管发布端以符合条件的原请求重试时可登记新代次。恢复写入前应用并审计 schema 46 的角色配置。
 用新版 Store 验证类型化引用和一份 Artifact 归档证明。将新证明表纳入后续备份。历史记录缺少回执时，覆盖状态未知。
 
 ## 用退役 Run 验证 PostgreSQL 备份

@@ -5,7 +5,7 @@
 [简体中文](postgresql-roles.zh-CN.md)
 
 `trusted-server-roles-v1` is an executable least-privilege deployment profile for
-the **trusted server-side** PostgreSQL 16/17 provider at schema 45. It separates
+the **trusted server-side** PostgreSQL 16/17 provider at schema 46. It separates
 migration, application runtime and fairness-reservation retention credentials.
 Migration38 extends the complete frame-closure guard with the separately versioned
 published, unconsumed Join stop proof. Migration39 records which terminal Tool
@@ -122,8 +122,8 @@ timeout: investigate contention and retry the whole deployment step if it fails.
 - New tables/functions receive no automatic runtime privilege. Additional columns
   on existing tables inherit table-level SELECT/INSERT, but never UPDATE. New
   migrations require a reviewed version-specific allowlist, migration, apply,
-  audit and functional smoke tests before the new application starts. Schema
-  42 is checked here; migration checksums are checked by the pinned provider.
+  audit and functional smoke tests before the new application starts. This
+  profile checks schema 46; migration checksums are checked by the pinned provider.
 - Reapplication is idempotent and is tested against populated durable histories.
   A read-only audit detects drift without silently fixing it; apply is a
   deliberate administrative change. Unrelated schema privilege drift is rejected
@@ -199,12 +199,40 @@ functions. Provision separate credentials for backup reads and the isolated
 restore. Use the writer's protected libpq service after completing the
 [archive verification and restore procedure](artifact-storage.md#record-the-artifact-archive-proof).
 
+## Artifact publication sweep
+
+Provision a dedicated standalone `NOINHERIT` LOGIN for the sweep. Apply the
+base profile first, followed by any optional Run retention and archive writer
+profiles. Apply the sweep profile with the migration credential.
+
+```sh
+PGSERVICE=stateknot_migration psql -X --no-password \
+  --set=runtime_role=stateknot_runtime --set=retention_role=stateknot_retention \
+  --set=operator_role=stateknot_run_retention --set=archive_writer_role=stateknot_run_archive \
+  --set=artifact_sweep_role=stateknot_artifact_sweep --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/artifact-publication-sweep.psql
+```
+
+Supply `operator_role` and `archive_writer_role` only for profiles already
+configured. Repeat with `apply=false`. Once the sweep role is configured,
+pass its name as `artifact_sweep_role` when applying or auditing the base,
+retention operator, or archive writer profile. The sweep audit resolves the
+grant against that explicit identity.
+
+The sweep login can connect, use the `stateknot` schema, and execute only
+`retire_expired_artifact_publications` and `list_retired_artifact_publications`
+among application routines. It receives no table privileges, no usage of the
+`public` schema, and no grant options. The trusted deployment must authorize
+the tenant and storage namespace for each call. Use the dedicated credential
+in the [bounded publication sweep](artifact-storage.md#sweep-expired-managed-publications).
+Provider inventory and deletion require their own credential and approval.
+
 ## Executable evidence and limits
 
 The historical schema33 role qualification covered its 52-table profile; see the
 [original whole-frame record](qualification/experimental-whole-frames-2026-10-10.md).
 Those results do not qualify a later source or schema. The current mandatory
-PostgreSQL 16/17 test creates a unique disposable database and five real LOGIN
+PostgreSQL 16/17 test creates a unique disposable database and six real LOGIN
 principals, migrates through the non-superuser owner and connects runtime/retention
 with their own credentials (current_user = session_user). Its current definition
 checks exact effective ACLs across all 62 framework tables and their columns, SQLSTATE 42501

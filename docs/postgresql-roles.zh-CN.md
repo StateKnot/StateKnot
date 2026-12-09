@@ -4,7 +4,7 @@
 
 [English](postgresql-roles.md)
 
-`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 45 的可执行最小权限
+`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 46 的可执行最小权限
 部署配置，分离迁移、服务端运行时和公平调度预留记录清理账号。它**不构成不可信
 Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新控制面投影。不得向
 用户、Tool、插件或远程 Worker 分发数据库凭证。RFC-0003 的 Worker 专用过程/服务
@@ -94,7 +94,7 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 
 - 新表、函数不会自动得到运行时授权；已有表新增列会继承表级 SELECT/INSERT，但
   不会自动得到 UPDATE。新迁移必须配套审核版本化白名单，再依次
-  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 45，迁移校验和
+  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 46，迁移校验和
   由固定版本的 provider 验证。
 - 重复应用幂等，并在已有持久化历史的数据上验证。只读审计只报告漂移，修复必须显式
   应用；其他 Schema 的异常创建权限会让操作回滚，不会被广泛撤销。
@@ -157,12 +157,37 @@ Schema，并执行 `record_run_archive`、`get_run_archive_receipt`、
 备份读取与隔离恢复分别配置凭证。完成归档校验和隔离恢复后，用归档写入账号的受限
 libpq 服务登记证明。 [Artifact 归档证明流程](artifact-storage.zh-CN.md#写入-artifact-归档证明)
 
+## Artifact 发布巡检账号
+
+为发布巡检配置独立的 `NOINHERIT` LOGIN。先应用基础角色配置，并按部署需要
+应用保留操作和归档回执配置。使用迁移账号应用巡检配置。
+
+```sh
+PGSERVICE=stateknot_migration psql -X --no-password \
+  --set=runtime_role=stateknot_runtime --set=retention_role=stateknot_retention \
+  --set=operator_role=stateknot_run_retention --set=archive_writer_role=stateknot_run_archive \
+  --set=artifact_sweep_role=stateknot_artifact_sweep --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/artifact-publication-sweep.psql
+```
+
+保留操作和归档回执配置已应用时，传入相应的 `operator_role` 和
+`archive_writer_role`。随后使用 `apply=false` 审计。应用巡检角色配置后，
+重新应用或审计基础、保留操作及归档回执配置时，传入 `artifact_sweep_role`，
+使审计能够核对巡检授权的实际接收账号。
+
+巡检账号可连接数据库并使用 `stateknot` Schema。可执行的应用函数限于
+`retire_expired_artifact_publications` 和 `list_retired_artifact_publications`。
+该角色无表权限、`public` Schema 使用权限或转授权权限。部署方应在每次调用前
+授权对应的租户和存储命名空间。用该专用账号执行
+[有界发布巡检](artifact-storage.zh-CN.md#扫描已过期的受管发布)。
+盘点或删除对象仍需独立的对象存储凭证和授权。
+
 ## 验证与边界
 
 历史 schema33 角色资格覆盖当时的52表配置，见
 [原 whole-frame 记录](qualification/experimental-whole-frames-2026-10-10.zh-CN.md)；
 这些结果不转授后续源码或 schema。当前强制 PostgreSQL 16/17 测试创建唯一可丢弃
-数据库及五个真实 LOGIN 身份，使用非超级用户迁移，通过各自凭证连接运行时/清理
+数据库及六个真实 LOGIN 身份，使用非超级用户迁移，通过各自凭证连接运行时/清理
 账号，验证 current_user = session_user。当前测试定义遍历 62 张框架表及其列的有效权限，
 并断言禁止操作准确返回 SQLSTATE 42501；覆盖
 PUBLIC/列/转授权/默认权限漂移、SET-only 成员关系拒绝、配置整体回滚及未来对象

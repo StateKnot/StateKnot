@@ -1,13 +1,16 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema 45. Run as the dedicated migration owner after applying trusted-role-profile.psql.
+-- Schema 46. Run as the dedicated migration owner after applying trusted-role-profile.psql.
 -- Supply runtime_role, retention_role, archive_writer_role, and apply.
--- If the retention operator profile has been applied, supply operator_role to
--- audit it in the same transaction.
+-- Supply the configured operator_role and artifact_sweep_role to audit them as well.
 \set ON_ERROR_STOP on
 \if :{?operator_role}
 \else
 \set operator_role ''
+\endif
+\if :{?artifact_sweep_role}
+\else
+\set artifact_sweep_role ''
 \endif
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -17,6 +20,8 @@ SELECT set_config('stateknot.profile_runtime', :'runtime_role', true),
        set_config('stateknot.profile_retention', :'retention_role', true),
        set_config('stateknot.profile_operator', :'operator_role', true),
        set_config('stateknot.profile_archive_writer', :'archive_writer_role', true),
+       set_config('stateknot.profile_artifact_sweep', :'artifact_sweep_role', true),
+       set_config('stateknot.profile_target', 'archive_writer', true),
        set_config('stateknot.profile_archive_writer_required', 'true', true),
        set_config('stateknot.profile_apply', :'apply', true);
 \ir trusted-role-profile.sql

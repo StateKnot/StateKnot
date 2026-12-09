@@ -20,6 +20,9 @@ use stateknot_store_postgres::{
 };
 use std::num::NonZeroU32;
 
+#[path = "role_profile/artifact_publication_sweep.rs"]
+mod artifact_publication_sweep;
+
 const PROFILE: &str =
     include_str!("../../../stateknot-store-postgres/ops/trusted-role-profile.sql");
 const RETENTION_METADATA: [&str; 3] = [
@@ -58,7 +61,8 @@ struct Fixture {
     retention: PgPool,
     operator: PgPool,
     archive_writer: PgPool,
-    names: [String; 5],
+    artifact_sweep: PgPool,
+    names: [String; 6],
     database: String,
     runtime_url: String,
     retention_url: String,
@@ -114,6 +118,7 @@ impl Fixture {
             format!("sk_retention_{suffix}"),
             format!("sk_operator_{suffix}"),
             format!("sk_archiver_{suffix}"),
+            format!("sk_sweep_{suffix}"),
         ];
         let database = format!("sk_roles_{suffix}");
         for name in &names {
@@ -146,6 +151,7 @@ impl Fixture {
             retention: pool(retention_options).await,
             operator: pool(role_options(&names[3])).await,
             archive_writer: pool(role_options(&names[4])).await,
+            artifact_sweep: pool(role_options(&names[5])).await,
             names,
             database,
             runtime_url,
@@ -156,34 +162,62 @@ impl Fixture {
     }
 
     async fn profile(&self, apply: bool) -> Result<(), sqlx_core::error::Error> {
-        self.profile_phase(apply, false, false).await?;
-        self.profile_phase(apply, true, false).await?;
-        self.profile_phase(apply, true, true).await
+        let installed = query_scalar::<_, bool>(
+            "SELECT has_function_privilege($1::name,
+                'stateknot.retire_expired_artifact_publications(text,text,integer)', 'EXECUTE')",
+        )
+        .bind(&self.names[5])
+        .fetch_one(&self.owner)
+        .await?;
+        for (phase, target) in ["base", "operator", "archive_writer", "artifact_sweep"]
+            .into_iter()
+            .enumerate()
+        {
+            let restricted_roles = if !apply || installed { 3 } else { phase };
+            self.profile_phase(apply, target, restricted_roles).await?;
+        }
+        Ok(())
     }
 
     async fn profile_phase(
         &self,
         apply: bool,
-        operator: bool,
-        archive_writer: bool,
+        target: &str,
+        restricted_roles: usize,
     ) -> Result<(), sqlx_core::error::Error> {
         let mut tx = self.owner.begin().await?;
         raw_sql("SET LOCAL search_path=pg_catalog; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='30s';")
             .execute(&mut *tx).await?;
-        query("SELECT set_config('stateknot.profile_runtime',$1,true),set_config('stateknot.profile_retention',$2,true),set_config('stateknot.profile_apply',$3,true)")
-            .bind(&self.names[1]).bind(&self.names[2]).bind(apply.to_string()).execute(&mut *tx).await?;
-        if operator {
-            query("SELECT set_config('stateknot.profile_operator',$1,true)")
-                .bind(&self.names[3])
-                .execute(&mut *tx)
-                .await?;
-        }
-        if archive_writer {
-            query("SELECT set_config('stateknot.profile_archive_writer',$1,true)")
-                .bind(&self.names[4])
-                .execute(&mut *tx)
-                .await?;
-        }
+        query(
+            "SELECT set_config('stateknot.profile_runtime',$1,true),
+                    set_config('stateknot.profile_retention',$2,true),
+                    set_config('stateknot.profile_operator',$3,true),
+                    set_config('stateknot.profile_archive_writer',$4,true),
+                    set_config('stateknot.profile_artifact_sweep',$5,true),
+                    set_config('stateknot.profile_apply',$6,true),
+                    set_config('stateknot.profile_target',$7,true)",
+        )
+        .bind(&self.names[1])
+        .bind(&self.names[2])
+        .bind(if restricted_roles >= 1 {
+            &self.names[3]
+        } else {
+            ""
+        })
+        .bind(if restricted_roles >= 2 {
+            &self.names[4]
+        } else {
+            ""
+        })
+        .bind(if restricted_roles >= 3 {
+            &self.names[5]
+        } else {
+            ""
+        })
+        .bind(apply.to_string())
+        .bind(target)
+        .execute(&mut *tx)
+        .await?;
         raw_sql(PROFILE).execute(&mut *tx).await?;
         tx.commit().await
     }
@@ -193,6 +227,7 @@ impl Fixture {
         self.retention.close().await;
         self.operator.close().await;
         self.archive_writer.close().await;
+        self.artifact_sweep.close().await;
         self.owner.close().await;
         query(&format!("DROP DATABASE {}", self.database))
             .execute(&self.admin)
@@ -225,6 +260,7 @@ async fn privilege_rejections(fixture: &Fixture) {
         (&fixture.retention, &fixture.names[2]),
         (&fixture.operator, &fixture.names[3]),
         (&fixture.archive_writer, &fixture.names[4]),
+        (&fixture.artifact_sweep, &fixture.names[5]),
     ] {
         let identity = query_as::<_, (String, String, bool)>(
             "SELECT current_user::text,session_user::text,rolsuper FROM pg_roles WHERE rolname=current_user")
@@ -1980,6 +2016,7 @@ async fn qualify_populated_artifact_archive_upgrade(
     assert!(previous[1].is_object());
 
     let mut transaction = fixture.owner.begin().await.unwrap();
+    artifact_publication_sweep::rewind(&mut transaction).await;
     raw_sql(REWIND_ARTIFACT_ARCHIVE)
         .execute(&mut *transaction)
         .await
@@ -2426,6 +2463,7 @@ async fn rewind_artifact_reference_receipts(
     transaction: &mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::Postgres>,
 ) {
     // The synthetic sources predate this derived evidence. Keep every owner row.
+    artifact_publication_sweep::rewind(transaction).await;
     raw_sql(REWIND_ARTIFACT_ARCHIVE)
         .execute(&mut **transaction)
         .await
@@ -2515,6 +2553,10 @@ async fn qualify_retirement_extensions(
     .await;
     Box::pin(qualify_populated_artifact_reference_upgrade(
         fixture, tenant_id, run_id,
+    ))
+    .await;
+    Box::pin(artifact_publication_sweep::qualify(
+        fixture, store, tenant_id, run_id, event_id,
     ))
     .await;
 }
@@ -2628,6 +2670,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     run_archive_privileges(&fixture).await;
     artifact_publication_privileges(&fixture).await;
     Box::pin(artifact_reference_privileges(&fixture)).await;
+    artifact_publication_sweep::privileges(&fixture).await;
     drift_is_rejected(&fixture).await;
     let store = PostgresStore::connect(&fixture.runtime_url, options())
         .await
@@ -2686,7 +2729,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 45);
+    assert_eq!(schema_version, 46);
     store.close().await;
     fixture.cleanup().await;
     emit_role_profile_evidence(schema_version, &version);
@@ -2731,6 +2774,7 @@ fn emit_role_profile_evidence(schema_version: i64, version: &str) {
     evidence["artifact_publication_populated_schema42_upgrade"] = Value::Bool(true);
     evidence["artifact_reference_receipts"] = Value::Bool(true);
     evidence["artifact_archive_receipts"] = Value::Bool(true);
+    evidence["artifact_publication_sweep"] = Value::Bool(true);
     println!("\nSTATEKNOT_ROLE_PROFILE_EVIDENCE={evidence}");
 }
 

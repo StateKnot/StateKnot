@@ -184,6 +184,34 @@ let artifacts = StateKnotArtifactStore::initialize_managed(
 两个最终前缀都应禁用自动生命周期删除。已过期的代次仍可能收到迟到写入，版本发现和
 独立授权的回收流程需要覆盖这一情况。
 
+### 扫描已过期的受管发布
+
+从 schema 46 起，使用配置了[受管发布扫描权限](postgresql-roles.zh-CN.md#artifact-发布巡检账号)的专用
+PostgreSQL 凭据。每次选择一个已授权的租户和存储命名空间，以 `READ COMMITTED`
+调用函数。单页上限可设为 1 至 64 条。
+
+```sql
+SELECT *
+FROM stateknot.retire_expired_artifact_publications('tenant-a', 'artifacts-v2', 16);
+
+SELECT retired_at, artifact_id, generation, object_key
+FROM stateknot.list_retired_artifact_publications(
+    'tenant-a', 'artifacts-v2', NULL, NULL, NULL, 16
+)
+ORDER BY retired_at, artifact_id, generation;
+```
+
+第一个函数记录并返回已过期且未完成登记的发布代次。按批次提交，每批使用独立事务。
+第二个函数读取已退役代次的持久化记录，也可用于恢复退役提交后响应丢失的结果。
+处理完一页后保存最后一行的三个游标字段，在同一租户和命名空间下继续。
+读到空页时，下一轮使用三个 NULL 游标字段从头开始。定期重新扫描旧键，以便发现迟到写入。
+
+扫描结果用于数据库盘点。授权物理清理前，独立核验当前保留策略、法律保全、归档证据和
+共享引用。使用独立的对象存储凭据核验账户、命名空间绑定和精确对象版本，再决定是否删除。
+两个最终对象前缀都应禁用自动生命周期删除。
+[保留 RFC](rfcs/0028-run-retention-and-legal-hold.md#sweep-expired-managed-artifact-publications) ·
+[AWS 精确版本删除](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
+
 ## Remote URL Policy
 
 目前支持 Text、Structured JSON、Inline Bytes 和 External URL Part。External URL

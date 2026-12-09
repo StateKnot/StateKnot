@@ -247,6 +247,40 @@ original historical proof, including after a later change. Any use during
 physical cleanup must independently recheck the current authority and retention.
 [Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/222)
 
+## Sweep expired managed Artifact publications
+
+Schema 46 lets a dedicated PostgreSQL sweep credential retire expired,
+uncommitted publication generations even when no producer retries. Use
+`retire_expired_artifact_publications(tenant, namespace, limit)` in READ
+COMMITTED. Under the publication tenant lock it samples the database clock
+and marks at most 64 eligible rows at the requested scope. It returns only
+the rows marked by that call. Current reservations before expiry and committed
+generations remain available to the producer.
+
+An exact retry reuses an unexpired current reservation. After retirement the
+same logical identity, registration key and intent reserve a fresh generation
+and physical key. History protects these bindings against conflicting managed
+or legacy writes. The saved key of a retired generation stays in the ledger
+and cannot be used to register that generation.
+
+Use `list_retired_artifact_publications(tenant, namespace, after_retired_at,
+after_artifact, after_generation, limit)` in READ COMMITTED to read a bounded
+page in ascending order of `(retired_at, artifact_id, generation)`. Supply
+three NULL cursor arguments to start. A continuation must match an existing
+row in the same tenant and storage namespace. Save the last processed tuple
+after processing the page. On an empty page, schedule a new sweep from the
+start. After a lost retirement acknowledgement, enumerate durable retired rows
+to recover the observed state.
+
+The sweep credential authorizes these database operations. A delayed provider
+write can create another version at a retired key, so a listing or an empty
+sweep records only what was observed at that time. Before authorizing physical
+cleanup, independently check current retention policy, legal holds, references,
+archive evidence, and provider identity and deletion permissions. Bind any
+authorized action to its exact provider version.
+[Operator procedure](../artifact-storage.md#sweep-expired-managed-publications) ·
+[Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/224)
+
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41
@@ -254,8 +288,10 @@ adds the runtime visibility function. Migration 42 adds the receipt table,
 recorder and exact receipt lookup. Migration 43 adds the Artifact publication
 ledger, reservation function and registry triggers. Migration 44 adds the
 protected owner and pin tables with their source-checking recorder. Migration
-45 adds the durable Artifact archive receipt and the lineage write fence. Restore and
-validate a populated backup before the maintenance window, drain all earlier writers,
+45 adds the durable Artifact archive receipt and the lineage write fence.
+Migration 46 adds the bounded retirement and discovery functions for managed
+publication generations. Restore and validate a populated backup before the
+maintenance window, drain all earlier writers,
 then apply the migrations and matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
 40 writes begin, use a forward repair or a restore procedure that preserves those
@@ -281,6 +317,10 @@ reads while rejecting direct writes to the receipt tables.
 Qualify migration 45 on a populated schema 44 upgrade. Verify same-manifest
 binding, independent archived version reads, exact receipt replay, source
 drift refusal and the archive writer's effective grants on both server majors.
+Qualify migration 46 on a populated schema 45 upgrade on both server majors.
+Test expired, still-current and committed generations, producer and sweep
+interleavings, historical identity conflicts, exact cursor scope, bounded
+pages, lost-ack discovery and the sweep credential's effective permissions.
 Qualify the complete archive and receipt path on live AWS with the approved
 locked object and independent reader. R2 exit also requires reference-aware
 bounded GC, crash recovery, backup compatibility and growth evidence.

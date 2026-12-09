@@ -94,10 +94,12 @@ journal head before switching traffic. Once schema 39 writers have resumed,
 restoring that backup would lose subsequent writes, including Tool charge
 receipts. Use a forward repair to preserve those writes.
 
-## Applying schema 45 for Run retention and Artifacts
+<a id="applying-schema-45-for-run-retention-and-artifacts"></a>
+
+## Applying schema 46 for Run retention and Artifacts
 
 Validate a populated deployment backup and drain all writers before upgrading.
-With the schema 45 provider, run `PostgresStore::migrate_database` using
+With the schema 46 provider, run `PostgresStore::migrate_database` using
 the dedicated migration credential. This applies pending migrations, including
 40 on older databases. Apply and audit the matching runtime role profile. If Run retention
 operations are enabled, apply and audit the separate operator profile as well.
@@ -110,7 +112,12 @@ Schema 44 adds the typed reference receipts and their reverse lookup index.
 Schema 45 adds durable Artifact archive proof and serializes lineage writes
 with the registry check. First verify on an isolated populated schema 44
 restore. Compare migration checksums and existing Run, Artifact and archive
-records. Apply and audit the schema 45 role profiles before resuming writers.
+records. Schema 46 indexes due and retired publication generations and adds
+the optional [publication sweep profile](postgresql-roles.md#artifact-publication-sweep).
+First qualify that migration on a populated schema 45 restore. Check that the
+sweep retires expired, uncommitted generations in bounded batches and that the
+managed writer can register a fresh generation after an eligible retry.
+Apply and audit the schema 46 role profiles before resuming writers.
 Verify a typed reference and one Artifact archive proof with the upgraded
 Store. Include the new evidence table in subsequent backups. A historical record without a receipt has unknown coverage.
 Before resuming traffic, connect with the runtime credential and verify the
