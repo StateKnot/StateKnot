@@ -11500,6 +11500,21 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         )
     };
     let instruction = model_artifact(tenant_id.clone(), ContentTrust::ApplicationControlled);
+    let artifact_id = instruction.identity().artifact_id();
+    store
+        .register_artifact(ArtifactRegistration::new(
+            Digest::sha256(artifact_id.as_uuid().as_bytes()),
+            instruction.clone(),
+            ArtifactStorageLocator::new(
+                "integration-artifacts-v1",
+                format!("objects/{artifact_id}"),
+                Some("version-1".to_owned()),
+                None,
+            )
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
     let foreign = model_artifact(tenant("model-external-reference"), ContentTrust::Untrusted);
     let prior_model = model_artifact(tenant_id.clone(), ContentTrust::Untrusted);
     let prior_tool = tool_invocation_intent(checkpoint.checkpoint(), InvocationId::generate());
@@ -11724,6 +11739,64 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         &[&foreign],
     )
     .await;
+    // The same invocation ID in a different Run independently pins the registered target.
+    let other_run = RunId::generate();
+    let other_checkpoint = Box::pin(start_run_with_checkpoint(
+        &store, &tenant_id, other_run, 910,
+    ))
+    .await;
+    let other_lease = store
+        .claim_lease(&tenant_id, other_run, AttemptId::generate())
+        .await
+        .unwrap();
+    let other_request = ModelRequest::builder(intent.request().limits().clone())
+        .instruction(intent.request().instructions()[0].clone())
+        .build()
+        .unwrap();
+    let other_intent = ModelInvocationIntent::new(
+        pending_activation(other_checkpoint.checkpoint(), &[]),
+        invocation_id,
+        intent.descriptor().clone(),
+        other_request,
+    )
+    .unwrap();
+    store
+        .prepare_model_invocation(
+            worker_append(
+                tenant_id.clone(),
+                other_run,
+                EventId::generate(),
+                JournalExpectation::exact(other_checkpoint.event().head()),
+                other_lease.lease().fence().clone(),
+                911,
+            ),
+            other_intent.clone(),
+        )
+        .await
+        .unwrap();
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        other_run,
+        (
+            "model_intent",
+            *invocation_id.as_uuid(),
+            0,
+            other_intent.intent_digest(),
+        ),
+        &[&instruction],
+    )
+    .await;
+    let owners: i64 = query_scalar(
+        "SELECT count(*) FROM stateknot.artifact_reference_pins
+         WHERE target_tenant_id=$1 AND artifact_id=$2 AND owner_kind='model_intent'",
+    )
+    .bind(tenant_id.as_str())
+    .bind(*artifact_id.as_uuid())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(owners, 2);
     db.close().await;
 
     let mut cursor = None;

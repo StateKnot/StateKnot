@@ -457,6 +457,23 @@ async fn qualify_artifact_reference_receipts(fixture: &Fixture) {
         .unwrap();
     }
 
+    let conflict = query(
+        "SELECT stateknot.record_artifact_references($1,$2,'agent_admission',$2,'0',$3,
+            ARRAY[$1::text],ARRAY[$2::uuid],ARRAY[$3::bytea])",
+    )
+    .bind(&tenant)
+    .bind(run)
+    .bind(&digest)
+    .execute(&fixture.runtime)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        conflict
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("23505"),
+    );
     let counts: (i64, i64) = query_as(
         "SELECT
            (SELECT count(*) FROM stateknot.artifact_reference_owners
