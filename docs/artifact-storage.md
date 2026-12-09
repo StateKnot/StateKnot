@@ -145,6 +145,41 @@ backups. Physical deletion requires separate proof of the complete retained
 reference set, legal holds, backup retention and in-flight publications.
 [R2 retention contract](rfcs/0028-run-retention-and-legal-hold.md#typed-artifact-reference-receipts)
 
+### Backfill a historical Run
+
+Use an authenticated maintenance job with the trusted PostgreSQL runtime
+credential. Select the exact tenant and Run from the authorized maintenance
+scope. Use a schema 44 backup and its matching role profile. Keep concurrent
+jobs small and avoid backfilling busy Runs during their write peak.
+
+```rust,ignore
+let page = postgres
+    .backfill_artifact_reference_receipts(
+        &tenant_id,
+        run_id,
+        saved_cursor.as_ref(),
+        std::num::NonZeroU32::MIN,
+    )
+    .await?;
+let next = page.next_cursor().cloned();
+// Persist next alongside the tenant and Run after the call returns successfully.
+```
+
+Start with `None`, then use the last returned continuation for the same Run.
+Each page visits up to 16 source records or revision headers. The Store
+checks the exact source before writing its typed receipt. A page containing
+only noncommitted revision headers can return zero processed owners. It commits the page
+atomically. If the response is lost, retry the same cursor. The committed
+receipts accept an exact replay without duplicating pins. If the Run's journal
+advances and invalidates the cursor, restart that Run from the beginning.
+A returned continuation means there are more sources to visit. The processed
+count includes already verified receipts.
+
+A finished pass covers the typed owners at the observed Run boundary.
+Keep a failed Run pending if a source cannot be decoded or the receipt differs.
+Application-defined payloads and references from other retained Runs require
+their own coverage. [Retention RFC](rfcs/0028-run-retention-and-legal-hold.md#historical-typed-reference-backfill)
+
 ## Managed publication on a versioned backend
 
 Use `StateKnotArtifactStore::initialize_managed` with a migrated

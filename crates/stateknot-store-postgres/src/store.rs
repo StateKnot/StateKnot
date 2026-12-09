@@ -106,6 +106,12 @@ pub use root_graph_barriers::{
     RootGraphBarrierCommitOutcome, RootGraphBarrierIntent, StoredRootGraphBarrier,
 };
 
+#[path = "artifact_reference_backfill.rs"]
+mod artifact_reference_backfill;
+pub use artifact_reference_backfill::{
+    ArtifactReferenceBackfillCursor, ArtifactReferenceBackfillPage,
+};
+
 #[path = "retired_run_backup.rs"]
 mod retired_run_backup;
 pub use retired_run_backup::{
@@ -20094,7 +20100,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    crate::artifact_references::record_model_intent(transaction, invocation).await
+    crate::artifact_references::record_model_intent(transaction, intent).await
 }
 
 async fn insert_initial_model_invocation_revision(

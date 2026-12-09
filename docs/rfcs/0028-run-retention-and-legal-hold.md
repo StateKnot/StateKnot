@@ -208,6 +208,24 @@ target or a mismatched reference digest leaves that lineage unverified. A
 receipt grants no purging authority.
 [Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/218)
 
+### Historical typed reference backfill
+
+A trusted maintenance job can reconstruct schema 44 receipts for any authorized
+retained Run using the same canonical decoders and recorder as normal Store
+writes. Each transaction takes the existing Run row lock and scans at most
+16 source records or revision headers by their indexed keys. Durable bytes and their redundant
+source metadata must match. An invalid source or conflicting receipt aborts
+the page. Exact retries reuse the complete existing receipt.
+
+The continuation identifies the tenant, Run, journal boundary and visited
+source. A stale or crossed continuation is refused. Persist it after the page
+commits and restart from the beginning when the journal moves. Normal schema 44
+writes still record source and receipt together. Neither page completion nor a
+caller-supplied cursor is a tenant-wide completeness certificate. Any future
+collector must independently account for all retained owners, application
+payloads, legal holds and storage authority.
+[Scope and validation](https://github.com/StateKnot/StateKnot/issues/220)
+
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41

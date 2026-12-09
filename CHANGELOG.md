@@ -12,6 +12,12 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Backfill typed Artifact reference receipts from historical PostgreSQL Run
+  records. Bounded pages use the original source, scope the continuation to the
+  Run and journal boundary, and permit exact retries after a lost acknowledgment.
+  [Operator guide](docs/artifact-storage.md#backfill-a-historical-run) ·
+  [Chinese guide](docs/artifact-storage.zh-CN.md#回填历史-run).
+
 - Record typed Artifact references with Agent admissions, Model requests and
   committed responses, committed Tool results and successful Runs. Schema 44
   retains independent pins for shared targets and distinguishes an explicit

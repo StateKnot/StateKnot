@@ -130,6 +130,36 @@ Tool 结果、成功 Run 时，同步保存其类型化 Artifact 引用。多个
 备份须包括两张回执表。物理删除还需分别核验保留中的完整引用集、法律保留、备份保留和
 发布中的对象。[R2 保留契约](rfcs/0028-run-retention-and-legal-hold.md#typed-artifact-reference-receipts)
 
+### 回填历史 Run
+
+使用具备明确授权范围的维护任务和受信任的 PostgreSQL 运行时凭证。按授权范围指定确切
+租户与 Run。使用 schema 44 的备份和相应角色配置。控制维护任务的并发量，并避开繁忙
+Run 的写入高峰。
+
+```rust,ignore
+let page = postgres
+    .backfill_artifact_reference_receipts(
+        &tenant_id,
+        run_id,
+        saved_cursor.as_ref(),
+        std::num::NonZeroU32::MIN,
+    )
+    .await?;
+let next = page.next_cursor().cloned();
+// 调用成功返回后，将 next 与租户和 Run 一起保存。
+```
+
+首次传入 `None`，后续使用同一 Run 上一次返回的游标。每页最多访问 16 条来源记录或
+修订元数据。Store 核验原始记录后再登记类型化回执。只有未提交修订的页面可返回零条
+已处理来源。整页原子提交。若响应丢失，重试同一游标，
+已提交的回执会按精确内容重放，共享引用不会重复。若 Run 的 Journal 已推进并使游标
+失效，从头重新处理该 Run。返回游标表示仍有来源需要核验。已处理数量包含已经登记且
+再次核验的回执。
+
+一轮回填完成后，只证明本次观测边界内的类型化记录覆盖情况。原始记录无法解码或回执
+冲突时，该 Run 保持待处理。应用自定义载荷与其他仍保留的 Run 需要各自的覆盖证据。
+[保留 RFC](rfcs/0028-run-retention-and-legal-hold.md#historical-typed-reference-backfill)
+
 ## 在已启用版本控制的后端使用受管发布
 
 使用 `StateKnotArtifactStore::initialize_managed`，传入完成迁移的 `PostgresStore`

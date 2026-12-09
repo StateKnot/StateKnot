@@ -13,8 +13,8 @@ use sqlx_core::{query::query, transaction::Transaction};
 use sqlx_postgres::Postgres;
 use stateknot_core::{
     AgentAdmission, AgentResult, ArtifactRef, ContentPart, Digest, Instruction, InstructionContent,
-    ModelInvocation, ModelInvocationState, ModelOutputItem, ModelRequest, ModelResponse, RunId,
-    TenantId, ToolInvocation, ToolInvocationState,
+    ModelInvocation, ModelInvocationIntent, ModelInvocationState, ModelOutputItem, ModelRequest,
+    ModelResponse, RunId, TenantId, ToolInvocation, ToolInvocationState,
 };
 use uuid::Uuid;
 
@@ -156,9 +156,8 @@ pub(crate) async fn record_agent_admission(
 
 pub(crate) async fn record_model_intent(
     transaction: &mut Transaction<'_, Postgres>,
-    invocation: &ModelInvocation,
+    intent: &ModelInvocationIntent,
 ) -> Result<(), StoreError> {
-    let intent = invocation.intent();
     let mut references = ArtifactReferences::default();
     references.add_request(intent.request())?;
     references
