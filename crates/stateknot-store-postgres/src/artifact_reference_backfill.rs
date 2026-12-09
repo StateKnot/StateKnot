@@ -23,7 +23,8 @@ use super::{
     fetch_locked_run_row, load_agent_admission_row, load_model_invocation_revision_row,
     nonnegative_model_invocation_revision, nonnegative_tool_invocation_revision,
     root_graph_barriers, to_database_time, validate_model_invocation_current_projection,
-    verified_tool_revision, verify_model_invocation_anchor, verify_stored_agent_admission,
+    verified_tool_revision_with_scope, verify_model_invocation_anchor,
+    verify_stored_agent_admission,
 };
 
 const MAX_OWNERS_PER_PAGE: u32 = 16;
@@ -380,7 +381,7 @@ async fn record_source(
             artifact_references::record_model_result(transaction, &invocation).await?;
         }
         Source::ToolRevision(id, revision) => {
-            let (_, invocation) = Box::pin(verified_tool_revision(
+            let (_, invocation) = Box::pin(verified_tool_revision_with_scope(
                 transaction,
                 tenant,
                 run_id,

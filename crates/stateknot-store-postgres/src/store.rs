@@ -6020,15 +6020,9 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
         revision: ToolInvocationRevision,
     ) -> Result<(JournalEvent, ToolInvocation), StoreError> {
         let mut transaction = self.begin_repeatable_read("exact tool revision").await?;
-        let (event, invocation) = verified_tool_revision(
-            &mut transaction,
-            tenant_id,
-            run_id,
-            invocation_id,
-            revision,
-            ToolRevisionCheckpointVerification::FullLineage,
-        )
-        .await?;
+        let (event, invocation) =
+            verified_tool_revision(&mut transaction, tenant_id, run_id, invocation_id, revision)
+                .await?;
         transaction
             .commit()
             .await
@@ -14050,6 +14044,24 @@ enum ToolRevisionCheckpointVerification {
 }
 
 async fn verified_tool_revision(
+    transaction: &mut Transaction<'_, Postgres>,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    invocation_id: InvocationId,
+    revision: ToolInvocationRevision,
+) -> Result<(JournalEvent, ToolInvocation), StoreError> {
+    verified_tool_revision_with_scope(
+        transaction,
+        tenant_id,
+        run_id,
+        invocation_id,
+        revision,
+        ToolRevisionCheckpointVerification::FullLineage,
+    )
+    .await
+}
+
+async fn verified_tool_revision_with_scope(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: &TenantId,
     run_id: RunId,
