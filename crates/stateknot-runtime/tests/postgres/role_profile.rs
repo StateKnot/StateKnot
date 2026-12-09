@@ -209,7 +209,9 @@ impl Fixture {
 }
 
 async fn denied(pool: &PgPool, sql: &str) {
-    let error = query(sql).execute(pool).await.unwrap_err();
+    let Err(error) = query(sql).execute(pool).await else {
+        panic!("forbidden SQL succeeded for {sql}");
+    };
     assert_eq!(
         error.as_database_error().unwrap().code().as_deref(),
         Some("42501"),
@@ -370,7 +372,9 @@ async fn run_archive_privileges(fixture: &Fixture) {
         for sql in [
             "SELECT stateknot.guard_artifact_archive_lineage_write()",
             "SELECT stateknot.validate_run_archive_artifact_objects('forbidden',NULL::uuid,'[]'::jsonb)",
-            "SELECT stateknot.run_archive_artifact_registration_digest(NULL::stateknot.artifacts)",
+            r#"SELECT stateknot.run_archive_artifact_registration_digest(
+                jsonb_populate_record(NULL::stateknot.artifacts, '{"tenant_id":"forbidden"}'::jsonb)
+            )"#,
         ] {
             denied(pool, sql).await;
         }
