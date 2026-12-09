@@ -33,10 +33,10 @@ use crate::{ArtifactStoreError, ArtifactStoreErrorKind, error::classified};
 mod inventory;
 pub use inventory::{S3ArchivedArtifactBinding, VerifiedS3ArtifactInventory};
 
-const SIGNATURE_LIFETIME: Duration = Duration::from_secs(60);
+pub(crate) const SIGNATURE_LIFETIME: Duration = Duration::from_secs(60);
 const RETAIN_UNTIL: &str = "x-amz-object-lock-retain-until-date";
 const KMS_KEY_ID: &str = "x-amz-server-side-encryption-aws-kms-key-id";
-const OWNER_HEADER: HeaderName = HeaderName::from_static("x-amz-expected-bucket-owner");
+pub(crate) const OWNER_HEADER: HeaderName = HeaderName::from_static("x-amz-expected-bucket-owner");
 
 #[derive(Clone, Eq, PartialEq)]
 struct S3VersionLocator {
@@ -263,35 +263,14 @@ impl S3ArchiveVerifier {
         maximum_bytes: NonZeroU64,
         timeout: Duration,
     ) -> Result<Self, ArtifactStoreError> {
-        let valid_region = region.len() <= 32
-            && region
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_lowercase)
-            && region.as_bytes().last().is_some_and(u8::is_ascii_digit)
-            && region
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-        if !valid_bucket(bucket)
-            || !valid_region
-            || !valid_account(expected_bucket_owner)
-            || !valid_kms_key(expected_kms_key, region)
+        let expected_owner = native_s3_owner(bucket, region, expected_bucket_owner)?;
+        if !valid_kms_key(expected_kms_key, region)
             || timeout.is_zero()
             || Instant::now().checked_add(timeout).is_none()
         {
             return Err(classified(ArtifactStoreErrorKind::Configuration));
         }
-        let expected_owner = HeaderValue::from_str(expected_bucket_owner)
-            .map_err(|_| classified(ArtifactStoreErrorKind::Configuration))?;
-        let signer = AmazonS3Builder::new()
-            .with_bucket_name(bucket)
-            .with_region(region)
-            .with_access_key_id(session_credential("AWS_ACCESS_KEY_ID")?)
-            .with_secret_access_key(session_credential("AWS_SECRET_ACCESS_KEY")?)
-            .with_token(session_credential("AWS_SESSION_TOKEN")?)
-            .with_virtual_hosted_style_request(false)
-            .build()
-            .map_err(|_| classified(ArtifactStoreErrorKind::Configuration))?;
+        let signer = native_s3_signer(bucket, region)?;
         Ok(Self {
             signer,
             client: archive_http_client_builder()
@@ -452,7 +431,39 @@ impl S3ArchiveVerifier {
     }
 }
 
-fn archive_http_client_builder() -> ClientBuilder {
+pub(crate) fn native_s3_owner(
+    bucket: &str,
+    region: &str,
+    owner: &str,
+) -> Result<HeaderValue, ArtifactStoreError> {
+    let valid_region = region.len() <= 32
+        && region
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        && region.as_bytes().last().is_some_and(u8::is_ascii_digit)
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !valid_bucket(bucket) || !valid_region || !valid_account(owner) {
+        return Err(classified(ArtifactStoreErrorKind::Configuration));
+    }
+    HeaderValue::from_str(owner).map_err(|_| classified(ArtifactStoreErrorKind::Configuration))
+}
+
+pub(crate) fn native_s3_signer(bucket: &str, region: &str) -> Result<AmazonS3, ArtifactStoreError> {
+    AmazonS3Builder::new()
+        .with_bucket_name(bucket)
+        .with_region(region)
+        .with_access_key_id(session_credential("AWS_ACCESS_KEY_ID")?)
+        .with_secret_access_key(session_credential("AWS_SECRET_ACCESS_KEY")?)
+        .with_token(session_credential("AWS_SESSION_TOKEN")?)
+        .with_virtual_hosted_style_request(false)
+        .build()
+        .map_err(|_| classified(ArtifactStoreErrorKind::Configuration))
+}
+
+pub(crate) fn archive_http_client_builder() -> ClientBuilder {
     Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -507,7 +518,10 @@ fn valid_kms_key(key: &str, expected_region: &str) -> bool {
         && key.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, ArtifactStoreError> {
+pub(crate) fn header<'a>(
+    headers: &'a HeaderMap,
+    name: &str,
+) -> Result<Option<&'a str>, ArtifactStoreError> {
     let values = headers.get_all(name);
     let mut values = values.iter();
     let value = values.next();
@@ -638,4 +652,4 @@ fn now() -> Result<Timestamp, ArtifactStoreError> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -93,7 +93,7 @@ async fn serve_archive_once(response: Vec<u8>) -> (String, JoinHandle<String>) {
     (origin, server)
 }
 
-async fn serve_archive_many<const N: usize>(
+pub(crate) async fn serve_archive_many<const N: usize>(
     responses: [Vec<u8>; N],
 ) -> (String, JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -148,7 +148,7 @@ fn loopback_verifier(origin: &str, maximum_bytes: NonZeroU64) -> S3ArchiveVerifi
     }
 }
 
-async fn archive_request<T>(mut server: JoinHandle<T>) -> T {
+pub(crate) async fn archive_request<T>(mut server: JoinHandle<T>) -> T {
     if let Ok(request) = timeout(TEST_TIMEOUT, &mut server).await {
         return request.unwrap();
     }
@@ -157,7 +157,7 @@ async fn archive_request<T>(mut server: JoinHandle<T>) -> T {
     panic!("archive verifier did not reach the loopback server");
 }
 
-fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn request_header<'a>(request: &'a str, name: &str) -> Option<&'a str> {
     request
         .lines()
         .filter_map(|line| line.split_once(':'))

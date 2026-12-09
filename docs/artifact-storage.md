@@ -247,6 +247,70 @@ automated lifecycle deletion disabled on both final object prefixes.
 [Retention RFC](rfcs/0028-run-retention-and-legal-hold.md#sweep-expired-managed-artifact-publications) ·
 [AWS exact-version deletion](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
 
+### Inspect retired publication versions on Amazon S3
+
+Use the native Amazon S3 inspector from a trusted maintenance job. Give it a
+short-lived STS session dedicated to read-only inspection. Grant
+``s3:ListBucketVersions`` on the approved bucket with an ``s3:prefix`` condition for
+the managed object prefix, and ``s3:GetObjectVersion`` on the scoped managed
+objects. Obtain the storage namespace, bucket, native AWS region and expected
+12-digit bucket owner from trusted deployment configuration. Use a request
+timeout of at most 60 seconds.
+[AWS version listing](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html) ·
+[AWS exact-version reads](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
+Construct a publication from the tenant, Artifact ID, generation, namespace
+and exact object key of one retired row returned by the schema 46 sweep query.
+The constructor checks that the managed key matches that identity. Keep S3
+requests outside the PostgreSQL transaction.
+
+```rust,ignore
+use std::time::Duration;
+use stateknot_artifact_store::{S3ManagedPublication, S3PublicationInspector};
+
+let inspector = S3PublicationInspector::from_env(
+    storage_namespace, bucket, aws_region, expected_bucket_owner, Duration::from_secs(30),
+)?;
+let publication = S3ManagedPublication::new(
+    storage_namespace, &tenant_id, artifact_id, generation, object_key,
+)?;
+let page = inspector.list_versions(&publication, None).await?;
+```
+
+A request signs the exact managed key as the ``ListObjectVersions`` prefix and
+binds the expected bucket owner. Each page accepts at most 64 provider rows
+and 512 KiB of response XML. The inspector decodes URL-encoded key fields
+before matching the exact key and keeps version identifiers opaque. The page
+contains concrete object versions for that key. Keep any returned continuation
+with the associated publication and trusted storage configuration. Save it
+after the page is processed. Start a later sweep from the beginning, including
+after an empty page, to discover versions created by delayed writes.
+[AWS version pagination](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html)
+
+When reconciling a previously recorded VersionId, call
+``observe_version(&publication, version_id)``. The inspector signs an exact
+version HEAD request. After an ambiguous 404 it can issue a signed Range GET
+for that same version to read a bounded error body. An explicit native
+``NoSuchVersion`` is required for an absence observation. Permission errors,
+generic 404s, delete markers and inconsistent metadata leave the result
+unresolved. Treat an observation as evidence about that one version at the
+time of the request. The separate archive verifier checks backup bytes and
+retention.
+[AWS HEAD error behavior](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) ·
+[AWS exact-version reads](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
+Keep listings and signed URLs inside the trusted job. Physical cleanup
+requires independent authorization and current retention policy, legal hold,
+archive and shared-reference checks. Before production adoption, qualify the
+read-only STS session against an approved AWS fixture with several versions of
+one managed key and a separate current version. Verify the exact owner,
+pagination, explicit missing-version response and denial paths.
+S3 can return 403 for a missing key when the session lacks `s3:ListBucket`.
+An exact Range GET on an SSE-KMS object can also require KMS permissions.
+Confirm the behavior with the deployed role and encryption configuration.
+[AWS HEAD permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) ·
+[AWS GET permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+
 ## Remote URL policy
 
 Text, structured JSON, inline bytes, and external URL parts are supported.

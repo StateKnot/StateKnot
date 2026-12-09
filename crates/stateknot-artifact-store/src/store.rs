@@ -1469,7 +1469,7 @@ fn digest_from_hasher(hasher: Sha256) -> Digest {
     Digest::from_sha256(bytes)
 }
 
-fn hex_digest(digest: Digest) -> String {
+pub(crate) fn hex_digest(digest: Digest) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(Digest::SHA256_LEN * 2);
     for byte in digest.as_bytes() {

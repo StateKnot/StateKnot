@@ -281,6 +281,33 @@ authorized action to its exact provider version.
 [Operator procedure](../artifact-storage.md#sweep-expired-managed-publications) ·
 [Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/224)
 
+### Observe versions of a retired publication
+
+Use a separate native AWS STS session to inspect the configured bucket for one
+retired schema 46 generation. Bind the storage namespace, exact managed key,
+native region and expected bucket owner. The managed key embeds the tenant
+digest, logical Artifact ID and generation. The inspector checks all three
+against the selected PostgreSQL row before sending a request.
+
+``ListObjectVersions`` uses the managed key as a signed prefix. Each response
+page accepts at most 64 provider rows and 512 KiB of XML. The returned entries
+are concrete object versions whose decoded keys match the exact managed key.
+A continuation carries both S3 markers and is scoped to the publication and
+its configured storage binding. Complete each bounded sweep by saving the next
+cursor after processing the preceding page. Restart later from the beginning
+to find a delayed write.
+
+An exact-version observation uses signed HEAD and, on an ambiguous 404, a
+bounded Range GET for the same VersionId. Treat only an explicit native
+``NoSuchVersion`` as evidence of absence for that version at the observation
+time. Permission failures, malformed responses, delete markers and ambiguous
+errors leave the observation unresolved. A separate authorization rechecks
+retention and references before any physical cleanup.
+[Inspector procedure](../artifact-storage.md#inspect-retired-publication-versions-on-amazon-s3) ·
+[AWS version listing](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html) ·
+[AWS exact-version reads](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
+[Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/226)
+
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41
@@ -321,6 +348,10 @@ Qualify migration 46 on a populated schema 45 upgrade on both server majors.
 Test expired, still-current and committed generations, producer and sweep
 interleavings, historical identity conflicts, exact cursor scope, bounded
 pages, lost-ack discovery and the sweep credential's effective permissions.
+Qualify native S3 publication inspection against an approved live bucket.
+Verify a paginated retired key, explicit old-version reads when a different
+version is current, a late write after an empty sweep, and missing-version,
+owner-mismatch and permission-denial responses.
 Qualify the complete archive and receipt path on live AWS with the approved
 locked object and independent reader. R2 exit also requires reference-aware
 bounded GC, crash recovery, backup compatibility and growth evidence.
