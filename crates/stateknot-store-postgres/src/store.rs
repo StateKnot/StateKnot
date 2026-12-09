@@ -116,7 +116,7 @@ pub use artifact_reference_backfill::{
 mod retired_run_backup;
 pub use retired_run_backup::{
     RetiredRunArtifactInventory, RetiredRunArtifactObject, RetiredRunBackupEvidence,
-    RetiredRunBackupSnapshot,
+    RetiredRunBackupSnapshot, VerifiedRetiredRunArtifactInventory,
 };
 
 #[path = "scoped_checkpoints.rs"]
@@ -566,6 +566,15 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            45,
+            Cow::Borrowed("Run archive Artifact receipts"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0045_run_archive_artifact_receipts.sql"
+            )),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -849,6 +858,38 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
           AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
           AND prorettype = 'pg_catalog.void'::pg_catalog.regtype
           AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = to_regclass('stateknot.run_archive_artifact_receipts') AND relkind = 'r'
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.record_run_archive_artifacts(text,uuid,uuid,jsonb)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = to_regtype('stateknot.run_archive_artifact_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.get_run_archive_artifact_receipt(text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 's' AND proretset
+          AND prorettype = to_regtype('stateknot.run_archive_artifact_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid = to_regclass('stateknot.artifact_parents')
+          AND tgname = 'artifact_archive_lineage_before_insert'
+          AND NOT tgisinternal AND tgenabled IN ('O','A') AND tgtype = 7
+          AND tgfoid = to_regprocedure('stateknot.guard_artifact_archive_lineage_write()')
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid = to_regclass('stateknot.run_archive_artifact_receipts')
+          AND tgname = 'run_archive_artifact_receipts_immutable'
+          AND NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
    )
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL

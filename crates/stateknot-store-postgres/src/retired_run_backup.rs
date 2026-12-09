@@ -10,7 +10,9 @@ use super::*;
 
 #[path = "retired_run_backup/artifacts.rs"]
 mod artifacts;
-pub use artifacts::{RetiredRunArtifactInventory, RetiredRunArtifactObject};
+pub use artifacts::{
+    RetiredRunArtifactInventory, RetiredRunArtifactObject, VerifiedRetiredRunArtifactInventory,
+};
 
 #[path = "retired_run_backup/history.rs"]
 mod history;

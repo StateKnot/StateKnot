@@ -226,13 +226,35 @@ collector must independently account for all retained owners, application
 payloads, legal holds and storage authority.
 [Scope and validation](https://github.com/StateKnot/StateKnot/issues/220)
 
+## Durable Artifact archive proof
+
+Schema 45 adds one immutable receipt for the Artifact portion of a verified Run
+archive. It binds the parent archive operation and the same authenticated
+manifest and backup evidence. The isolated restore must verify the inventory
+before the archive writer can submit the independent evidence from exact locked
+S3 versions. The receipt stores the exact version bindings, content and
+registration digests, and the earliest observed Artifact retention deadline.
+An explicitly empty inventory has no Artifact deadline of its own.
+
+The recorder runs in one read-committed transaction. It locks retention for
+the tenant, then publication, then the Run. Registry registrations and direct
+parent inserts share the publication lock. The recorder checks that the source
+still matches the exact retired Run, archive policy, legal-hold history and
+registry closure. It bounds the check to 4,096 Artifacts, 32 parents per Artifact,
+64 MiB of source reference metadata and 4,096 hold records. A late root or a
+changed registration or lineage fails the write. Exact replay returns the
+original historical proof, including after a later change. Any use during
+physical cleanup must independently recheck the current authority and retention.
+[Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/222)
+
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41
 adds the runtime visibility function. Migration 42 adds the receipt table,
 recorder and exact receipt lookup. Migration 43 adds the Artifact publication
 ledger, reservation function and registry triggers. Migration 44 adds the
-protected owner and pin tables with their source-checking recorder. Restore and
+protected owner and pin tables with their source-checking recorder. Migration
+45 adds the durable Artifact archive receipt and the lineage write fence. Restore and
 validate a populated backup before the maintenance window, drain all earlier writers,
 then apply the migrations and matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
@@ -256,6 +278,9 @@ Qualify migration 44 against a populated schema 43 upgrade. Verify positive and
 empty typed projections through the Store, exact replay, rejection of conflicting
 receipts and atomic rollback. Audit runtime execution and independent backup
 reads while rejecting direct writes to the receipt tables.
+Qualify migration 45 on a populated schema 44 upgrade. Verify same-manifest
+binding, independent archived version reads, exact receipt replay, source
+drift refusal and the archive writer's effective grants on both server majors.
 Qualify the complete archive and receipt path on live AWS with the approved
 locked object and independent reader. R2 exit also requires reference-aware
 bounded GC, crash recovery, backup compatibility and growth evidence.

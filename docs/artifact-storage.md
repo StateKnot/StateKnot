@@ -149,7 +149,7 @@ reference set, legal holds, backup retention and in-flight publications.
 
 Use an authenticated maintenance job with the trusted PostgreSQL runtime
 credential. Select the exact tenant and Run from the authorized maintenance
-scope. Use a schema 44 backup and its matching role profile. Keep concurrent
+scope. Use a backup and role profile matching the deployed schema. Keep concurrent
 jobs small and avoid backfilling busy Runs during their write peak.
 
 ```rust,ignore
@@ -187,7 +187,7 @@ Use `StateKnotArtifactStore::initialize_managed` with a migrated
 `PostgresStore` and a versioned backend. Keep each storage namespace bound to
 one physical backend. The startup probe requires conditional destination writes
 and a readable concrete version. Review the bucket permissions, multipart
-rules, and versioning before admitting traffic. [PostgreSQL deployment](postgresql-configuration.md#applying-schema-44-for-run-retention-and-artifacts)
+rules, and versioning before admitting traffic. [PostgreSQL deployment](postgresql-configuration.md#applying-schema-45-for-run-retention-and-artifacts)
 
 ```rust,ignore
 let artifacts = StateKnotArtifactStore::initialize_managed(
@@ -513,6 +513,48 @@ qualifies. Exact replay returns the original row. Conflicting reuse fails.
 The receipt records archive and restore evidence for this Run. Physical
 deletion requires a separate authorization and qualification.
 
+### Record the Artifact archive proof
+
+Use the same authenticated manifest that the parent archive receipt records.
+It must bind the original PostgreSQL dump, the Run evidence, the Artifact
+inventory from the same export snapshot, every exact S3 binding and the
+retention deadline. Keep the original authenticated bytes.
+
+```rust,ignore
+let restored_inventory = restored
+    .verify_retired_run_artifact_inventory_evidence(&inventory, max_records, max_objects)
+    .await?;
+let proof = verified_artifacts.archive_receipt_proof(
+    &restored_inventory,
+    authenticated_manifest_bytes,
+    authenticated_run_evidence_bytes,
+)?;
+```
+
+After the parent receipt commits, use the same dedicated archive writer
+and operation ID against the authoritative source database. Pass the
+serialized proof as `artifact_proof_json`.
+
+```sql
+SELECT * FROM stateknot.record_run_archive_artifacts(
+    :'tenant', :'run_id'::uuid, :'operation_id'::uuid, :'artifact_proof_json'::jsonb
+);
+SELECT * FROM stateknot.get_run_archive_artifact_receipt(
+    :'tenant', :'operation_id'::uuid
+);
+```
+
+The source transaction compares the live registry and its same-tenant parent
+closure under the publication lock. It also rechecks the parent archive,
+retention policy, and legal-hold history. Maximum scope is 4,096 objects and
+64 MiB of source reference metadata. Each version must meet the same deadline
+as the parent backup. An empty inventory records an explicit empty proof.
+An exact retry returns the original receipt. When the registry or retention
+authority changes, create a new verified archive and operation. Preserve the
+original receipt with the previous manifest. Cleanup still requires
+independent coverage for retained references and in-flight publications.
+[R2 retention contract](rfcs/0028-run-retention-and-legal-hold.md#durable-artifact-archive-proof)
+
 ### Live AWS qualification
 
 Hosted S3 tests use controlled HTTP responses. The PostgreSQL backup and
@@ -524,8 +566,9 @@ restore target.
 Choose a historical archive version whose key also has a different current
 version. Use the authenticated manifest and approved minimum deadline to pass
 that version through `download_for_restore`, native `pg_restore`,
-`verify_retired_run_backup` and the schema 42 receipt write. Read back the
-original receipt using its operation ID. Repeat verification with a modified
+`verify_retired_run_backup` and the schema 42 receipt write. For the same
+manifest, verify the restored Artifact inventory and its exact locked versions,
+then write and read the schema 45 Artifact receipt with the same operation ID. Repeat verification with a modified
 expected digest and a minimum deadline later than the object's retention.
 Each must fail before `pg_restore` starts. Keep the build revision, UTC
 execution time, manifest digest and outcomes in restricted evidence. Keep

@@ -133,7 +133,7 @@ Tool 结果、成功 Run 时，同步保存其类型化 Artifact 引用。多个
 ### 回填历史 Run
 
 使用具备明确授权范围的维护任务和受信任的 PostgreSQL 运行时凭证。按授权范围指定确切
-租户与 Run。使用 schema 44 的备份和相应角色配置。控制维护任务的并发量，并避开繁忙
+租户与 Run。使用与当前部署 schema 一致的备份和角色配置。控制维护任务的并发量，并避开繁忙
 Run 的写入高峰。
 
 ```rust,ignore
@@ -164,7 +164,7 @@ let next = page.next_cursor().cloned();
 使用 `StateKnotArtifactStore::initialize_managed`，传入完成迁移的 `PostgresStore`
 和已启用版本控制的后端。每个存储命名空间须绑定到同一物理后端。启动探测会校验
 目标端条件写入和能读取的明确版本。接入前检查桶权限、分片上传规则和版本控制配置。
-[PostgreSQL 部署步骤](postgresql-configuration.zh-CN.md#部署用于-run-保留与-artifact-的-schema-44)
+[PostgreSQL 部署步骤](postgresql-configuration.zh-CN.md#部署用于-run-保留与-artifact-的-schema-45)
 
 ```rust,ignore
 let artifacts = StateKnotArtifactStore::initialize_managed(
@@ -441,6 +441,41 @@ Journal 边界、源授权摘要、最新策略、hold 和未决依赖，并按�
 原收据，冲突的复用请求失败。收据记录该 Run 的归档和恢复证据。物理删除需要单独
 授权及验收。
 
+### 写入 Artifact 归档证明
+
+使用父归档回执绑定的同一份已认证清单。清单须绑定原始 PostgreSQL dump、Run 证据、
+同一导出快照中的 Artifact 清单、每个对象的准确 S3 版本及保留期限。保存参与认证的
+原始字节。
+
+```rust,ignore
+let restored_inventory = restored
+    .verify_retired_run_artifact_inventory_evidence(&inventory, max_records, max_objects)
+    .await?;
+let proof = verified_artifacts.archive_receipt_proof(
+    &restored_inventory,
+    authenticated_manifest_bytes,
+    authenticated_run_evidence_bytes,
+)?;
+```
+
+父回执提交后，在权威源库使用同一归档写入凭证和操作 ID。将序列化后的证明传给
+`artifact_proof_json`。
+
+```sql
+SELECT * FROM stateknot.record_run_archive_artifacts(
+    :'tenant', :'run_id'::uuid, :'operation_id'::uuid, :'artifact_proof_json'::jsonb
+);
+SELECT * FROM stateknot.get_run_archive_artifact_receipt(
+    :'tenant', :'operation_id'::uuid
+);
+```
+
+源库事务在发布锁下核对登记表及同租户父对象闭包，并重新核验父归档、保留策略和法律
+保留记录。最多核验 4,096 个对象和 64 MiB 的源引用元数据。每个版本须满足父备份的同一
+保留期限。空清单有明确的空证明。精确重试返回原回执。登记表或保留依据变化时，重新生成
+经核验的归档并使用新操作 ID，旧回执随原清单保存。执行清理前，还需核验保留中的引用和
+发布中的对象。 [R2 保留契约](rfcs/0028-run-retention-and-legal-hold.md#durable-artifact-archive-proof)
+
 ### 真实 AWS 验收
 
 托管的 S3 测试使用受控 HTTP 响应，PostgreSQL 备份恢复夹具在隔离的 PostgreSQL 16
@@ -449,7 +484,8 @@ Journal 边界、源授权摘要、最新策略、hold 和未决依赖，并按�
 
 选取一个有不同当前版本的历史归档版本。依据验真的清单和批准的最低保留期限，依次执行
 `download_for_restore`、原生 `pg_restore`、`verify_retired_run_backup` 和
-schema 42 收据写入，再以原操作 ID 读回收据。随后分别用修改过的预期摘要和晚于对象
+schema 42 回执写入。使用同一清单核验恢复后的 Artifact 清单和锁定版本，再用同一操作 ID
+写入并读回 schema 45 回执。随后分别用修改过的预期摘要和晚于对象
 实际保留截止时间的最低期限重试验证，两次均须在启动 `pg_restore` 前失败。将构建
 版本、执行 UTC 时间、清单摘要和结果保存到受限的验收记录。日志中不得包含凭证或
 签名 URL。

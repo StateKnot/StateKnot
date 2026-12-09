@@ -35,7 +35,7 @@ use super::{
     VerifiedS3ArchiveVersion, archive_request, loopback_verifier, object_response, request_header,
     serve_archive_many, serve_archive_once,
 };
-use crate::S3ArchivedArtifactBinding;
+use crate::{S3ArchivedArtifactBinding, VerifiedS3ArtifactInventory};
 
 const REQUIRE_ENV: &str = "STATEKNOT_REQUIRE_ARCHIVE_RESTORE_TESTS";
 const CONTAINER_ENV: &str = "STATEKNOT_TEST_POSTGRES_CONTAINER";
@@ -152,6 +152,10 @@ impl DockerPostgres {
     }
 
     async fn sql(&self, database: &str, sql: &str) -> Result<String, String> {
+        self.sql_as(database, "postgres", sql).await
+    }
+
+    async fn sql_as(&self, database: &str, role: &str, sql: &str) -> Result<String, String> {
         let bytes = self
             .command(
                 "psql",
@@ -163,7 +167,8 @@ impl DockerPostgres {
                     "--tuples-only",
                     "--set=ON_ERROR_STOP=1",
                     "--set=VERBOSITY=verbose",
-                    "--username=postgres",
+                    "--username",
+                    role,
                     "--dbname",
                     database,
                     "--command",
@@ -485,21 +490,9 @@ fn postgres_options() -> PostgresStoreOptions {
 }
 
 async fn check_snapshot_artifact_inventory(
-    source: &PostgresStore,
     backup: &mut RetiredRunBackupSnapshot<'_>,
-    event: EventId,
-    limit: NonZeroU32,
     mut source_artifacts: [(ArtifactId, &'static [u8]); 3],
 ) -> RetiredRunArtifactInventory {
-    Box::pin(register_fixture_artifact(
-        source,
-        backup.evidence().tenant_id(),
-        backup.evidence().run_id(),
-        event,
-        b"registered after the snapshot",
-        ArtifactParents::empty(),
-    ))
-    .await;
     assert!(matches!(
         Box::pin(backup.artifact_inventory(NonZeroU32::new(2).unwrap())).await,
         Err(StoreError::RetiredRunBackupLimit)
@@ -531,15 +524,6 @@ async fn check_snapshot_artifact_inventory(
         })
         .collect();
     assert_eq!(observed, expected_objects);
-    assert!(matches!(
-        Box::pin(source.verify_retired_run_artifact_inventory(
-            &inventory,
-            limit,
-            NonZeroU32::new(4).unwrap(),
-        ))
-        .await,
-        Err(StoreError::RetiredRunBackupMismatch)
-    ));
     inventory
 }
 
@@ -609,16 +593,9 @@ async fn export_retired_run(
     }
 
     let artifact_inventory = match source_artifacts {
-        Some(objects) => Some(
-            Box::pin(check_snapshot_artifact_inventory(
-                &source,
-                &mut backup,
-                event,
-                limit,
-                objects,
-            ))
-            .await,
-        ),
+        Some(objects) => {
+            Some(Box::pin(check_snapshot_artifact_inventory(&mut backup, objects)).await)
+        }
         None => None,
     };
 
@@ -709,18 +686,25 @@ async fn download_archive_for_restore(
     (proof, input)
 }
 
-fn archive_receipt_proof(
+struct AuthenticatedArchive {
+    parent_proof: Value,
+    manifest: Vec<u8>,
+    backup_evidence: Vec<u8>,
+}
+
+fn authenticated_archive(
     evidence: &RetiredRunBackupEvidence,
     verified: &VerifiedS3ArchiveVersion,
     restored_at: Timestamp,
-) -> Value {
+    artifacts: Option<(&RetiredRunArtifactInventory, &[S3ArchivedArtifactBinding])>,
+) -> AuthenticatedArchive {
     let object = verified.version();
     let backup_evidence = serde_json::to_vec(evidence).unwrap();
     let minimum: Timestamp = MINIMUM_RETENTION.parse().unwrap();
     assert!(verified.verified_at() <= restored_at);
     assert!(restored_at < minimum && minimum <= verified.retain_until());
     let mut proof = json!({
-        "backup_evidence_sha256": Digest::sha256(backup_evidence),
+        "backup_evidence_sha256": Digest::sha256(&backup_evidence),
         "bucket": verified.bucket(),
         "bucket_owner": verified.expected_bucket_owner(),
         "key": object.key(),
@@ -734,71 +718,177 @@ fn archive_receipt_proof(
     });
     // The fixture supplies the trusted manifest from the exact source snapshot
     // and verified object. The later restore observation is recorded separately.
-    let manifest = serde_json::to_vec(&json!({
+    let mut manifest = json!({
         "source_backup": evidence,
         "archive": &proof,
-    }))
-    .unwrap();
-    proof["manifest_sha256"] = json!(Digest::sha256(manifest));
+    });
+    if let Some((inventory, bindings)) = artifacts {
+        manifest["artifact_inventory"] = json!(inventory);
+        manifest["artifact_versions"] = json!(
+            bindings
+                .iter()
+                .map(|binding| json!({
+                    "artifact_id": binding.artifact_id(),
+                    "key": binding.key(),
+                    "version_id": binding.version_id(),
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    proof["manifest_sha256"] = json!(Digest::sha256(&manifest));
     proof["restored_at"] = json!(restored_at);
-    proof
+    AuthenticatedArchive {
+        parent_proof: proof,
+        manifest,
+        backup_evidence,
+    }
+}
+
+struct ArchiveWriter<'a> {
+    fixture: &'a DockerPostgres,
+    database: &'a str,
+    role: &'a str,
+}
+
+impl ArchiveWriter<'_> {
+    async fn grant(&self) {
+        let role = self.role;
+        self.fixture
+            .sql(
+                self.database,
+                &format!(
+                    "GRANT USAGE ON SCHEMA stateknot TO {role};
+                     GRANT EXECUTE ON FUNCTION
+                         stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb),
+                         stateknot.get_run_archive_receipt(text,uuid),
+                         stateknot.record_run_archive_artifacts(text,uuid,uuid,jsonb),
+                         stateknot.get_run_archive_artifact_receipt(text,uuid)
+                     TO {role}"
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            self.fixture
+                .sql_as(
+                    self.database,
+                    self.role,
+                    "SELECT current_user = session_user AND NOT has_table_privilege(
+                        current_user, 'stateknot.run_archive_artifact_receipts', 'SELECT')",
+                )
+                .await
+                .unwrap(),
+            "t"
+        );
+    }
+
+    async fn record_run(
+        &self,
+        evidence: &RetiredRunBackupEvidence,
+        operation: Uuid,
+        limit: NonZeroU32,
+        proof: &Value,
+    ) -> Result<Value, String> {
+        let tenant = evidence.tenant_id();
+        let run = evidence.run_id();
+        let retirement = Uuid::parse_str(evidence.retirement_operation_id()).unwrap();
+        let authority = evidence.authority_digest().to_string();
+        let authority_hex = authority.strip_prefix("sha256:").unwrap();
+        let proof = proof_literal(proof);
+        let sql = format!(
+            r"SELECT pg_catalog.to_jsonb(stateknot.record_run_archive(
+               '{tenant}', '{run}', '{operation}', '{retirement}',
+               pg_catalog.decode('{authority_hex}', 'hex'), {limit}, {proof}))"
+        );
+        self.fixture
+            .sql_as(self.database, self.role, &sql)
+            .await
+            .map(|value| serde_json::from_str(&value).unwrap())
+    }
+
+    async fn record_artifacts(
+        &self,
+        evidence: &RetiredRunBackupEvidence,
+        operation: Uuid,
+        proof: &Value,
+    ) -> Result<Value, String> {
+        let tenant = evidence.tenant_id();
+        let run = evidence.run_id();
+        let proof = proof_literal(proof);
+        let sql = format!(
+            "SELECT pg_catalog.to_jsonb(stateknot.record_run_archive_artifacts(
+                '{tenant}', '{run}', '{operation}', {proof}))"
+        );
+        self.fixture
+            .sql_as(self.database, self.role, &sql)
+            .await
+            .map(|value| serde_json::from_str(&value).unwrap())
+    }
+
+    async fn load(&self, getter: &str, tenant: &TenantId, operation: Uuid) -> Option<Value> {
+        let sql = format!(
+            "SELECT pg_catalog.to_jsonb(receipt)
+             FROM stateknot.{getter}('{tenant}', '{operation}') receipt"
+        );
+        let value = self
+            .fixture
+            .sql_as(self.database, self.role, &sql)
+            .await
+            .unwrap();
+        (!value.is_empty()).then(|| serde_json::from_str(&value).unwrap())
+    }
+
+    async fn restored_at(&self) -> Timestamp {
+        let db_utc = self.fixture
+            .sql(
+                self.database,
+                r#"SELECT pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
+            )
+            .await
+            .unwrap();
+        let timestamp: Timestamp = db_utc.parse().unwrap();
+        assert_eq!(db_utc, timestamp.to_string());
+        timestamp
+    }
+}
+
+fn proof_literal(proof: &Value) -> String {
+    let encoded = proof.to_string();
+    assert!(!encoded.contains("$archive_proof$"));
+    format!("$archive_proof${encoded}$archive_proof$::jsonb")
 }
 
 async fn check_source_archive_receipt(
-    fixture: &DockerPostgres,
-    source_name: &str,
+    writer: &ArchiveWriter<'_>,
     evidence: &RetiredRunBackupEvidence,
-    verified: &VerifiedS3ArchiveVersion,
+    proof: &Value,
     limit: NonZeroU32,
     source_after_snapshot: SourceAfterSnapshot,
-) {
-    let db_utc = fixture
-        .sql(
-            source_name,
-            r#"SELECT pg_catalog.to_char(pg_catalog.clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')"#,
-        )
-        .await
-        .unwrap();
-    let restored_at: Timestamp = db_utc.parse().unwrap();
-    assert_eq!(db_utc, restored_at.to_string());
-    let proof = archive_receipt_proof(evidence, verified, restored_at);
-    let encoded = serde_json::to_string(&proof).unwrap();
-    assert!(!encoded.contains("$archive_proof$"));
-
+) -> Uuid {
     let tenant = evidence.tenant_id();
     let run = evidence.run_id();
     let operation = Uuid::now_v7();
     let retirement = Uuid::parse_str(evidence.retirement_operation_id()).unwrap();
     let authority = evidence.authority_digest().to_string();
     let authority_hex = authority.strip_prefix("sha256:").unwrap();
-    let sql = format!(
-        r"SELECT pg_catalog.to_jsonb(stateknot.record_run_archive(
-           '{tenant}', '{run}', '{operation}', '{retirement}',
-           pg_catalog.decode('{authority_hex}', 'hex'), {limit},
-           $archive_proof${encoded}$archive_proof$::jsonb))"
-    );
-    let getter = format!(
-        "SELECT pg_catalog.to_jsonb(receipt)
-         FROM stateknot.get_run_archive_receipt('{tenant}', '{operation}') receipt"
-    );
+    let receipt = writer.record_run(evidence, operation, limit, proof).await;
+    let read_back = writer
+        .load("get_run_archive_receipt", tenant, operation)
+        .await;
     match source_after_snapshot {
         SourceAfterSnapshot::LegalHold => {
-            let error = fixture
-                .sql(source_name, &sql)
-                .await
+            let error = receipt
                 .expect_err("a successful isolated restore cannot bypass a current source hold");
             assert!(
                 error.contains("55000: Run archive is blocked by a hold or unresolved dependency"),
                 "{error}"
             );
-            assert!(fixture.sql(source_name, &getter).await.unwrap().is_empty());
+            assert!(read_back.is_none());
         }
         SourceAfterSnapshot::Stable => {
-            let recorded: Value =
-                serde_json::from_str(&fixture.sql(source_name, &sql).await.unwrap()).unwrap();
-            let read_back: Value =
-                serde_json::from_str(&fixture.sql(source_name, &getter).await.unwrap()).unwrap();
-            assert_eq!(read_back, recorded);
+            let recorded = receipt.unwrap();
+            assert_eq!(read_back.as_ref(), Some(&recorded));
             assert_eq!(recorded["tenant_id"], tenant.as_str());
             assert_eq!(recorded["run_id"], run.to_string());
             assert_eq!(recorded["operation_id"], operation.to_string());
@@ -808,24 +898,29 @@ async fn check_source_archive_receipt(
                 format!("\\x{authority_hex}")
             );
             assert_eq!(recorded["policy_revision"], 1);
-            assert_eq!(recorded["recorded_by"], "postgres");
-            assert_eq!(recorded["proof"], proof);
+            assert_eq!(recorded["recorded_by"], writer.role);
+            assert_eq!(&recorded["proof"], proof);
         }
     }
+    operation
 }
 
-async fn verify_archived_artifact_versions(inventory: &RetiredRunArtifactInventory) {
+fn archived_artifact_bindings(
+    inventory: &RetiredRunArtifactInventory,
+) -> [S3ArchivedArtifactBinding; 3] {
     let objects: &[_; 3] = inventory.objects().try_into().unwrap();
-    let keys = objects
-        .each_ref()
-        .map(|object| format!("artifacts/{}", object.artifact_id()));
-    let versions = objects
-        .each_ref()
-        .map(|object| format!("{VERSION_ID}{}", object.artifact_id()));
-    let bindings: [_; 3] = std::array::from_fn(|index| {
-        S3ArchivedArtifactBinding::new(objects[index].artifact_id(), &keys[index], &versions[index])
+    objects.each_ref().map(|object| {
+        let id = object.artifact_id();
+        S3ArchivedArtifactBinding::new(id, &format!("artifacts/{id}"), &format!("{VERSION_ID}{id}"))
             .unwrap()
-    });
+    })
+}
+
+async fn verify_archived_artifact_versions<'a>(
+    inventory: &'a RetiredRunArtifactInventory,
+    bindings: &'a [S3ArchivedArtifactBinding; 3],
+) -> VerifiedS3ArtifactInventory<'a> {
+    let objects = inventory.objects();
     let responses: [_; 3] = std::array::from_fn(|index| {
         let body = [
             PARENT_ARTIFACT_CONTENT,
@@ -840,7 +935,7 @@ async fn verify_archived_artifact_versions(inventory: &RetiredRunArtifactInvento
             body,
             &[
                 ("content-length", Some(&body.len().to_string())),
-                ("x-amz-version-id", Some(&versions[index])),
+                ("x-amz-version-id", Some(bindings[index].version_id())),
             ],
         )
     });
@@ -848,7 +943,7 @@ async fn verify_archived_artifact_versions(inventory: &RetiredRunArtifactInvento
     let verifier = loopback_verifier(&origin, NonZeroU64::new(1024).unwrap());
     let observed = Box::pin(verifier.verify_artifact_inventory(
         inventory,
-        &bindings,
+        bindings,
         MINIMUM_RETENTION.parse().unwrap(),
     ))
     .await;
@@ -858,18 +953,24 @@ async fn verify_archived_artifact_versions(inventory: &RetiredRunArtifactInvento
     assert_eq!(observed.expected_bucket_owner(), OWNER);
     assert_eq!(observed.kms_key_arn(), super::KMS_KEY);
     assert_eq!(requests.len(), bindings.len());
-    for (index, request) in requests.iter().enumerate() {
-        check_archive_request(request, &keys[index], &versions[index]);
+    for (request, binding) in requests.iter().zip(bindings) {
+        check_archive_request(request, binding.key(), binding.version_id());
     }
+    observed
+}
+
+struct ArtifactReceiptProofs {
+    exact: Value,
+    mixed_manifest: Value,
 }
 
 async fn verify_restored_artifact_inventory(
-    fixture: &DockerPostgres,
-    target_name: &str,
     restored: &PostgresStore,
     inventory: &RetiredRunArtifactInventory,
+    bindings: &[S3ArchivedArtifactBinding; 3],
     limit: NonZeroU32,
-) {
+    authenticated: &AuthenticatedArchive,
+) -> ArtifactReceiptProofs {
     let authenticated = serde_json::to_vec(inventory).unwrap();
     let inventory: RetiredRunArtifactInventory = serde_json::from_slice(&authenticated).unwrap();
     let mut oversized: Value = serde_json::from_slice(&authenticated).unwrap();
@@ -877,11 +978,53 @@ async fn verify_restored_artifact_inventory(
     let count = usize::try_from(RetiredRunArtifactInventory::MAX_OBJECTS).unwrap() + 1;
     oversized["objects"] = Value::Array(vec![record; count]);
     assert!(serde_json::from_value::<RetiredRunArtifactInventory>(oversized).is_err());
-    Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
-        .await
+    let restored_inventory = Box::pin(restored.verify_retired_run_artifact_inventory_evidence(
+        &inventory,
+        limit,
+        ARTIFACT_LIMIT,
+    ))
+    .await
+    .unwrap();
+    let verified = Box::pin(verify_archived_artifact_versions(&inventory, bindings)).await;
+    let exact = verified
+        .archive_receipt_proof(
+            &restored_inventory,
+            &authenticated.manifest,
+            &authenticated.backup_evidence,
+        )
         .unwrap();
-    Box::pin(verify_archived_artifact_versions(&inventory)).await;
+    assert_eq!(
+        exact["backup_evidence_sha256"],
+        authenticated.parent_proof["backup_evidence_sha256"]
+    );
+    assert_eq!(
+        exact["manifest_sha256"],
+        authenticated.parent_proof["manifest_sha256"]
+    );
+    assert_eq!(exact["objects"].as_array().unwrap().len(), bindings.len());
+    let mut alternate: Value = serde_json::from_slice(&authenticated.manifest).unwrap();
+    alternate["fixture_manifest_version"] = json!(2);
+    let mixed_manifest = verified
+        .archive_receipt_proof(
+            &restored_inventory,
+            &serde_json::to_vec(&alternate).unwrap(),
+            &authenticated.backup_evidence,
+        )
+        .unwrap();
+    assert_ne!(mixed_manifest["manifest_sha256"], exact["manifest_sha256"]);
+    ArtifactReceiptProofs {
+        exact,
+        mixed_manifest,
+    }
+}
 
+async fn check_tampered_restored_inventory(
+    fixture: &DockerPostgres,
+    target_name: &str,
+    restored: &PostgresStore,
+    inventory: &RetiredRunArtifactInventory,
+    limit: NonZeroU32,
+) {
     let tenant = inventory.backup_evidence().tenant_id();
     let child = inventory
         .objects()
@@ -904,7 +1047,7 @@ async fn verify_restored_artifact_inventory(
         child.to_string()
     );
     assert!(matches!(
-        Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+        Box::pin(restored.verify_retired_run_artifact_inventory(inventory, limit, ARTIFACT_LIMIT))
             .await,
         Err(StoreError::RetiredRunBackupMismatch)
     ));
@@ -929,7 +1072,7 @@ async fn verify_restored_artifact_inventory(
         .unwrap();
     Uuid::parse_str(&edge).unwrap();
     let error =
-        Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+        Box::pin(restored.verify_retired_run_artifact_inventory(inventory, limit, ARTIFACT_LIMIT))
             .await
             .unwrap_err();
     assert_eq!(error.corrupt_record(), Some("artifact parent projection"));
@@ -947,58 +1090,130 @@ async fn verify_restored_artifact_inventory(
         .unwrap();
     assert_eq!(removed, child.to_string());
     assert!(matches!(
-        Box::pin(restored.verify_retired_run_artifact_inventory(&inventory, limit, ARTIFACT_LIMIT))
+        Box::pin(restored.verify_retired_run_artifact_inventory(inventory, limit, ARTIFACT_LIMIT))
             .await,
         Err(StoreError::RetiredRunBackupMismatch)
     ));
 }
 
-async fn qualify_restore(
-    fixture: &DockerPostgres,
-    source_name: &str,
-    target_name: &str,
-    source_after_snapshot: SourceAfterSnapshot,
-) -> (u32, Digest, NonZeroU64) {
-    let limit = NonZeroU32::new(64).unwrap();
-    let ExportedRunArchive {
-        evidence: expected,
-        artifact_inventory,
-        bytes,
-        postgres_major,
-    } = Box::pin(export_retired_run(
-        fixture,
-        source_name,
-        limit,
-        source_after_snapshot,
+async fn check_source_artifact_receipt(
+    writer: &ArchiveWriter<'_>,
+    inventory: &RetiredRunArtifactInventory,
+    parent_operation: Uuid,
+    parent_proof: &Value,
+    artifact_proofs: &ArtifactReceiptProofs,
+    limit: NonZeroU32,
+) {
+    let evidence = inventory.backup_evidence();
+    let tenant = evidence.tenant_id();
+    let run = evidence.run_id();
+    let getter = "get_run_archive_artifact_receipt";
+    let recorded = writer
+        .record_artifacts(evidence, parent_operation, &artifact_proofs.exact)
+        .await
+        .unwrap();
+    assert_eq!(recorded["tenant_id"], tenant.as_str());
+    assert_eq!(recorded["run_id"], run.to_string());
+    assert_eq!(recorded["operation_id"], parent_operation.to_string());
+    assert_eq!(recorded["recorded_by"], writer.role);
+    assert_eq!(recorded["policy_revision"], 1);
+    assert_eq!(recorded["proof"], artifact_proofs.exact);
+    assert_eq!(
+        writer.load(getter, tenant, parent_operation).await.as_ref(),
+        Some(&recorded)
+    );
+
+    Box::pin(register_late_source_artifact(writer, inventory, limit)).await;
+    let replay = writer
+        .record_artifacts(evidence, parent_operation, &artifact_proofs.exact)
+        .await
+        .unwrap();
+    assert_eq!(replay, recorded);
+    assert_eq!(
+        writer.load(getter, tenant, parent_operation).await.as_ref(),
+        Some(&recorded)
+    );
+
+    // The native Run receipt has the same Journal and policy authority after
+    // the new Artifact arrives. A new child receipt must still recheck its closure.
+    let fresh_operation = Uuid::now_v7();
+    writer
+        .record_run(evidence, fresh_operation, limit, parent_proof)
+        .await
+        .unwrap();
+    let crossed = writer
+        .record_artifacts(evidence, fresh_operation, &artifact_proofs.mixed_manifest)
+        .await
+        .expect_err("the Artifact manifest must bind the exact native archive receipt");
+    assert!(
+        crossed.contains("40001: Artifact archive does not match the exact database archive"),
+        "{crossed}"
+    );
+    let stale = writer
+        .record_artifacts(evidence, fresh_operation, &artifact_proofs.exact)
+        .await
+        .expect_err("a new receipt cannot use an Artifact closure from before registration");
+    assert!(
+        stale.contains("40001: Artifact archive source roots changed or exceed the limit"),
+        "{stale}"
+    );
+    assert!(writer.load(getter, tenant, fresh_operation).await.is_none());
+}
+
+async fn register_late_source_artifact(
+    writer: &ArchiveWriter<'_>,
+    inventory: &RetiredRunArtifactInventory,
+    limit: NonZeroU32,
+) {
+    let evidence = inventory.backup_evidence();
+    let tenant = evidence.tenant_id();
+    let run = evidence.run_id();
+    let source_url = writer.fixture.database_url(writer.database);
+    let source = PostgresStore::connect(source_url.as_str(), postgres_options())
+        .await
+        .unwrap();
+    let mut snapshot = source
+        .begin_retired_run_backup(tenant, run, limit)
+        .await
+        .unwrap();
+    assert_eq!(
+        &snapshot.artifact_inventory(ARTIFACT_LIMIT).await.unwrap(),
+        inventory
+    );
+    Box::pin(register_fixture_artifact(
+        &source,
+        tenant,
+        run,
+        evidence.last_head().event_id(),
+        b"registered after the snapshot",
+        ArtifactParents::empty(),
     ))
     .await;
-    let version_id = format!("{VERSION_ID}{}", expected.retirement_operation_id());
-    let (verified, input) =
-        download_archive_for_restore(fixture, target_name, bytes, &version_id).await;
-    fixture
-        .command(
-            "pg_restore",
-            &[
-                "--no-password",
-                "--no-owner",
-                "--no-acl",
-                "--exit-on-error",
-                "--single-transaction",
-                "--username=postgres",
-                "--dbname",
-                target_name,
-            ],
-            input,
-        )
-        .await
-        .unwrap();
+    assert_eq!(
+        &snapshot.artifact_inventory(ARTIFACT_LIMIT).await.unwrap(),
+        inventory
+    );
+    snapshot.finish().await.unwrap();
+    assert!(matches!(
+        Box::pin(source.verify_retired_run_artifact_inventory(
+            inventory,
+            limit,
+            NonZeroU32::new(4).unwrap(),
+        ))
+        .await,
+        Err(StoreError::RetiredRunBackupMismatch)
+    ));
+    source.close().await;
+}
 
-    let target_url = fixture.database_url(target_name);
-    let restored = PostgresStore::connect(target_url.as_str(), postgres_options())
-        .await
-        .unwrap();
-    let manifest = serde_json::to_vec(&expected).unwrap();
-    let evidence = serde_json::from_slice(&manifest).unwrap();
+async fn check_restored_run(
+    fixture: &DockerPostgres,
+    target_name: &str,
+    restored: &PostgresStore,
+    expected: &RetiredRunBackupEvidence,
+    limit: NonZeroU32,
+) {
+    let evidence = serde_json::from_slice(&serde_json::to_vec(expected).unwrap()).unwrap();
     restored
         .verify_retired_run_backup(&evidence, limit)
         .await
@@ -1017,34 +1232,142 @@ async fn qualify_restore(
     assert_eq!(fixture.sql(target_name, &format!(
         "SELECT count(*) FROM stateknot.run_legal_holds WHERE tenant_id = '{tenant}' AND run_id = '{run}'"
     )).await.unwrap(), "0");
-    if let SourceAfterSnapshot::Stable = source_after_snapshot {
-        Box::pin(verify_restored_artifact_inventory(
+}
+
+async fn restore_dump(fixture: &DockerPostgres, target_name: &str, input: Stdio) -> PostgresStore {
+    fixture
+        .command(
+            "pg_restore",
+            &[
+                "--no-password",
+                "--no-owner",
+                "--no-acl",
+                "--exit-on-error",
+                "--single-transaction",
+                "--username=postgres",
+                "--dbname",
+                target_name,
+            ],
+            input,
+        )
+        .await
+        .unwrap();
+    let target_url = fixture.database_url(target_name);
+    PostgresStore::connect(target_url.as_str(), postgres_options())
+        .await
+        .unwrap()
+}
+
+async fn qualify_restore(
+    writer: &ArchiveWriter<'_>,
+    target_name: &str,
+    source_after_snapshot: SourceAfterSnapshot,
+) -> (u32, Digest, NonZeroU64) {
+    let fixture = writer.fixture;
+    let source_name = writer.database;
+    let limit = NonZeroU32::new(64).unwrap();
+    let ExportedRunArchive {
+        evidence: expected,
+        artifact_inventory,
+        bytes,
+        postgres_major,
+    } = Box::pin(export_retired_run(
+        fixture,
+        source_name,
+        limit,
+        source_after_snapshot,
+    ))
+    .await;
+    writer.grant().await;
+    let version_id = format!("{VERSION_ID}{}", expected.retirement_operation_id());
+    let (verified, input) =
+        download_archive_for_restore(fixture, target_name, bytes, &version_id).await;
+    let restored = restore_dump(fixture, target_name, input).await;
+    Box::pin(check_restored_run(
+        fixture,
+        target_name,
+        &restored,
+        &expected,
+        limit,
+    ))
+    .await;
+    let bindings = artifact_inventory.as_ref().map(archived_artifact_bindings);
+    let artifact_context = artifact_inventory.as_ref().zip(bindings.as_ref());
+    assert_eq!(
+        artifact_context.is_some(),
+        matches!(source_after_snapshot, SourceAfterSnapshot::Stable)
+    );
+    let authenticated = authenticated_archive(
+        &expected,
+        &verified,
+        writer.restored_at().await,
+        artifact_context.map(|(inventory, bindings)| (inventory, bindings.as_slice())),
+    );
+    let parent = Box::pin(check_source_archive_receipt(
+        writer,
+        &expected,
+        &authenticated.parent_proof,
+        limit,
+        source_after_snapshot,
+    ))
+    .await;
+    if let Some((inventory, bindings)) = artifact_context {
+        let artifact_proofs = Box::pin(verify_restored_artifact_inventory(
+            &restored,
+            inventory,
+            bindings,
+            limit,
+            &authenticated,
+        ))
+        .await;
+        Box::pin(check_source_artifact_receipt(
+            writer,
+            inventory,
+            parent,
+            &authenticated.parent_proof,
+            &artifact_proofs,
+            limit,
+        ))
+        .await;
+        Box::pin(check_tampered_restored_inventory(
             fixture,
             target_name,
             &restored,
-            artifact_inventory
-                .as_ref()
-                .expect("stable archive must carry Artifact inventory"),
+            inventory,
             limit,
         ))
         .await;
     }
 
     restored.close().await;
-    check_source_archive_receipt(
-        fixture,
-        source_name,
-        &expected,
-        &verified,
-        limit,
-        source_after_snapshot,
-    )
-    .await;
     (
         postgres_major,
         verified.version().digest(),
         verified.version().length(),
     )
+}
+
+async fn cleanup_fixture(
+    fixture: &DockerPostgres,
+    databases: [&str; 3],
+    writer_role: &str,
+) -> Vec<String> {
+    let mut errors = Vec::new();
+    for name in databases {
+        if let Err(error) = fixture
+            .sql("postgres", &format!("DROP DATABASE IF EXISTS {name}"))
+            .await
+        {
+            errors.push(error);
+        }
+    }
+    if let Err(error) = fixture
+        .sql("postgres", &format!("DROP ROLE IF EXISTS {writer_role}"))
+        .await
+    {
+        errors.push(error);
+    }
+    errors
 }
 
 #[tokio::test]
@@ -1056,7 +1379,23 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
     let source = format!("verified_archive_source_{identifier}");
     let target = format!("verified_archive_target_{identifier}");
     let stable_target = format!("verified_archive_stable_{identifier}");
+    let writer_role = format!("archive_writer_{identifier}");
+    let writer = ArchiveWriter {
+        fixture: &fixture,
+        database: &source,
+        role: &writer_role,
+    };
     let outcome = AssertUnwindSafe(async {
+        fixture
+            .sql(
+                "postgres",
+                &format!(
+                    "CREATE ROLE {writer_role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+                     NOREPLICATION NOBYPASSRLS NOINHERIT"
+                ),
+            )
+            .await
+            .unwrap();
         fixture
             .sql("postgres", &format!("CREATE DATABASE {source}"))
             .await
@@ -1066,8 +1405,7 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
             .await
             .unwrap();
         let late_hold = Box::pin(qualify_restore(
-            &fixture,
-            &source,
+            &writer,
             &target,
             SourceAfterSnapshot::LegalHold,
         ))
@@ -1077,8 +1415,7 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
             .await
             .unwrap();
         let stable = Box::pin(qualify_restore(
-            &fixture,
-            &source,
+            &writer,
             &stable_target,
             SourceAfterSnapshot::Stable,
         ))
@@ -1089,15 +1426,8 @@ async fn postgres_retired_run_restores_from_verified_archive_input() {
     })
     .catch_unwind()
     .await;
-    let mut cleanup_errors = Vec::new();
-    for database in [&stable_target, &target, &source] {
-        if let Err(error) = fixture
-            .sql("postgres", &format!("DROP DATABASE IF EXISTS {database}"))
-            .await
-        {
-            cleanup_errors.push(error);
-        }
-    }
+    let cleanup_errors =
+        cleanup_fixture(&fixture, [&stable_target, &target, &source], &writer_role).await;
     if let Err(failure) = outcome {
         if !cleanup_errors.is_empty() {
             eprintln!("Archive restore fixture cleanup failed: {cleanup_errors:?}");
