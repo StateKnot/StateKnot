@@ -47,6 +47,7 @@ mod schema39_interruption;
 use std::{
     borrow::Cow,
     collections::BTreeSet,
+    num::NonZeroU32,
     sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -3217,6 +3218,215 @@ async fn assert_artifact_references(
         .collect();
     expected.sort_unstable();
     assert_eq!(actual, expected);
+}
+
+async fn remove_artifact_reference_receipts(
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    expected_owners: u64,
+    expected_pins: u64,
+) {
+    // Model the populated pre-receipt schema using only a synthetic Run's derived records.
+    let mut transaction = db.begin().await.unwrap();
+    let pins =
+        query("DELETE FROM stateknot.artifact_reference_pins WHERE tenant_id=$1 AND run_id=$2")
+            .bind(tenant.as_str())
+            .bind(*run.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+    let owners =
+        query("DELETE FROM stateknot.artifact_reference_owners WHERE tenant_id=$1 AND run_id=$2")
+            .bind(tenant.as_str())
+            .bind(*run.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+    assert_eq!(pins.rows_affected(), expected_pins);
+    assert_eq!(owners.rows_affected(), expected_owners);
+    transaction.commit().await.unwrap();
+}
+
+async fn rebuild_artifact_reference_receipts(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    expected_owners: u64,
+    expected_pins: u64,
+) {
+    remove_artifact_reference_receipts(db, tenant, run, expected_owners, expected_pins).await;
+    let page = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        page.processed_owners(),
+        usize::try_from(expected_owners).unwrap()
+    );
+    assert!(page.next_cursor().is_none());
+}
+
+async fn assert_reference_backfill_rolls_back_on_corrupt_model_result(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+) {
+    let original: Vec<u8> = query_scalar(
+        "UPDATE stateknot.model_invocation_revisions
+         SET record_bytes=record_bytes || convert_to(' ', 'UTF8')
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'
+         RETURNING substring(record_bytes FROM 1 FOR octet_length(record_bytes) - 1)",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let failed = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await;
+    let restored = query(
+        "UPDATE stateknot.model_invocation_revisions SET record_bytes=$3
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(original)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(restored.rows_affected(), 1);
+    assert!(matches!(failed, Err(StoreError::CorruptData { .. })));
+    assert_no_backfilled_artifact_references(db, tenant, run).await;
+
+    // These two metadata values satisfy the SQL shape checks together. The
+    // unchanged canonical record still describes a committed Model response.
+    let (invocation, revision): (Uuid, i64) = query_as(
+        "UPDATE stateknot.model_invocation_revisions
+         SET status='failed', transition_kind='record_error'
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'
+         RETURNING invocation_id, revision",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let hidden_result = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await;
+    let restored = query(
+        "UPDATE stateknot.model_invocation_revisions
+         SET status='committed', transition_kind='record_response'
+         WHERE tenant_id=$1 AND run_id=$2 AND invocation_id=$3 AND revision=$4",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(invocation)
+    .bind(revision)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(restored.rows_affected(), 1);
+    assert!(matches!(hidden_result, Err(StoreError::CorruptData { .. })));
+    assert_no_backfilled_artifact_references(db, tenant, run).await;
+}
+
+async fn assert_no_backfilled_artifact_references(db: &PgPool, tenant: &TenantId, run: RunId) {
+    let counts: (i64, i64) = query_as(
+        "SELECT (SELECT count(*) FROM stateknot.artifact_reference_owners
+                 WHERE tenant_id=$1 AND run_id=$2),
+                (SELECT count(*) FROM stateknot.artifact_reference_pins
+                 WHERE tenant_id=$1 AND run_id=$2)",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        counts,
+        (0, 0),
+        "the page must roll back its earlier valid Model intent"
+    );
+}
+
+async fn assert_model_reference_backfill_pagination(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    other_run: RunId,
+) {
+    remove_artifact_reference_receipts(db, tenant_id, run_id, 2, 5).await;
+    Box::pin(
+        assert_reference_backfill_rolls_back_on_corrupt_model_result(store, db, tenant_id, run_id),
+    )
+    .await;
+
+    assert!(matches!(
+        store
+            .backfill_artifact_reference_receipts(
+                tenant_id,
+                run_id,
+                None,
+                NonZeroU32::new(17).unwrap(),
+            )
+            .await,
+        Err(StoreError::InvalidArtifactReferenceBackfillPageSize)
+    ));
+
+    let first = store
+        .backfill_artifact_reference_receipts(tenant_id, run_id, None, NonZeroU32::MIN)
+        .await
+        .unwrap();
+    assert_eq!(first.processed_owners(), 1);
+    let persisted_cursor = serde_json::to_vec(first.next_cursor().unwrap()).unwrap();
+    let cursor = serde_json::from_slice(&persisted_cursor).unwrap();
+    let other_tenant = tenant("model-backfill-wrong-tenant");
+    for (foreign_tenant, foreign_run) in [(&other_tenant, run_id), (tenant_id, other_run)] {
+        assert!(matches!(
+            store
+                .backfill_artifact_reference_receipts(
+                    foreign_tenant,
+                    foreign_run,
+                    Some(&cursor),
+                    NonZeroU32::MIN,
+                )
+                .await,
+            Err(StoreError::InvalidArtifactReferenceBackfillCursor)
+        ));
+    }
+
+    let retry = store
+        .backfill_artifact_reference_receipts(tenant_id, run_id, None, NonZeroU32::MIN)
+        .await
+        .unwrap();
+    assert_eq!(retry.processed_owners(), 1);
+    assert_eq!(
+        serde_json::to_vec(retry.next_cursor().unwrap()).unwrap(),
+        persisted_cursor
+    );
+
+    let mut processed = first.processed_owners();
+    let mut next_cursor = Some(cursor);
+    for _ in 0..16 {
+        let Some(cursor) = next_cursor else {
+            break;
+        };
+        let page = store
+            .backfill_artifact_reference_receipts(tenant_id, run_id, Some(&cursor), NonZeroU32::MIN)
+            .await
+            .unwrap();
+        assert!(page.processed_owners() <= 1);
+        processed += page.processed_owners();
+        next_cursor = page.next_cursor().cloned();
+    }
+    assert!(next_cursor.is_none());
+    assert_eq!(processed, 2);
 }
 
 fn scheduler_shard(prefix: &str) -> SchedulerShardId {
@@ -10965,6 +11175,10 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         ToolInvocationCommitOutcome::Idempotent { .. }
     ));
     let db = artifact_reference_test_pool().await;
+    Box::pin(rebuild_artifact_reference_receipts(
+        &store, &db, &tenant_id, run_id, 1, 1,
+    ))
+    .await;
     assert_artifact_references(
         &db,
         &tenant_id,
@@ -11712,33 +11926,6 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         response_retry,
         ModelInvocationCommitOutcome::Idempotent { .. }
     ));
-    let db = artifact_reference_test_pool().await;
-    assert_artifact_references(
-        &db,
-        &tenant_id,
-        run_id,
-        (
-            "model_intent",
-            *invocation_id.as_uuid(),
-            0,
-            intent.intent_digest(),
-        ),
-        &[&instruction, &foreign, &prior_model, &prior_result],
-    )
-    .await;
-    assert_artifact_references(
-        &db,
-        &tenant_id,
-        run_id,
-        (
-            "model_result",
-            *invocation_id.as_uuid(),
-            committed.invocation().revision().get(),
-            committed.invocation().digest(),
-        ),
-        &[&foreign],
-    )
-    .await;
     // The same invocation ID in a different Run independently pins the registered target.
     let other_run = RunId::generate();
     let other_checkpoint = Box::pin(start_run_with_checkpoint(
@@ -11774,6 +11961,37 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         )
         .await
         .unwrap();
+    let db = artifact_reference_test_pool().await;
+    Box::pin(assert_model_reference_backfill_pagination(
+        &store, &db, &tenant_id, run_id, other_run,
+    ))
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "model_intent",
+            *invocation_id.as_uuid(),
+            0,
+            intent.intent_digest(),
+        ),
+        &[&instruction, &foreign, &prior_model, &prior_result],
+    )
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "model_result",
+            *invocation_id.as_uuid(),
+            committed.invocation().revision().get(),
+            committed.invocation().digest(),
+        ),
+        &[&foreign],
+    )
+    .await;
     assert_artifact_references(
         &db,
         &tenant_id,
@@ -17452,6 +17670,24 @@ async fn migration_fourteen_installs_verified_distributed_fairness_state() {
     administration.close().await;
 }
 
+async fn assert_known_empty_admission_backfill(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    digest: Digest,
+) {
+    let owner = ("agent_admission", *run.as_uuid(), 0, digest);
+    assert_artifact_references(db, tenant, run, owner, &[]).await;
+    remove_artifact_reference_receipts(db, tenant, run, 1, 0).await;
+    let page = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::MIN)
+        .await
+        .unwrap();
+    assert_eq!(page.processed_owners(), 1);
+    assert_artifact_references(db, tenant, run, owner, &[]).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_evident() {
     let _database_test_guard = DATABASE_TEST_MUTEX.lock().await;
@@ -17530,9 +17766,14 @@ async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_eviden
     ));
 
     let administration = artifact_reference_test_pool().await;
-    let digest = stored.admission().digest();
-    let owner = ("agent_admission", *run_id.as_uuid(), 0, digest);
-    assert_artifact_references(&administration, &tenant_id, run_id, owner, &[]).await;
+    Box::pin(assert_known_empty_admission_backfill(
+        &store,
+        &administration,
+        &tenant_id,
+        run_id,
+        stored.admission().digest(),
+    ))
+    .await;
     query(
         "UPDATE stateknot.agent_admissions \
          SET admission_bytes = admission_bytes || convert_to(' ', 'UTF8') \

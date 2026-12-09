@@ -599,6 +599,15 @@ async fn root_terminal_preserves_true_model_evidence_and_full_agent_result() {
             .fetch_one(&db)
             .await
             .unwrap();
+    Box::pin(rebuild_artifact_reference_receipts(
+        &store,
+        &db,
+        fence.tenant_id(),
+        fence.run_id(),
+        4,
+        1,
+    ))
+    .await;
     assert_artifact_references(
         &db,
         fence.tenant_id(),

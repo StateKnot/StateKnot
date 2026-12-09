@@ -182,6 +182,13 @@ pub enum StoreError {
     /// The managed Artifact registration has no current matching publication authority.
     #[error("managed artifact publication is no longer current")]
     ArtifactPublicationUnavailable,
+
+    /// A requested Artifact reference backfill page exceeded its hard bound.
+    #[error("Artifact reference backfill page size is invalid")]
+    InvalidArtifactReferenceBackfillPageSize,
+    /// The continuation no longer identifies the same Run and source boundary.
+    #[error("invalid Artifact reference backfill cursor")]
+    InvalidArtifactReferenceBackfillCursor,
     /// A direct artifact parent does not already exist in the same tenant.
     #[error("artifact parent was not found in the tenant registry")]
     ArtifactParentNotFound,

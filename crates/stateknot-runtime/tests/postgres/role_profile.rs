@@ -431,7 +431,7 @@ async fn artifact_reference_privileges(fixture: &Fixture) {
     }
 }
 
-async fn qualify_artifact_reference_receipts(fixture: &Fixture) {
+async fn qualify_artifact_reference_receipts(fixture: &Fixture, store: &PostgresStore) {
     let (tenant, run, digest): (String, uuid::Uuid, Vec<u8>) = query_as(
         "SELECT a.tenant_id, a.run_id, a.admission_digest
            FROM stateknot.agent_admissions a
@@ -443,6 +443,28 @@ async fn qualify_artifact_reference_receipts(fixture: &Fixture) {
     .fetch_one(&fixture.owner)
     .await
     .expect("a real runtime admission must record an exact empty typed reference receipt");
+
+    // Simulate a source written before schema 44 while preserving the admission.
+    let removed = query(
+        "DELETE FROM stateknot.artifact_reference_owners
+          WHERE tenant_id=$1 AND run_id=$2 AND owner_kind='agent_admission'",
+    )
+    .bind(&tenant)
+    .bind(run)
+    .execute(&fixture.owner)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert_eq!(removed, 1);
+    let page = Box::pin(store.backfill_artifact_reference_receipts(
+        &TenantId::new(tenant.clone()).unwrap(),
+        RunId::from_uuid(run).unwrap(),
+        None,
+        NonZeroU32::MIN,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(page.processed_owners(), 1);
 
     for _ in 0..2 {
         query(
@@ -2452,7 +2474,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
     Box::pin(isolated_run_retention(&fixture, &store)).await;
     Box::pin(super::super::join::qualify_join_with_store(&store)).await;
     Box::pin(crate::qualify_agent_service_with_store(&store)).await;
-    Box::pin(qualify_artifact_reference_receipts(&fixture)).await;
+    Box::pin(qualify_artifact_reference_receipts(&fixture, &store)).await;
     Box::pin(crate::qualify_provider_native_with_store(&store, false)).await;
     Box::pin(crate::qualify_provider_native_tool_recovery(
         &store,
