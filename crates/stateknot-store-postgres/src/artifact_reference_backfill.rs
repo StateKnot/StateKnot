@@ -18,13 +18,12 @@ use uuid::Uuid;
 use crate::{StoreError, StoredRun, artifact_references};
 
 use super::{
-    ModelInvocationRow, PostgresStore, SELECT_MODEL_INVOCATION, decode_model_invocation_intent,
-    decode_model_invocation_revision, decode_run, fetch_locked_run_row, load_agent_admission_row,
-    load_model_invocation_revision_row, nonnegative_model_invocation_revision,
-    nonnegative_tool_invocation_revision, root_graph_barriers,
-    validate_model_invocation_current_projection, verified_tool_revision,
-    verify_model_invocation_anchor, verify_model_invocation_base_checkpoint,
-    verify_stored_agent_admission, verify_terminal_event,
+    ModelInvocationRow, PostgresStore, SELECT_MODEL_INVOCATION, ToolRevisionCheckpointVerification,
+    child_runs, decode_model_invocation_intent, decode_model_invocation_revision, decode_run,
+    fetch_locked_run_row, load_agent_admission_row, load_model_invocation_revision_row,
+    nonnegative_model_invocation_revision, nonnegative_tool_invocation_revision,
+    root_graph_barriers, to_database_time, validate_model_invocation_current_projection,
+    verified_tool_revision, verify_model_invocation_anchor, verify_stored_agent_admission,
 };
 
 const MAX_OWNERS_PER_PAGE: u32 = 16;
@@ -101,7 +100,7 @@ impl Source {
 impl PostgresStore {
     /// Backfills retained typed references for one Run, including logically retired Runs.
     ///
-    /// Each transaction scans up to 16 source owners or invocation revision headers.
+    /// Each transaction verifies up to 16 sources and their direct anchors.
     /// Retrying the same page revalidates any receipts already written. If the Run
     /// advances between pages, restart the scan without a cursor. This operation
     /// provides no coverage for opaque data or owners outside the supported typed fields.
@@ -144,9 +143,7 @@ impl PostgresStore {
         let mut position = after.map(|cursor| cursor.after);
         let mut next_cursor = None;
         for scanned in 0..=limit {
-            let Some((source, projects_receipt)) =
-                next_source(&mut transaction, &run, position).await?
-            else {
+            let Some(source) = next_source(&mut transaction, &run, position).await? else {
                 break;
             };
             if scanned == limit {
@@ -159,8 +156,7 @@ impl PostgresStore {
                 });
                 break;
             }
-            if projects_receipt {
-                Box::pin(record_source(&mut transaction, &run, source)).await?;
+            if Box::pin(record_source(&mut transaction, &run, source)).await? {
                 processed_owners += 1;
             }
             position = Some(source);
@@ -230,14 +226,14 @@ async fn next_source(
     transaction: &mut Transaction<'_, Postgres>,
     run: &StoredRun,
     after: Option<Source>,
-) -> Result<Option<(Source, bool)>, StoreError> {
+) -> Result<Option<Source>, StoreError> {
     let owner = run.lifecycle().provenance();
     let tenant = owner.tenant_id().as_str();
     let run_id = *owner.run_id().as_uuid();
     let kind = after.map(Source::kind);
 
     if after.is_none() && cursor_source_exists(transaction, run, Source::AgentAdmission).await? {
-        return Ok(Some((Source::AgentAdmission, true)));
+        return Ok(Some(Source::AgentAdmission));
     }
     if kind.is_none_or(|kind| kind <= SourceKind::ModelIntent) {
         let id = match after {
@@ -256,7 +252,7 @@ async fn next_source(
         .await
         .map_err(|source| StoreError::database(OPERATION, source))?;
         if let Some(id) = next {
-            return Ok(Some((Source::ModelIntent(decode_invocation_id(id)?), true)));
+            return Ok(Some(Source::ModelIntent(decode_invocation_id(id)?)));
         }
     }
     if kind.is_none_or(|kind| kind <= SourceKind::ModelRevision) {
@@ -264,9 +260,9 @@ async fn next_source(
             Some(Source::ModelRevision(id, revision)) => (*id.as_uuid(), revision.get()),
             _ => (Uuid::nil(), 0),
         };
-        if let Some((id, revision, committed)) = next_revision(
+        if let Some((id, revision)) = next_revision(
             transaction,
-            "SELECT invocation_id, revision, status='committed'
+            "SELECT invocation_id, revision
              FROM stateknot.model_invocation_revisions
              WHERE tenant_id=$1 AND run_id=$2 AND (invocation_id, revision)>($3, $4)
              ORDER BY invocation_id, revision LIMIT 1",
@@ -281,7 +277,7 @@ async fn next_source(
                 decode_invocation_id(id)?,
                 nonnegative_model_invocation_revision(revision)?,
             );
-            return Ok(Some((source, committed)));
+            return Ok(Some(source));
         }
     }
     if kind.is_none_or(|kind| kind <= SourceKind::ToolRevision) {
@@ -289,9 +285,9 @@ async fn next_source(
             Some(Source::ToolRevision(id, revision)) => (*id.as_uuid(), revision.get()),
             _ => (Uuid::nil(), 0),
         };
-        if let Some((id, revision, committed)) = next_revision(
+        if let Some((id, revision)) = next_revision(
             transaction,
-            "SELECT invocation_id, revision, status='committed'
+            "SELECT invocation_id, revision
              FROM stateknot.tool_invocation_revisions
              WHERE tenant_id=$1 AND run_id=$2 AND (invocation_id, revision)>($3, $4)
              ORDER BY invocation_id, revision LIMIT 1",
@@ -306,12 +302,12 @@ async fn next_source(
                 decode_invocation_id(id)?,
                 nonnegative_tool_invocation_revision(revision)?,
             );
-            return Ok(Some((source, committed)));
+            return Ok(Some(source));
         }
     }
     Ok(
         (after != Some(Source::RunSucceeded) && run.lifecycle().result().is_some())
-            .then_some((Source::RunSucceeded, true)),
+            .then_some(Source::RunSucceeded),
     )
 }
 
@@ -322,7 +318,7 @@ async fn next_revision(
     run_id: Uuid,
     invocation_id: Uuid,
     revision: u64,
-) -> Result<Option<(Uuid, i64, bool)>, StoreError> {
+) -> Result<Option<(Uuid, i64)>, StoreError> {
     let revision =
         i64::try_from(revision).map_err(|_| StoreError::InvalidArtifactReferenceBackfillCursor)?;
     query_as(sql)
@@ -344,7 +340,7 @@ async fn record_source(
     transaction: &mut Transaction<'_, Postgres>,
     run: &StoredRun,
     source: Source,
-) -> Result<(), StoreError> {
+) -> Result<bool, StoreError> {
     let lifecycle = run.lifecycle();
     let owner = lifecycle.provenance();
     let tenant = owner.tenant_id();
@@ -356,7 +352,7 @@ async fn record_source(
                 .ok_or_else(|| StoreError::corrupt("Artifact reference backfill admission"))?;
             let admission =
                 Box::pin(verify_stored_agent_admission(transaction, run.clone(), row)).await?;
-            artifact_references::record_agent_admission(transaction, admission.admission()).await
+            artifact_references::record_agent_admission(transaction, admission.admission()).await?;
         }
         Source::ModelIntent(id) => {
             let intent_record = Box::pin(verified_model_record(
@@ -367,7 +363,7 @@ async fn record_source(
                 ModelInvocationRevision::INITIAL,
             ))
             .await?;
-            artifact_references::record_model_intent(transaction, intent_record.intent()).await
+            artifact_references::record_model_intent(transaction, intent_record.intent()).await?;
         }
         Source::ModelRevision(id, revision) => {
             let invocation = Box::pin(verified_model_record(
@@ -379,11 +375,9 @@ async fn record_source(
             ))
             .await?;
             if !matches!(invocation.state(), ModelInvocationState::Committed { .. }) {
-                return Err(StoreError::corrupt(
-                    "Artifact reference backfill Model result",
-                ));
+                return Ok(false);
             }
-            artifact_references::record_model_result(transaction, &invocation).await
+            artifact_references::record_model_result(transaction, &invocation).await?;
         }
         Source::ToolRevision(id, revision) => {
             let (_, invocation) = Box::pin(verified_tool_revision(
@@ -392,21 +386,15 @@ async fn record_source(
                 run_id,
                 id,
                 revision,
+                ToolRevisionCheckpointVerification::DirectAnchors,
             ))
             .await?;
             if !matches!(invocation.state(), ToolInvocationState::Committed { .. }) {
-                return Err(StoreError::corrupt(
-                    "Artifact reference backfill Tool result",
-                ));
+                return Ok(false);
             }
-            artifact_references::record_tool_result(transaction, &invocation).await
+            artifact_references::record_tool_result(transaction, &invocation).await?;
         }
         Source::RunSucceeded => {
-            root_graph_barriers::verify_run(transaction, run).await?;
-            let journal = run.journal_head().ok_or_else(|| {
-                StoreError::corrupt("Artifact reference backfill terminal journal")
-            })?;
-            verify_terminal_event(transaction, journal).await?;
             let result = lifecycle
                 .result()
                 .ok_or_else(|| StoreError::corrupt("Artifact reference backfill Run result"))?;
@@ -420,6 +408,7 @@ async fn record_source(
             .fetch_one(&mut **transaction)
             .await
             .map_err(|source| StoreError::database(OPERATION, source))?;
+            verify_terminal_anchor(transaction, run, &bytes).await?;
             let revision = lifecycle.revision().to_string();
             artifact_references::record_run_succeeded(
                 transaction,
@@ -429,9 +418,89 @@ async fn record_source(
                 &bytes,
                 result,
             )
-            .await
+            .await?;
         }
     }
+    Ok(true)
+}
+
+async fn verify_terminal_anchor(
+    transaction: &mut Transaction<'_, Postgres>,
+    run: &StoredRun,
+    lifecycle_bytes: &[u8],
+) -> Result<(), StoreError> {
+    let journal = run
+        .journal_head()
+        .ok_or_else(|| StoreError::corrupt("Artifact reference backfill terminal journal"))?;
+    let tenant = journal.tenant_id();
+    let run_id = journal.run_id();
+    let sequence = i64::try_from(journal.sequence().get())
+        .map_err(|_| StoreError::corrupt("Artifact reference backfill terminal sequence"))?;
+    let (head_event, head_projection) =
+        child_runs::anchored_event(transaction, tenant, run_id, sequence).await?;
+    if head_event.head() != *journal {
+        return Err(StoreError::corrupt(
+            "Artifact reference backfill terminal journal",
+        ));
+    }
+    let (event, projection) =
+        if head_event.payload().kind().as_str() == root_graph_barriers::EVENT_KIND {
+            (head_event, head_projection)
+        } else if let Some(checkpoint) = run.checkpoint() {
+            // A later audit event can advance the journal head without replacing
+            // the successful Root barrier's checkpoint.
+            let anchor_sequence = query_scalar::<_, i64>(
+                "SELECT journal_sequence FROM stateknot.root_graph_barriers
+             WHERE tenant_id=$1 AND run_id=$2 AND successor_checkpoint_id=$3
+               AND disposition_kind='terminal'",
+            )
+            .bind(tenant.as_str())
+            .bind(*run_id.as_uuid())
+            .bind(*checkpoint.checkpoint_id().as_uuid())
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|source| StoreError::database(OPERATION, source))?;
+            let Some(anchor_sequence) = anchor_sequence else {
+                return Ok(());
+            };
+            if anchor_sequence >= sequence {
+                return Err(StoreError::corrupt(
+                    "Artifact reference backfill Root terminal sequence",
+                ));
+            }
+            child_runs::anchored_event(transaction, tenant, run_id, anchor_sequence).await?
+        } else {
+            return Ok(());
+        };
+    let projection = projection
+        .ok_or_else(|| StoreError::corrupt("Artifact reference backfill Root terminal digest"))?;
+    let terminal_sequence = i64::try_from(event.sequence().get())
+        .map_err(|_| StoreError::corrupt("Artifact reference backfill Root terminal sequence"))?;
+    let matches: Option<bool> = query_scalar(
+        "SELECT disposition_kind='terminal' AND lifecycle_after_revision=$4::text::numeric
+                AND lifecycle_after_bytes=$5 AND journal_event_id=$6 AND journal_recorded_at=$7
+                AND journal_digest=$8 AND compound_digest=$9
+         FROM stateknot.root_graph_barriers
+         WHERE tenant_id=$1 AND run_id=$2 AND journal_sequence=$3",
+    )
+    .bind(tenant.as_str())
+    .bind(*run_id.as_uuid())
+    .bind(terminal_sequence)
+    .bind(run.lifecycle().revision().to_string())
+    .bind(lifecycle_bytes)
+    .bind(*event.event_id().as_uuid())
+    .bind(to_database_time(event.recorded_at())?)
+    .bind(event.digest().as_bytes())
+    .bind(projection.as_bytes())
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(|source| StoreError::database(OPERATION, source))?;
+    if event.payload().kind().as_str() != root_graph_barriers::EVENT_KIND || matches != Some(true) {
+        return Err(StoreError::corrupt(
+            "Artifact reference backfill Root terminal anchor",
+        ));
+    }
+    Ok(())
 }
 
 async fn verified_model_record(
@@ -461,11 +530,6 @@ async fn verified_model_record(
             "Artifact reference backfill Model revision",
         ));
     }
-    Box::pin(verify_model_invocation_base_checkpoint(
-        transaction,
-        &intent,
-    ))
-    .await?;
     let record =
         load_model_invocation_revision_row(transaction, tenant, run_id, id, revision).await?;
     let invocation = decode_model_invocation_revision(record, &intent)?;

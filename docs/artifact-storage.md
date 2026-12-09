@@ -166,12 +166,13 @@ let next = page.next_cursor().cloned();
 ```
 
 Start with `None`, then use the last returned continuation for the same Run.
-Each page visits up to 16 source records or revision headers. The Store
-checks the exact source before writing its typed receipt. A page containing
-only noncommitted revision headers can return zero processed owners. It commits the page
+Each page verifies up to 16 sources and looks up one additional source key
+to determine whether to continue. The Store checks the source and its direct
+durable anchors before writing a typed receipt. A page containing only
+noncommitted revisions can return zero processed owners. It commits the page
 atomically. If the response is lost, retry the same cursor. The committed
-receipts accept an exact replay without duplicating pins. If the Run's journal
-advances and invalidates the cursor, restart that Run from the beginning.
+receipts accept an exact replay without duplicating pins. If the Run's journal or lifecycle revision changes, restart that Run from the
+beginning.
 A returned continuation means there are more sources to visit. The processed
 count includes already verified receipts.
 

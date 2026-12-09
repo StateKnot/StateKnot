@@ -212,9 +212,9 @@ receipt grants no purging authority.
 
 A trusted maintenance job can reconstruct schema 44 receipts for any authorized
 retained Run using the same canonical decoders and recorder as normal Store
-writes. Each transaction takes the existing Run row lock and scans at most
-16 source records or revision headers by their indexed keys. Durable bytes and their redundant
-source metadata must match. An invalid source or conflicting receipt aborts
+writes. Each transaction takes the existing Run row lock, verifies at most
+16 sources and looks up one additional key to determine whether to continue.
+The durable bytes, direct anchors and redundant metadata must match. An invalid source or conflicting receipt aborts
 the page. Exact retries reuse the complete existing receipt.
 
 The continuation identifies the tenant, Run, journal boundary and visited

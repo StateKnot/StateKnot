@@ -6020,9 +6020,15 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
         revision: ToolInvocationRevision,
     ) -> Result<(JournalEvent, ToolInvocation), StoreError> {
         let mut transaction = self.begin_repeatable_read("exact tool revision").await?;
-        let (event, invocation) =
-            verified_tool_revision(&mut transaction, tenant_id, run_id, invocation_id, revision)
-                .await?;
+        let (event, invocation) = verified_tool_revision(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            invocation_id,
+            revision,
+            ToolRevisionCheckpointVerification::FullLineage,
+        )
+        .await?;
         transaction
             .commit()
             .await
@@ -14037,12 +14043,19 @@ async fn verify_scoped_invocation_activation(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+enum ToolRevisionCheckpointVerification {
+    FullLineage,
+    DirectAnchors,
+}
+
 async fn verified_tool_revision(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: &TenantId,
     run_id: RunId,
     invocation_id: InvocationId,
     revision: ToolInvocationRevision,
+    checkpoint_verification: ToolRevisionCheckpointVerification,
 ) -> Result<(JournalEvent, ToolInvocation), StoreError> {
     let row = query_as::<_, ToolInvocationRow>(SELECT_TOOL_INVOCATION)
         .bind(tenant_id.as_str())
@@ -14063,7 +14076,12 @@ async fn verified_tool_revision(
     if revision > current {
         return Err(StoreError::ToolInvocationNotFound);
     }
-    verify_tool_invocation_base_checkpoint(transaction, &intent).await?;
+    if matches!(
+        checkpoint_verification,
+        ToolRevisionCheckpointVerification::FullLineage
+    ) {
+        verify_tool_invocation_base_checkpoint(transaction, &intent).await?;
+    }
     let stored =
         load_tool_invocation_revision_row(transaction, tenant_id, run_id, invocation_id, revision)
             .await

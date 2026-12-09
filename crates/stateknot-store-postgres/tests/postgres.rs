@@ -3300,7 +3300,42 @@ async fn assert_reference_backfill_rolls_back_on_corrupt_model_result(
     .unwrap();
     assert_eq!(restored.rows_affected(), 1);
     assert!(matches!(failed, Err(StoreError::CorruptData { .. })));
+    assert_no_backfilled_artifact_references(db, tenant, run).await;
 
+    // These two metadata values satisfy the SQL shape checks together. The
+    // unchanged canonical record still describes a committed Model response.
+    let (invocation, revision): (Uuid, i64) = query_as(
+        "UPDATE stateknot.model_invocation_revisions
+         SET status='failed', transition_kind='record_error'
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'
+         RETURNING invocation_id, revision",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let hidden_result = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await;
+    let restored = query(
+        "UPDATE stateknot.model_invocation_revisions
+         SET status='committed', transition_kind='record_response'
+         WHERE tenant_id=$1 AND run_id=$2 AND invocation_id=$3 AND revision=$4",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(invocation)
+    .bind(revision)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(restored.rows_affected(), 1);
+    assert!(matches!(hidden_result, Err(StoreError::CorruptData { .. })));
+    assert_no_backfilled_artifact_references(db, tenant, run).await;
+}
+
+async fn assert_no_backfilled_artifact_references(db: &PgPool, tenant: &TenantId, run: RunId) {
     let counts: (i64, i64) = query_as(
         "SELECT (SELECT count(*) FROM stateknot.artifact_reference_owners
                  WHERE tenant_id=$1 AND run_id=$2),
