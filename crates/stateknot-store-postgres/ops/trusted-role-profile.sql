@@ -1,6 +1,6 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema-45 trusted-server ACL profiles. Apply and audit use the same grants.
+-- Schema-46 trusted-server ACL profiles. Apply and audit use the same grants.
 -- Execute in one transaction with search_path=pg_catalog (see .psql wrapper).
 DO $profile$
 DECLARE
@@ -8,12 +8,21 @@ DECLARE
     retention_name text := current_setting('stateknot.profile_retention');
     operator_name text := nullif(current_setting('stateknot.profile_operator',true),'');
     archive_writer_name text := nullif(current_setting('stateknot.profile_archive_writer',true),'');
+    artifact_sweep_name text := nullif(current_setting('stateknot.profile_artifact_sweep',true),'');
+    profile_target text := coalesce(
+        nullif(current_setting('stateknot.profile_target',true),''),
+        CASE WHEN artifact_sweep_name IS NOT NULL THEN 'artifact_sweep'
+             WHEN archive_writer_name IS NOT NULL THEN 'archive_writer'
+             WHEN operator_name IS NOT NULL THEN 'operator'
+             ELSE 'base' END
+    );
     apply_changes boolean := current_setting('stateknot.profile_apply')::boolean;
     owner_id oid := (SELECT oid FROM pg_roles WHERE rolname=current_user);
     runtime_id oid;
     retention_id oid;
     operator_id oid;
     archive_writer_id oid;
+    artifact_sweep_id oid;
     -- Operator reads expose policy and lifecycle receipts without access to Run payloads.
     operator_tables constant text[] := ARRAY['run_legal_holds','run_retention_policies','run_retirements'];
     operator_routines constant oid[] := ARRAY[
@@ -42,6 +51,16 @@ DECLARE
     archive_writer_routines constant oid[] := ARRAY[
         archive_record_routine,archive_read_routine,artifact_archive_record,artifact_archive_read
     ];
+    artifact_sweep_retire constant oid := to_regprocedure(
+        'stateknot.retire_expired_artifact_publications(text,text,integer)'
+    )::oid;
+    artifact_sweep_list constant oid := to_regprocedure(
+        'stateknot.list_retired_artifact_publications(text,text,timestamptz,uuid,uuid,integer)'
+    )::oid;
+    artifact_sweep_validate constant oid := to_regprocedure(
+        'stateknot.validate_artifact_publication_sweep_scope(text,text,integer)'
+    )::oid;
+    artifact_sweep_routines constant oid[] := ARRAY[artifact_sweep_retire,artifact_sweep_list];
     artifact_ledgers constant text[] := ARRAY[
         'artifact_publications','artifact_reference_owners','artifact_reference_pins','run_archive_artifact_receipts'
     ];
@@ -115,10 +134,11 @@ DECLARE
     is_runtime boolean;
     is_operator boolean;
     is_archive_writer boolean;
+    is_artifact_sweep boolean;
+    is_restricted boolean;
     restricted_name text;
     restricted_id oid;
     restricted_routines oid[];
-    other_restricted_routines oid[];
     column_list text;
     actual_tables text[];
 BEGIN
@@ -148,6 +168,23 @@ BEGIN
         END IF;
         SELECT oid INTO STRICT archive_writer_id FROM pg_roles WHERE rolname=archive_writer_name;
     END IF;
+    IF artifact_sweep_name IS NULL AND current_setting('stateknot.profile_artifact_sweep_required',true)='true' THEN
+        RAISE EXCEPTION 'Artifact sweep role name is required';
+    END IF;
+    IF artifact_sweep_name IS NOT NULL THEN
+        IF artifact_sweep_name IN (runtime_name,retention_name,current_user,'public')
+           OR artifact_sweep_name IS NOT DISTINCT FROM operator_name
+           OR artifact_sweep_name IS NOT DISTINCT FROM archive_writer_name THEN
+            RAISE EXCEPTION 'Artifact sweep requires a distinct dedicated role';
+        END IF;
+        SELECT oid INTO STRICT artifact_sweep_id FROM pg_roles WHERE rolname=artifact_sweep_name;
+    END IF;
+    IF profile_target NOT IN ('base','operator','archive_writer','artifact_sweep')
+       OR (profile_target='operator' AND operator_id IS NULL)
+       OR (profile_target='archive_writer' AND archive_writer_id IS NULL)
+       OR (profile_target='artifact_sweep' AND artifact_sweep_id IS NULL) THEN
+        RAISE EXCEPTION 'profile target must identify a configured profile';
+    END IF;
     SELECT oid INTO runtime_id FROM pg_roles WHERE rolname=runtime_name;
     SELECT oid INTO retention_id FROM pg_roles WHERE rolname=retention_name;
     IF EXISTS (SELECT FROM pg_roles WHERE oid=owner_id AND (rolsuper OR rolcreaterole OR rolreplication OR rolbypassrls))
@@ -157,11 +194,11 @@ BEGIN
         RAISE EXCEPTION 'run as the non-superuser dedicated database and migration owner';
     END IF;
     FOR principal IN
-        SELECT * FROM pg_roles WHERE rolname IN (runtime_name,retention_name,operator_name,archive_writer_name)
+        SELECT * FROM pg_roles WHERE rolname IN (runtime_name,retention_name,operator_name,archive_writer_name,artifact_sweep_name)
     LOOP
         IF principal.rolsuper OR principal.rolcreatedb OR principal.rolcreaterole
            OR principal.rolreplication OR principal.rolbypassrls OR NOT principal.rolcanlogin
-           OR (principal.oid IN (operator_id,archive_writer_id) AND principal.rolinherit)
+           OR (principal.oid IN (operator_id,archive_writer_id,artifact_sweep_id) AND principal.rolinherit)
            OR EXISTS (SELECT FROM pg_auth_members WHERE member=principal.oid)
            OR EXISTS (SELECT FROM pg_auth_members WHERE roleid=principal.oid)
            OR EXISTS (SELECT FROM pg_database WHERE datdba=principal.oid) THEN
@@ -169,14 +206,14 @@ BEGIN
         END IF;
     END LOOP;
     IF (SELECT array_agg(version ORDER BY version) FROM public._sqlx_migrations WHERE success)
-       IS DISTINCT FROM ARRAY(SELECT generate_series(1,45)::bigint)
-       OR (SELECT count(*) FROM public._sqlx_migrations) <> 45 THEN
-        RAISE EXCEPTION 'profile requires exact schema version 45';
+       IS DISTINCT FROM ARRAY(SELECT generate_series(1,46)::bigint)
+       OR (SELECT count(*) FROM public._sqlx_migrations) <> 46 THEN
+        RAISE EXCEPTION 'profile requires exact schema version 46';
     END IF;
     SELECT array_agg(relname::text ORDER BY relname COLLATE "C") INTO actual_tables
       FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relkind IN ('r','p','v','m','f','S');
     IF actual_tables IS DISTINCT FROM tables THEN
-        RAISE EXCEPTION 'profile table inventory does not match schema 45';
+        RAISE EXCEPTION 'profile table inventory does not match schema 46';
     END IF;
     IF array_position(operator_routines,NULL::oid) IS NOT NULL
        OR EXISTS (
@@ -281,13 +318,32 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'profile requires the schema-44 Artifact reference receipt tables, target index and function';
     END IF;
+    IF (SELECT count(*) FROM pg_proc
+          WHERE oid=ANY(artifact_sweep_routines)
+            AND prokind='f' AND prosecdef AND proretset AND NOT proisstrict
+            AND pronargdefaults=0 AND provariadic=0
+            AND prorettype=to_regtype('stateknot.artifact_publications')
+            AND proconfig=ARRAY['search_path=pg_catalog']
+            AND ((oid=artifact_sweep_retire AND provolatile='v')
+                 OR (oid=artifact_sweep_list AND provolatile='s'))) <> 2
+       OR NOT EXISTS (
+          SELECT FROM pg_proc WHERE oid=artifact_sweep_validate
+            AND prokind='f' AND NOT prosecdef AND NOT proretset AND provolatile='s'
+            AND prorettype='void'::regtype AND proconfig=ARRAY['search_path=pg_catalog']
+       ) OR (SELECT count(*) FROM pg_index WHERE indrelid=to_regclass('stateknot.artifact_publications')
+          AND indexrelid IN (to_regclass('stateknot.artifact_publications_expiring'),
+                              to_regclass('stateknot.artifact_publications_retired_scan'),
+                              to_regclass('stateknot.artifact_publications_registration_history'))
+          AND indisvalid AND indisready AND indislive) <> 3 THEN
+        RAISE EXCEPTION 'profile requires the schema-46 Artifact sweep functions and indexes';
+    END IF;
     IF EXISTS (SELECT FROM pg_class WHERE relnamespace='stateknot'::regnamespace AND relowner<>owner_id)
        OR EXISTS (
            SELECT FROM pg_proc WHERE pronamespace='stateknot'::regnamespace
              AND (proowner<>owner_id
                   OR (prosecdef AND oid<>visibility_routine
                       AND NOT oid=ANY(operator_routines) AND NOT oid=ANY(archive_writer_routines)
-                      AND NOT oid=ANY(publication_definers) AND oid<>reference_recorder
+                      AND NOT oid=ANY(artifact_sweep_routines) AND NOT oid=ANY(publication_definers) AND oid<>reference_recorder
                       AND oid<>artifact_archive_guard))
        ) THEN
         RAISE EXCEPTION 'profile requires owner-controlled objects and only allowlisted definer functions';
@@ -300,7 +356,7 @@ BEGIN
             RAISE EXCEPTION 'unknown mutable column in role profile: %.%', table_name,column_name;
         END IF;
     END LOOP;
-    IF apply_changes AND operator_id IS NULL AND archive_writer_id IS NULL THEN
+    IF apply_changes AND profile_target='base' THEN
         EXECUTE format('REVOKE CREATE,TEMPORARY ON DATABASE %I FROM PUBLIC',current_database());
         EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I,%I',current_database(),runtime_name,retention_name);
         EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I,%I',current_database(),runtime_name,retention_name);
@@ -342,20 +398,34 @@ BEGIN
     ELSIF apply_changes THEN
         -- Apply only the requested restricted profile. All other configured
         -- roles must already pass the audit below.
-        restricted_name := coalesce(archive_writer_name,operator_name);
-        restricted_id := coalesce(archive_writer_id,operator_id);
-        restricted_routines := CASE WHEN archive_writer_id IS NOT NULL
-                                    THEN archive_writer_routines ELSE operator_routines END;
-        -- Recognize an archive writer provisioned before schema 45 as well.
-        other_restricted_routines := CASE WHEN archive_writer_id IS NOT NULL
-            THEN operator_routines ELSE ARRAY[archive_record_routine,archive_read_routine] END;
-        -- Refuse to repurpose an existing restricted LOGIN. Inspect its direct
-        -- routine suite so PUBLIC drift still runs through the normal audit.
-        IF (SELECT count(*) FROM pg_proc p WHERE p.oid=ANY(other_restricted_routines)
-            AND EXISTS (
-                SELECT FROM aclexplode(p.proacl) acl
-                WHERE acl.grantee=restricted_id AND acl.privilege_type='EXECUTE'
-            )) = cardinality(other_restricted_routines) THEN
+        CASE profile_target
+            WHEN 'operator' THEN
+                restricted_name := operator_name;
+                restricted_id := operator_id;
+                restricted_routines := operator_routines;
+            WHEN 'archive_writer' THEN
+                restricted_name := archive_writer_name;
+                restricted_id := archive_writer_id;
+                restricted_routines := archive_writer_routines;
+            WHEN 'artifact_sweep' THEN
+                restricted_name := artifact_sweep_name;
+                restricted_id := artifact_sweep_id;
+                restricted_routines := artifact_sweep_routines;
+        END CASE;
+        -- Recognize a role which already holds a different restricted profile,
+        -- including an archive writer provisioned before schema 45.
+        IF EXISTS (
+            SELECT FROM (VALUES
+                ('operator',operator_routines),
+                ('archive_writer',ARRAY[archive_record_routine,archive_read_routine]),
+                ('artifact_sweep',artifact_sweep_routines)
+            ) profiles(name,routines)
+            WHERE profiles.name<>profile_target
+              AND (SELECT count(*) FROM pg_proc p WHERE p.oid=ANY(profiles.routines)
+                    AND EXISTS (SELECT FROM aclexplode(p.proacl) acl
+                        WHERE acl.grantee=restricted_id AND acl.privilege_type='EXECUTE'))
+                  = cardinality(profiles.routines)
+        ) THEN
             RAISE EXCEPTION 'restricted role already holds the other profile routine suite';
         END IF;
         EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I',current_database(),restricted_name);
@@ -370,7 +440,7 @@ BEGIN
              WHERE attrelid=relation.oid AND attnum>0 AND NOT attisdropped;
             EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM %I',column_list,relation.oid::regclass,restricted_name);
         END LOOP;
-        IF archive_writer_id IS NULL THEN
+        IF profile_target='operator' THEN
             FOREACH table_name IN ARRAY operator_tables LOOP
                 EXECUTE format('GRANT SELECT ON stateknot.%I TO %I',table_name,restricted_name);
             END LOOP;
@@ -392,12 +462,12 @@ BEGIN
                 (SELECT defaclacl FROM pg_default_acl WHERE defaclrole=owner_id
                  AND defaclnamespace=0 AND defaclobjtype=privilege::"char"),
                 acldefault(privilege::"char",owner_id))) acl
-            WHERE grantee=0 OR grantee IN (runtime_id,retention_id,operator_id,archive_writer_id)
+            WHERE grantee=0 OR grantee IN (runtime_id,retention_id,operator_id,archive_writer_id,artifact_sweep_id)
         ) OR EXISTS (
             SELECT FROM pg_default_acl d CROSS JOIN LATERAL aclexplode(d.defaclacl) acl
              WHERE defaclrole=owner_id AND defaclobjtype=privilege::"char"
                AND defaclnamespace='stateknot'::regnamespace
-               AND (grantee=0 OR grantee IN (runtime_id,retention_id,operator_id,archive_writer_id))
+               AND (grantee=0 OR grantee IN (runtime_id,retention_id,operator_id,archive_writer_id,artifact_sweep_id))
         ) THEN
             RAISE EXCEPTION 'unsafe default privileges for future profile objects';
         END IF;
@@ -405,11 +475,13 @@ BEGIN
     -- Effective privileges, not only direct ACL entries: PUBLIC grants and
     -- column grants are additive and must not bypass the allowlist.
     FOR principal IN
-        SELECT oid,rolname FROM pg_roles WHERE rolname IN (runtime_name,retention_name,operator_name,archive_writer_name)
+        SELECT oid,rolname FROM pg_roles WHERE rolname IN (runtime_name,retention_name,operator_name,archive_writer_name,artifact_sweep_name)
     LOOP
         is_runtime := principal.rolname=runtime_name;
         is_operator := principal.oid IS NOT DISTINCT FROM operator_id;
         is_archive_writer := principal.oid IS NOT DISTINCT FROM archive_writer_id;
+        is_artifact_sweep := principal.oid IS NOT DISTINCT FROM artifact_sweep_id;
+        is_restricted := is_operator OR is_archive_writer OR is_artifact_sweep;
         IF NOT has_database_privilege(principal.oid,current_database(),'CONNECT')
            OR has_database_privilege(principal.oid,current_database(),'CREATE,TEMPORARY')
            OR has_database_privilege(principal.oid,current_database(),'CONNECT WITH GRANT OPTION')
@@ -417,14 +489,14 @@ BEGIN
            OR EXISTS (SELECT FROM pg_namespace WHERE nspname !~ '^pg_' AND has_schema_privilege(principal.oid,oid,'CREATE'))
            OR NOT has_schema_privilege(principal.oid,'stateknot','USAGE')
            OR has_schema_privilege(principal.oid,'public','USAGE')
-              IS DISTINCT FROM (NOT (is_operator OR is_archive_writer)) THEN
+              IS DISTINCT FROM (NOT is_restricted) THEN
             RAISE EXCEPTION 'unsafe database/schema privileges for profile principal';
         END IF;
         IF has_schema_privilege(principal.oid,'public','USAGE WITH GRANT OPTION')
            OR has_schema_privilege(principal.oid,'stateknot','USAGE WITH GRANT OPTION') THEN
             RAISE EXCEPTION 'unexpected schema grant option';
         END IF;
-        IF (is_operator OR is_archive_writer) AND EXISTS (
+        IF is_restricted AND EXISTS (
             SELECT FROM pg_namespace n
             WHERE n.nspname NOT IN ('stateknot','information_schema') AND n.nspname !~ '^pg_'
               AND has_schema_privilege(principal.oid,n.oid,'USAGE')
@@ -437,12 +509,12 @@ BEGIN
                    n.nspname='stateknot' AND c.relname=ANY(protected_tables) AS protected_metadata
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE (n.nspname='stateknot' AND c.relkind='r') OR c.oid='public._sqlx_migrations'::regclass
-               OR ((is_operator OR is_archive_writer) AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
+               OR (is_restricted AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
                    AND c.relkind IN ('r','p','v','m','f'))
         LOOP
             FOREACH privilege IN ARRAY ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER'] LOOP
                 allowed := CASE
-                    WHEN is_archive_writer OR relation.protected_metadata THEN false
+                    WHEN is_archive_writer OR is_artifact_sweep OR relation.protected_metadata THEN false
                     WHEN is_operator THEN relation.retention_metadata AND privilege='SELECT'
                     WHEN relation.retention_metadata THEN false
                     WHEN relation.relname='_sqlx_migrations' THEN privilege='SELECT'
@@ -460,7 +532,7 @@ BEGIN
             FOR col IN SELECT attnum,attname FROM pg_attribute WHERE attrelid=relation.oid AND attnum>0 AND NOT attisdropped LOOP
                 FOREACH privilege IN ARRAY ARRAY['SELECT','INSERT','UPDATE','REFERENCES'] LOOP
                     allowed := CASE
-                        WHEN is_archive_writer OR relation.protected_metadata THEN false
+                        WHEN is_archive_writer OR is_artifact_sweep OR relation.protected_metadata THEN false
                         WHEN is_operator THEN relation.retention_metadata AND privilege='SELECT'
                         WHEN relation.retention_metadata THEN false
                         WHEN relation.relname='_sqlx_migrations' THEN privilege='SELECT'
@@ -475,7 +547,7 @@ BEGIN
                 END LOOP;
             END LOOP;
         END LOOP;
-        IF (is_operator OR is_archive_writer) AND EXISTS (
+        IF is_restricted AND EXISTS (
             SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE CASE WHEN c.relkind='S' AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_'
                        THEN has_sequence_privilege(principal.oid,c.oid,'SELECT,USAGE,UPDATE')
@@ -486,10 +558,11 @@ BEGIN
         FOR routine IN
             SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
             WHERE n.nspname='stateknot'
-               OR ((is_operator OR is_archive_writer) AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_')
+               OR (is_restricted AND n.nspname<>'information_schema' AND n.nspname !~ '^pg_')
         LOOP
             allowed := CASE
                 WHEN is_archive_writer THEN routine.oid=ANY(archive_writer_routines)
+                WHEN is_artifact_sweep THEN routine.oid=ANY(artifact_sweep_routines)
                 WHEN is_operator THEN routine.oid=ANY(operator_routines)
                 ELSE is_runtime AND routine.oid IN ('stateknot.is_uuid_v7(uuid)'::regprocedure::oid,
                                                     visibility_routine,publication_reserve,reference_recorder)
@@ -517,7 +590,7 @@ BEGIN
         SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',owner_id))) acl
         WHERE p.oid IN (publication_reserve,publication_guard,publication_commit,publication_lock,
                         reference_recorder,artifact_archive_guard,artifact_archive_objects,
-                        artifact_archive_registration_digest)
+                        artifact_archive_registration_digest,artifact_sweep_validate)
           AND acl.grantee<>owner_id
           AND NOT (p.oid IN (publication_reserve,reference_recorder) AND acl.grantee=runtime_id
                    AND NOT acl.is_grantable)
@@ -527,6 +600,11 @@ BEGIN
           AND acl.grantee<>owner_id
           AND (acl.grantee=0 OR acl.is_grantable
                OR (archive_writer_id IS NOT NULL AND acl.grantee<>archive_writer_id))
+    ) OR EXISTS (
+        SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',owner_id))) acl
+        WHERE p.oid=ANY(artifact_sweep_routines)
+          AND acl.grantee<>owner_id
+          AND (acl.grantee IS DISTINCT FROM artifact_sweep_id OR acl.is_grantable)
     ) THEN
         RAISE EXCEPTION 'unexpected direct privilege on the Artifact publication or receipt boundary';
     END IF;

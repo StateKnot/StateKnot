@@ -213,6 +213,40 @@ lifecycle deletion off both final prefixes. An expired generation can still
 receive a delayed provider write. Version discovery and separately authorized
 cleanup must account for that outcome.
 
+### Sweep expired managed publications
+
+With schema 46, use a dedicated PostgreSQL sweep credential with the
+[Artifact publication sweep grants](postgresql-roles.md#artifact-publication-sweep). Select one authorized
+tenant and storage namespace. Call both functions in READ COMMITTED and set
+each page limit between 1 and 64.
+
+```sql
+SELECT *
+FROM stateknot.retire_expired_artifact_publications('tenant-a', 'artifacts-v2', 16);
+
+SELECT retired_at, artifact_id, generation, object_key
+FROM stateknot.list_retired_artifact_publications(
+    'tenant-a', 'artifacts-v2', NULL, NULL, NULL, 16
+)
+ORDER BY retired_at, artifact_id, generation;
+```
+
+The first function records and returns generations that expired without a
+committed registration. Run it in bounded transactions. The second reads
+durable retired generations and recovers them after a lost retirement response.
+Save the three cursor fields from the last processed row and pass them to the
+next page for the same tenant and namespace. On an empty page, start the next
+sweep with three NULL cursor fields. Continue sweeping old keys to discover
+late writes.
+
+Use the sweep output for database inventory. Physical object cleanup requires
+independent retention policy, legal hold, archive, and shared-reference checks.
+Qualify the storage account and namespace binding and the exact object version
+under a separate provider credential before authorizing a deletion. Keep
+automated lifecycle deletion disabled on both final object prefixes.
+[Retention RFC](rfcs/0028-run-retention-and-legal-hold.md#sweep-expired-managed-artifact-publications) ·
+[AWS exact-version deletion](https://docs.aws.amazon.com/AmazonS3/latest/userguide/DeletingObjectVersions.html)
+
 ## Remote URL policy
 
 Text, structured JSON, inline bytes, and external URL parts are supported.

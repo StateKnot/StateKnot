@@ -575,6 +575,15 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            46,
+            Cow::Borrowed("Expired Artifact publications"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0046_expired_artifact_publications.sql"
+            )),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -890,6 +899,31 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
           AND tgname = 'run_archive_artifact_receipts_immutable'
           AND NOT tgisinternal AND tgenabled IN ('O','A')
           AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
+   )
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_proc p
+        WHERE p.prokind = 'f' AND p.prosecdef AND p.proretset
+          AND p.prorettype = to_regtype('stateknot.artifact_publications')
+          AND p.proconfig = ARRAY['search_path=pg_catalog']
+          AND (p.oid, p.provolatile) IN (
+       (to_regprocedure('stateknot.retire_expired_artifact_publications(text,text,integer)'), 'v'::"char"),
+       (to_regprocedure('stateknot.list_retired_artifact_publications(text,text,timestamptz,uuid,uuid,integer)'), 's'::"char")
+   ))
+   AND NOT EXISTS (
+       SELECT FROM (VALUES
+           ('artifact_publications_expiring',
+            'CREATE INDEX artifact_publications_expiring ON stateknot.artifact_publications USING btree (tenant_id, storage_namespace, expires_at, artifact_id, generation) WHERE ((retired_at IS NULL) AND (committed_at IS NULL))'),
+           ('artifact_publications_retired_scan',
+            'CREATE INDEX artifact_publications_retired_scan ON stateknot.artifact_publications USING btree (tenant_id, storage_namespace, retired_at, artifact_id, generation) WHERE (retired_at IS NOT NULL)'),
+           ('artifact_publications_registration_history',
+            'CREATE INDEX artifact_publications_registration_history ON stateknot.artifact_publications USING btree (tenant_id, registration_key_digest, generation DESC)')
+       ) AS required(name, definition)
+       WHERE NOT EXISTS (
+           SELECT FROM pg_catalog.pg_index i
+           WHERE i.indexrelid = to_regclass('stateknot.' || required.name)
+             AND i.indrelid = to_regclass('stateknot.artifact_publications')
+             AND i.indisvalid AND i.indisready AND i.indislive
+             AND pg_get_indexdef(i.indexrelid) = required.definition
+       )
    )
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
