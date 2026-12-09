@@ -1934,15 +1934,26 @@ async fn check_archive_receipt(
     .await;
     Box::pin(concurrently_disable_archive_policy(fixture, &fresh)).await;
     assert_eq!(input.record(writer, operation).await.unwrap(), recorded);
-    for mutation in [
-        "UPDATE stateknot.run_archive_receipts SET recorded_at=recorded_at WHERE false",
-        "DELETE FROM stateknot.run_archive_receipts WHERE false",
-        "TRUNCATE stateknot.run_archive_receipts",
+    for (mutation, expected) in [
+        (
+            "UPDATE stateknot.run_archive_receipts SET recorded_at=recorded_at WHERE false",
+            "55000",
+        ),
+        (
+            "DELETE FROM stateknot.run_archive_receipts WHERE false",
+            "55000",
+        ),
+        ("TRUNCATE stateknot.run_archive_receipts", "0A000"),
+        (
+            "TRUNCATE stateknot.run_archive_receipts, stateknot.run_archive_artifact_receipts",
+            "55000",
+        ),
     ] {
         let error = query(mutation).execute(&fixture.owner).await.unwrap_err();
         assert_eq!(
             error.as_database_error().unwrap().code().as_deref(),
-            Some("55000")
+            Some(expected),
+            "{mutation}: {error}",
         );
     }
 }
