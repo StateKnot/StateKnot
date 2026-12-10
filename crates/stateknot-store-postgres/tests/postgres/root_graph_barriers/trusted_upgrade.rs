@@ -278,7 +278,7 @@ async fn result_with_pool(
 
 async fn facts(db: &PgPool) -> Vec<(String, i64, String)> {
     let names = query_scalar::<_, String>(
-        "SELECT tablename FROM pg_tables WHERE schemaname='stateknot' AND tablename NOT IN ('graph_wait_conditions','run_retention_policies','run_legal_holds','run_retirements','run_archive_artifact_receipts','run_archive_receipts','artifact_publications','artifact_reference_owners','artifact_reference_pins') ORDER BY tablename",
+        "SELECT tablename FROM pg_tables WHERE schemaname='stateknot' AND tablename NOT IN ('graph_wait_conditions','run_retention_policies','run_legal_holds','run_retirements','run_archive_artifact_receipts','run_archive_receipts','artifact_publications','artifact_reference_owners','artifact_reference_pins','artifact_publication_delete_dispatches') ORDER BY tablename",
     )
     .fetch_all(db)
     .await
@@ -294,6 +294,18 @@ async fn facts(db: &PgPool) -> Vec<(String, i64, String)> {
         values.push((name, count, digest));
     }
     values
+}
+
+async fn assert_dispatch_ledger_starts_empty(db: &PgPool) {
+    let dispatches: i64 =
+        query_scalar("SELECT count(*) FROM stateknot.artifact_publication_delete_dispatches")
+            .fetch_one(db)
+            .await
+            .unwrap();
+    assert_eq!(
+        dispatches, 0,
+        "migrating historical Runs must not create deletion dispatches"
+    );
 }
 
 async fn checksums(db: &PgPool) -> Vec<(i64, Vec<u8>, bool)> {
@@ -334,6 +346,7 @@ async fn populated_source34_upgrade_preserves_full_v1_and_lost_ack_before_callba
         .await
         .unwrap();
     assert_eq!(facts(&fixture.db).await, before);
+    assert_dispatch_ledger_starts_empty(&fixture.db).await;
     assert_eq!(checksums(&fixture.db).await, migrations);
     assert_eq!(function_owners(&fixture.db).await, owners);
     let upgraded = PostgresStore::connect(&fixture.url, fixture.options.clone())
@@ -416,6 +429,7 @@ async fn populated_source35_upgrade() {
         .await
         .unwrap();
     assert_eq!(facts(&fixture.db).await, before);
+    assert_dispatch_ledger_starts_empty(&fixture.db).await;
     let retained: Vec<(i64, Vec<u8>, bool)> = query_as(
         "SELECT version,checksum,success FROM public._sqlx_migrations WHERE version<=35 ORDER BY version")
         .fetch_all(&fixture.db).await.unwrap();
