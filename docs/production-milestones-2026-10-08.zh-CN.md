@@ -284,6 +284,13 @@ Interface、目录准入、关联/聚合限额、逐调用发送阶段、取消�
 
 ## R2 持久数据生命周期
 
+2026-12-10，R2 仍在进行。退役 Run 的逻辑备份、归档回执和有界 Artifact 扫描已进入候选分支。
+精确版本字节核验通过 [#229 的完整 CI](https://github.com/StateKnot/StateKnot/actions/runs/48504533333)。
+法律保全覆盖每个原始版本。新租户策略可在提交时生效，历史删除结果未知时须继续核对。
+[schema 47 与角色验收](https://github.com/StateKnot/StateKnot/pull/230)及
+[同租户挂起 Run 恢复演练](https://github.com/StateKnot/StateKnot/pull/231)分别跟踪这两项交付。
+原生 S3 物理清理保持停用，启用前须取得存储端拦截在途删除的实证；[真实 AWS 验收](https://github.com/StateKnot/StateKnot/issues/214)、容量增长边界及合并仍待完成。
+
 ### 交付任务
 
 - 定义并实现租户保留策略、法律保留、逻辑删除标记、归档及物理清理顺序。
