@@ -2073,6 +2073,10 @@ async fn check_archive_receipt(
         ("TRUNCATE stateknot.run_archive_receipts", "0A000"),
         (
             "TRUNCATE stateknot.run_archive_receipts, stateknot.run_archive_artifact_receipts",
+            "0A000",
+        ),
+        (
+            "TRUNCATE stateknot.run_archive_receipts, stateknot.run_archive_artifact_receipts, stateknot.artifact_publication_delete_dispatches",
             "55000",
         ),
     ] {
