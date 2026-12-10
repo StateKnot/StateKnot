@@ -257,6 +257,15 @@ resumable procedure. See the PostgreSQL
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html), and
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) documentation.
 
+Before restoring service, exercise a waiting Run in the same tenant as the
+retired Run. Use a designated test Run, its recorded graph version and digest,
+and the executors the deployment retains for that version. In the isolated
+restore, compare the pending approval and Checkpoint with their saved IDs and
+Journal head. Resolve the original approval using a test identity authorized
+for that Run. Drive the Run from the restored state and check that only the
+successor executes. Keep the restore isolated if the pinned graph or executor
+is unavailable.
+
 ### Inventory registered Artifacts in the backup snapshot
 
 After exporting the retired Run snapshot and before releasing it, collect the

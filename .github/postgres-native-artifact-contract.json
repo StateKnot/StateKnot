@@ -1148,7 +1148,7 @@
       "source_step_sha256": "16a5cf71355c88693329f776302eefc8775b6df39998b73ca17a17ef96fd5b89",
       "shard": "process",
       "candidate_index": 22,
-      "equivalence": "original consumed Child Join logical restore plus exact retired Run exported-snapshot restore marker; source_step_sha256 retains its historical identity"
+      "equivalence": "original consumed Child Join and retired Run snapshot restore plus same-tenant pending approval recovery under the pinned graph; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 27,
@@ -1423,7 +1423,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "1112b121527e339510fe79d5bb1a8a98c2eef350bd4cf847930efe2657b5017d",
+  "current_candidate_workflow_sha256": "07e5f4ce7459b580d45a68741e710057055912b1cca6e38f98f2b63a11132ed4",
   "explicit_extra_steps": [
     {
       "shard": "native",

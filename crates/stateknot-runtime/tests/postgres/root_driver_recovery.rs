@@ -5,7 +5,8 @@
 
 use super::*;
 use stateknot_core::{
-    InterruptId, InterruptResolutionIntent, InterruptResolver, RunInterruptKind, ScopeSet,
+    InterruptId, InterruptRequest, InterruptResolutionIntent, InterruptResolver, RunInterruptKind,
+    ScopeSet,
 };
 
 async fn admit(
@@ -178,20 +179,44 @@ async fn assert_resumed(
     assert_eq!(handoff.plan().barrier().base_checkpoint(), &expected.head());
     assert_eq!(resumed.report().whole_replay_passes(), 1);
     assert_eq!(resumed.report().node_attempts_started(), 1);
-    assert_eq!(fixture.first_calls.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.second_calls.load(Ordering::SeqCst), 1);
     assert!(!store.load_run(tenant, run).await.unwrap().is_quarantined());
 }
 
-async fn commit_and_resolve_wait(
+async fn wait_handoff(
     store: &PostgresStore,
     fixture: &DriverFixture,
     tenant: &TenantId,
     ids: AgentRunIds,
-    interrupt: InterruptId,
-    principal: PrincipalIdentity,
-    handoff: stateknot_runtime::GraphLifecycleBarrierHandoff,
-) -> CheckpointId {
+) -> (RunFence, stateknot_runtime::GraphLifecycleBarrierHandoff) {
+    Box::pin(admit(store, fixture, tenant, ids)).await;
+    let first = store
+        .claim_lease(tenant, ids.run_id(), AttemptId::generate())
+        .await
+        .unwrap()
+        .lease()
+        .clone();
+    let initial = driver(store, fixture, 1024)
+        .drive(first.fence().clone(), CancellationSignal::never())
+        .await
+        .unwrap();
+    let GraphDriveOutcome::LifecycleBarrierReady(handoff) = initial.into_parts().0 else {
+        panic!("actual Root Wait handoff required");
+    };
+    assert!(matches!(
+        handoff.plan().disposition(),
+        GraphBarrierDisposition::Wait { .. }
+    ));
+    (first.fence().clone(), *handoff)
+}
+
+async fn commit_wait(
+    store: &PostgresStore,
+    fixture: &DriverFixture,
+    tenant: &TenantId,
+    run: RunId,
+    handoff: &stateknot_runtime::GraphLifecycleBarrierHandoff,
+) -> (DurableGraphLifecycle, stateknot_store_postgres::StoredRun) {
     let lifecycle = DurableGraphLifecycle::new(
         store.clone(),
         fixture.registry.clone(),
@@ -204,9 +229,24 @@ async fn commit_and_resolve_wait(
         panic!("actual whole Root Wait must commit");
     };
     assert_eq!(wait.waits().len(), 1);
-    let saved = store.load_run(tenant, ids.run_id()).await.unwrap();
+    let saved = store.load_run(tenant, run).await.unwrap();
     assert_eq!(saved.lifecycle().status(), RunStatus::Waiting);
     assert!(saved.lease().is_none());
+    assert_eq!(saved.unresolved_wait_count(), 1);
+    (lifecycle, saved)
+}
+
+async fn commit_and_resolve_wait(
+    store: &PostgresStore,
+    fixture: &DriverFixture,
+    tenant: &TenantId,
+    ids: AgentRunIds,
+    interrupt: InterruptId,
+    principal: PrincipalIdentity,
+    handoff: stateknot_runtime::GraphLifecycleBarrierHandoff,
+) -> CheckpointId {
+    let (lifecycle, saved) =
+        Box::pin(commit_wait(store, fixture, tenant, ids.run_id(), &handoff)).await;
     Box::pin(resolve(store, tenant, ids.run_id(), interrupt, principal)).await;
     let resolved = store.load_run(tenant, ids.run_id()).await.unwrap();
     assert_eq!(resolved.lifecycle().status(), RunStatus::Active);
@@ -217,6 +257,123 @@ async fn commit_and_resolve_wait(
         GraphBarrierLifecycleOutcome::Waiting(WaitCheckpointCommitOutcome::Idempotent { .. })
     ));
     saved.checkpoint().unwrap().checkpoint_id()
+}
+
+fn approver() -> PrincipalIdentity {
+    PrincipalIdentity::new(
+        "https://issuer.example.com/root-driver".parse().unwrap(),
+        "approver".parse().unwrap(),
+    )
+}
+
+pub(super) struct WaitingApproval {
+    checkpoint: Checkpoint,
+    request: InterruptRequest,
+    previous_fence: RunFence,
+}
+
+impl WaitingApproval {
+    pub(super) fn run_id(&self) -> RunId {
+        self.checkpoint.run_id()
+    }
+
+    pub(super) async fn park(store: &PostgresStore, tenant: &TenantId) -> Self {
+        let principal = approver();
+        let interrupt = InterruptId::generate();
+        let fixture = interrupt_fixture(interrupt, &principal);
+        let ids = AgentRunIds::generate();
+        let (previous_fence, handoff) = Box::pin(wait_handoff(store, &fixture, tenant, ids)).await;
+        Box::pin(commit_wait(store, &fixture, tenant, ids.run_id(), &handoff)).await;
+        let checkpoint = store
+            .load_current_checkpoint(tenant, ids.run_id())
+            .await
+            .unwrap()
+            .unwrap();
+        let request = store
+            .load_interrupt_request(tenant, ids.run_id(), interrupt)
+            .await
+            .unwrap();
+        assert_eq!(checkpoint.graph(), &fixture.graph.reference());
+        assert_eq!(request.intent().required_principal(), Some(&principal));
+        assert_eq!(fixture.first_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.second_calls.load(Ordering::SeqCst), 0);
+        Self {
+            checkpoint,
+            request,
+            previous_fence,
+        }
+    }
+
+    pub(super) async fn resume(&self, restored: &PostgresStore, tenant: &TenantId) {
+        let run = self.run_id();
+        let interrupt = self.request.intent().interrupt_id();
+        let admission = restored
+            .load_visible_agent_admission(tenant, run)
+            .await
+            .unwrap();
+        assert_eq!(admission.checkpoint().graph(), self.checkpoint.graph());
+        let saved = admission.run();
+        assert_eq!(saved.lifecycle().status(), RunStatus::Waiting);
+        assert_eq!(saved.unresolved_wait_count(), 1);
+        assert!(saved.lease().is_none());
+        assert_eq!(self.checkpoint.tenant_id(), tenant);
+        assert_eq!(
+            restored
+                .load_current_checkpoint(tenant, run)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(&self.checkpoint)
+        );
+        assert_eq!(
+            restored
+                .load_interrupt_request(tenant, run, interrupt)
+                .await
+                .unwrap(),
+            self.request
+        );
+        assert!(matches!(
+            restored
+                .claim_lease(tenant, run, AttemptId::generate())
+                .await,
+            Err(StoreError::RunNotRunnable)
+        ));
+        assert!(matches!(
+            restored
+                .load_run(&crate::tenant("unrelated-wait-restore"), run)
+                .await,
+            Err(StoreError::RunNotFound)
+        ));
+
+        let principal = approver();
+        let rebuilt = interrupt_fixture(interrupt, &principal);
+        assert_eq!(&rebuilt.graph.reference(), self.checkpoint.graph());
+        Box::pin(resolve(restored, tenant, run, interrupt, principal)).await;
+        let ready = restored.load_run(tenant, run).await.unwrap();
+        assert_eq!(ready.lifecycle().status(), RunStatus::Active);
+        assert_eq!(ready.unresolved_wait_count(), 0);
+        let lease = restored
+            .claim_lease(tenant, run, AttemptId::generate())
+            .await
+            .unwrap()
+            .lease()
+            .clone();
+        assert!(lease.fence().epoch() > self.previous_fence.epoch());
+        let resumed = driver(restored, &rebuilt, 1024)
+            .drive(lease.fence().clone(), CancellationSignal::never())
+            .await
+            .unwrap();
+        Box::pin(assert_resumed(
+            restored,
+            &rebuilt,
+            tenant,
+            run,
+            self.checkpoint.checkpoint_id(),
+            &resumed,
+        ))
+        .await;
+        assert_eq!(rebuilt.first_calls.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[tokio::test]
@@ -270,6 +427,7 @@ async fn root_continue_yield_then_fresh_higher_fence_driver_replays_whole_bundle
         &resumed,
     ))
     .await;
+    assert_eq!(fixture.first_calls.load(Ordering::SeqCst), 1);
     store.close().await;
 }
 
@@ -279,34 +437,14 @@ async fn root_wait_resolution_and_original_ack_then_fresh_driver_replay() {
     let Some(store) = test_store().await else {
         return;
     };
-    let principal = PrincipalIdentity::new(
-        "https://issuer.example.com/root-driver".parse().unwrap(),
-        "approver".parse().unwrap(),
-    );
+    let principal = approver();
     let interrupt = InterruptId::generate();
     let fixture = interrupt_fixture(interrupt, &principal);
     let tenant = tenant("root-driver-wait-restart");
     let ids = AgentRunIds::generate();
-    Box::pin(admit(&store, &fixture, &tenant, ids)).await;
-    let first = store
-        .claim_lease(&tenant, ids.run_id(), AttemptId::generate())
-        .await
-        .unwrap()
-        .lease()
-        .clone();
-    let initial = driver(&store, &fixture, 1024)
-        .drive(first.fence().clone(), CancellationSignal::never())
-        .await
-        .unwrap();
-    let GraphDriveOutcome::LifecycleBarrierReady(handoff) = initial.into_parts().0 else {
-        panic!("actual Root Wait handoff required");
-    };
-    assert!(matches!(
-        handoff.plan().disposition(),
-        GraphBarrierDisposition::Wait { .. }
-    ));
+    let (first, handoff) = Box::pin(wait_handoff(&store, &fixture, &tenant, ids)).await;
     let checkpoint = Box::pin(commit_and_resolve_wait(
-        &store, &fixture, &tenant, ids, interrupt, principal, *handoff,
+        &store, &fixture, &tenant, ids, interrupt, principal, handoff,
     ))
     .await;
     let next = store
@@ -315,7 +453,7 @@ async fn root_wait_resolution_and_original_ack_then_fresh_driver_replay() {
         .unwrap()
         .lease()
         .clone();
-    assert!(next.fence().epoch() > first.fence().epoch());
+    assert!(next.fence().epoch() > first.epoch());
     let resumed = driver(&store, &fixture, 1024)
         .drive(next.fence().clone(), CancellationSignal::never())
         .await
@@ -329,5 +467,6 @@ async fn root_wait_resolution_and_original_ack_then_fresh_driver_replay() {
         &resumed,
     ))
     .await;
+    assert_eq!(fixture.first_calls.load(Ordering::SeqCst), 1);
     store.close().await;
 }
