@@ -2187,17 +2187,28 @@ async fn check_empty_artifact_archive_receipt(
     let mut changed = proof;
     changed["inventory_sha256"] = json!(Digest::sha256(b"different verified inventory"));
     assert_retention_error(record(&changed).await, "23505");
-    for mutation in [
-        "UPDATE stateknot.run_archive_artifact_receipts SET recorded_at=recorded_at WHERE false",
-        "DELETE FROM stateknot.run_archive_artifact_receipts WHERE false",
-        "TRUNCATE stateknot.run_archive_artifact_receipts",
+    for (mutation, expected) in [
+        (
+            "UPDATE stateknot.run_archive_artifact_receipts SET recorded_at=recorded_at WHERE false",
+            "55000",
+        ),
+        (
+            "DELETE FROM stateknot.run_archive_artifact_receipts WHERE false",
+            "55000",
+        ),
+        // PostgreSQL checks referencing tables before firing statement triggers.
+        ("TRUNCATE stateknot.run_archive_artifact_receipts", "0A000"),
+        (
+            "TRUNCATE stateknot.run_archive_artifact_receipts, stateknot.artifact_publication_delete_dispatches",
+            "55000",
+        ),
     ] {
         assert_retention_error(
             query(mutation)
                 .execute(&fixture.owner)
                 .await
                 .map(|_| Value::Null),
-            "55000",
+            expected,
         );
     }
 }
