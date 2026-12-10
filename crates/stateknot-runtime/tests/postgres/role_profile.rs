@@ -62,7 +62,8 @@ struct Fixture {
     operator: PgPool,
     archive_writer: PgPool,
     artifact_sweep: PgPool,
-    names: [String; 6],
+    artifact_reconcile: PgPool,
+    names: [String; 8],
     database: String,
     runtime_url: String,
     retention_url: String,
@@ -119,6 +120,8 @@ impl Fixture {
             format!("sk_operator_{suffix}"),
             format!("sk_archiver_{suffix}"),
             format!("sk_sweep_{suffix}"),
+            format!("sk_backup_{suffix}"),
+            format!("sk_reconcile_{suffix}"),
         ];
         let database = format!("sk_roles_{suffix}");
         for name in &names {
@@ -152,6 +155,7 @@ impl Fixture {
             operator: pool(role_options(&names[3])).await,
             archive_writer: pool(role_options(&names[4])).await,
             artifact_sweep: pool(role_options(&names[5])).await,
+            artifact_reconcile: pool(role_options(&names[7])).await,
             names,
             database,
             runtime_url,
@@ -162,19 +166,37 @@ impl Fixture {
     }
 
     async fn profile(&self, apply: bool) -> Result<(), sqlx_core::error::Error> {
-        let installed = query_scalar::<_, bool>(
+        let (sweep_installed, reconcile_installed): (bool, bool) = query_as(
             "SELECT has_function_privilege($1::name,
-                'stateknot.retire_expired_artifact_publications(text,text,integer)', 'EXECUTE')",
+                        'stateknot.retire_expired_artifact_publications(text,text,integer)', 'EXECUTE'),
+                    has_function_privilege($2::name,
+                        'stateknot.list_pending_artifact_publication_deletes(text,uuid,integer)', 'EXECUTE')",
         )
         .bind(&self.names[5])
+        .bind(&self.names[7])
         .fetch_one(&self.owner)
         .await?;
-        for (phase, target) in ["base", "operator", "archive_writer", "artifact_sweep"]
-            .into_iter()
-            .enumerate()
+        // Replaying an older profile can preserve the sweep grants while the
+        // newly installed schema 47 routines still have owner-only privileges.
+        let installed_roles = if !apply || reconcile_installed {
+            4
+        } else if sweep_installed {
+            3
+        } else {
+            0
+        };
+        for (phase, target) in [
+            "base",
+            "operator",
+            "archive_writer",
+            "artifact_sweep",
+            "artifact_reconcile",
+        ]
+        .into_iter()
+        .enumerate()
         {
-            let restricted_roles = if !apply || installed { 3 } else { phase };
-            self.profile_phase(apply, target, restricted_roles).await?;
+            self.profile_phase(apply, target, phase.max(installed_roles))
+                .await?;
         }
         Ok(())
     }
@@ -194,8 +216,9 @@ impl Fixture {
                     set_config('stateknot.profile_operator',$3,true),
                     set_config('stateknot.profile_archive_writer',$4,true),
                     set_config('stateknot.profile_artifact_sweep',$5,true),
-                    set_config('stateknot.profile_apply',$6,true),
-                    set_config('stateknot.profile_target',$7,true)",
+                    set_config('stateknot.profile_artifact_reconcile',$6,true),
+                    set_config('stateknot.profile_apply',$7,true),
+                    set_config('stateknot.profile_target',$8,true)",
         )
         .bind(&self.names[1])
         .bind(&self.names[2])
@@ -214,6 +237,11 @@ impl Fixture {
         } else {
             ""
         })
+        .bind(if restricted_roles >= 4 {
+            &self.names[7]
+        } else {
+            ""
+        })
         .bind(apply.to_string())
         .bind(target)
         .execute(&mut *tx)
@@ -228,6 +256,7 @@ impl Fixture {
         self.operator.close().await;
         self.archive_writer.close().await;
         self.artifact_sweep.close().await;
+        self.artifact_reconcile.close().await;
         self.owner.close().await;
         query(&format!("DROP DATABASE {}", self.database))
             .execute(&self.admin)
@@ -261,6 +290,7 @@ async fn privilege_rejections(fixture: &Fixture) {
         (&fixture.operator, &fixture.names[3]),
         (&fixture.archive_writer, &fixture.names[4]),
         (&fixture.artifact_sweep, &fixture.names[5]),
+        (&fixture.artifact_reconcile, &fixture.names[7]),
     ] {
         let identity = query_as::<_, (String, String, bool)>(
             "SELECT current_user::text,session_user::text,rolsuper FROM pg_roles WHERE rolname=current_user")
@@ -284,6 +314,12 @@ async fn privilege_rejections(fixture: &Fixture) {
             "DELETE FROM stateknot.graph_wait_conditions WHERE false",
             "UPDATE stateknot.node_attempt_completions SET tool_charges=NULL WHERE false",
             "DELETE FROM stateknot.run_events WHERE false",
+            "SELECT * FROM stateknot.artifact_publication_delete_dispatches LIMIT 0",
+            "UPDATE stateknot.artifact_publication_delete_dispatches SET absence_observed_at=now() WHERE false",
+            "DELETE FROM stateknot.artifact_publication_delete_dispatches WHERE false",
+            "SELECT stateknot.authorize_artifact_publication_delete(
+                'denied',NULL::uuid,NULL::uuid,NULL::uuid,NULL::uuid,NULL::bigint,
+                NULL::text,NULL::text,NULL::text,NULL::text,NULL::text,NULL::bigint,NULL::bytea)",
             "DELETE FROM stateknot.tool_authorization_receipts WHERE false",
             "TRUNCATE stateknot.run_events",
             "ALTER TABLE stateknot.runs DISABLE TRIGGER ALL",
@@ -296,6 +332,7 @@ async fn privilege_rejections(fixture: &Fixture) {
         }
         denied(pool, &format!("SET ROLE {}", fixture.names[0])).await;
     }
+    artifact_reconcile_privileges(fixture).await;
     denied(
         &fixture.runtime,
         "DELETE FROM stateknot.scheduler_fairness_reservations WHERE false",
@@ -331,6 +368,33 @@ async fn privilege_rejections(fixture: &Fixture) {
             .await
             .is_err()
     );
+}
+
+async fn artifact_reconcile_privileges(fixture: &Fixture) {
+    for pool in [
+        &fixture.runtime,
+        &fixture.retention,
+        &fixture.operator,
+        &fixture.archive_writer,
+        &fixture.artifact_sweep,
+    ] {
+        for sql in [
+            "SELECT stateknot.get_artifact_publication_delete('denied',NULL::uuid)",
+            "SELECT stateknot.list_pending_artifact_publication_deletes('denied',NULL::uuid,1)",
+            "SELECT stateknot.record_artifact_publication_absence(
+                'denied',NULL::uuid,NULL::text,NULL::text,NULL::text,NULL::text,
+                NULL::text,NULL::text,NULL::timestamptz)",
+        ] {
+            denied(pool, sql).await;
+        }
+    }
+    let pending: i64 = query_scalar(
+        "SELECT count(*) FROM stateknot.list_pending_artifact_publication_deletes('empty',NULL::uuid,1)",
+    )
+    .fetch_one(&fixture.artifact_reconcile)
+    .await
+    .unwrap();
+    assert_eq!(pending, 0);
 }
 
 async fn run_retention_privileges(fixture: &Fixture) {
@@ -578,8 +642,35 @@ async fn qualify_artifact_reference_receipts(fixture: &Fixture, store: &Postgres
     assert_eq!(counts, (1, 0));
 }
 
-async fn drift_is_rejected(fixture: &Fixture) {
+async fn backup_column_grant_is_rejected(fixture: &Fixture) {
+    let backup = &fixture.names[6];
+    let dispatches = "stateknot.artifact_publication_delete_dispatches";
+    query(&format!("GRANT SELECT ON {dispatches} TO {backup}"))
+        .execute(&fixture.owner)
+        .await
+        .unwrap();
     fixture.profile(false).await.unwrap();
+    query(&format!(
+        "GRANT UPDATE (absence_observed_at) ON {dispatches} TO {backup}"
+    ))
+    .execute(&fixture.owner)
+    .await
+    .unwrap();
+    assert!(fixture.profile(false).await.is_err());
+    query(&format!(
+        "REVOKE UPDATE (absence_observed_at) ON {dispatches} FROM {backup}"
+    ))
+    .execute(&fixture.owner)
+    .await
+    .unwrap();
+    query(&format!("REVOKE SELECT ON {dispatches} FROM {backup}"))
+        .execute(&fixture.owner)
+        .await
+        .unwrap();
+}
+
+async fn drift_is_rejected(fixture: &Fixture) {
+    backup_column_grant_is_rejected(fixture).await;
     fixture.profile(true).await.unwrap();
     for sql in [
         "GRANT UPDATE ON stateknot.run_events TO PUBLIC".to_owned(),
@@ -1982,6 +2073,10 @@ async fn check_archive_receipt(
         ("TRUNCATE stateknot.run_archive_receipts", "0A000"),
         (
             "TRUNCATE stateknot.run_archive_receipts, stateknot.run_archive_artifact_receipts",
+            "0A000",
+        ),
+        (
+            "TRUNCATE stateknot.run_archive_receipts, stateknot.run_archive_artifact_receipts, stateknot.artifact_publication_delete_dispatches",
             "55000",
         ),
     ] {
@@ -2096,17 +2191,28 @@ async fn check_empty_artifact_archive_receipt(
     let mut changed = proof;
     changed["inventory_sha256"] = json!(Digest::sha256(b"different verified inventory"));
     assert_retention_error(record(&changed).await, "23505");
-    for mutation in [
-        "UPDATE stateknot.run_archive_artifact_receipts SET recorded_at=recorded_at WHERE false",
-        "DELETE FROM stateknot.run_archive_artifact_receipts WHERE false",
-        "TRUNCATE stateknot.run_archive_artifact_receipts",
+    for (mutation, expected) in [
+        (
+            "UPDATE stateknot.run_archive_artifact_receipts SET recorded_at=recorded_at WHERE false",
+            "55000",
+        ),
+        (
+            "DELETE FROM stateknot.run_archive_artifact_receipts WHERE false",
+            "55000",
+        ),
+        // PostgreSQL checks referencing tables before firing statement triggers.
+        ("TRUNCATE stateknot.run_archive_artifact_receipts", "0A000"),
+        (
+            "TRUNCATE stateknot.run_archive_artifact_receipts, stateknot.artifact_publication_delete_dispatches",
+            "55000",
+        ),
     ] {
         assert_retention_error(
             query(mutation)
                 .execute(&fixture.owner)
                 .await
                 .map(|_| Value::Null),
-            "55000",
+            expected,
         );
     }
 }
@@ -2729,7 +2835,7 @@ async fn trusted_sql_role_profile_enforces_privileges_and_runs_durable_work() {
         .fetch_one(&fixture.owner)
         .await
         .unwrap();
-    assert_eq!(schema_version, 46);
+    assert_eq!(schema_version, 47);
     store.close().await;
     fixture.cleanup().await;
     emit_role_profile_evidence(schema_version, &version);

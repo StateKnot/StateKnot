@@ -584,6 +584,15 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            47,
+            Cow::Borrowed("Artifact publication delete dispatches"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0047_artifact_publication_delete_dispatches.sql"
+            )),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -925,6 +934,53 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
              AND pg_get_indexdef(i.indexrelid) = required.definition
        )
    )
+   AND EXISTS (
+       SELECT FROM pg_catalog.pg_class
+       WHERE oid=to_regclass('stateknot.artifact_publication_delete_dispatches') AND relkind='r'
+   )
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_proc p
+        WHERE p.prokind='f' AND NOT p.proisstrict
+          AND p.pronargdefaults=0 AND p.provariadic=0
+          AND p.prorettype=to_regtype('stateknot.artifact_publication_delete_dispatches')
+          AND p.proconfig=ARRAY['search_path=pg_catalog']
+          AND (p.oid,p.provolatile,p.proretset,p.prosecdef) IN (
+       (to_regprocedure('stateknot.authorize_artifact_publication_delete(text,uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,bigint,bytea)'),'v'::"char",false,false),
+       (to_regprocedure('stateknot.get_artifact_publication_delete(text,uuid)'),'s'::"char",true,true),
+       (to_regprocedure('stateknot.list_pending_artifact_publication_deletes(text,uuid,integer)'),'s'::"char",true,true),
+       (to_regprocedure('stateknot.record_artifact_publication_absence(text,uuid,text,text,text,text,text,text,timestamptz)'),'v'::"char",false,true)
+   ))
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_proc p
+        WHERE p.prokind='f' AND p.provolatile='v' AND NOT p.proretset
+          AND p.proconfig=ARRAY['search_path=pg_catalog']
+          AND (p.oid,p.prosecdef,p.prorettype) IN (
+       (to_regprocedure('stateknot.guard_artifact_publication_delete_settlement()'),false,'pg_catalog.trigger'::regtype),
+       (to_regprocedure('stateknot.require_new_run_retention_operation(text,uuid)'),false,'pg_catalog.void'::regtype)
+   ))
+   AND (SELECT count(*) FROM pg_catalog.pg_trigger
+        WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgconstraint=0 AND tgqual IS NULL AND tgnargs=0
+          AND (tgrelid,tgname,tgtype,tgfoid) IN (
+       (to_regclass('stateknot.artifact_publication_delete_dispatches'),'artifact_publication_delete_dispatches_immutable',
+        42,to_regprocedure('stateknot.reject_run_retention_edit()')),
+       (to_regclass('stateknot.artifact_publication_delete_dispatches'),'artifact_publication_delete_dispatches_settlement',
+        19,to_regprocedure('stateknot.guard_artifact_publication_delete_settlement()'))
+   )) = 2
+   AND EXISTS (
+       SELECT FROM pg_catalog.pg_index i
+       WHERE i.indexrelid=to_regclass('stateknot.artifact_publication_delete_dispatches_pending_operation')
+         AND i.indrelid=to_regclass('stateknot.artifact_publication_delete_dispatches')
+         AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisunique
+         AND i.indnkeyatts=2 AND i.indnatts=2 AND i.indexprs IS NULL
+         AND pg_get_indexdef(i.indexrelid,1,false)='tenant_id'
+         AND pg_get_indexdef(i.indexrelid,2,false)='operation_id'
+         AND pg_get_expr(i.indpred,i.indrelid)='(absence_recorded_at IS NULL)'
+   )
+   AND (SELECT count(*)=1 AND bool_and(i.indisprimary AND i.indisvalid AND i.indisready AND i.indislive
+              AND i.indnkeyatts=2 AND i.indnatts=2 AND i.indpred IS NULL AND i.indexprs IS NULL
+              AND pg_get_indexdef(i.indexrelid,1,false)='tenant_id'
+              AND pg_get_indexdef(i.indexrelid,2,false)='operation_id')
+       FROM pg_catalog.pg_index i
+       WHERE i.indrelid=to_regclass('stateknot.artifact_publication_delete_dispatches') AND i.indisunique)
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
    AND to_regclass('stateknot.artifacts_provenance') IS NOT NULL

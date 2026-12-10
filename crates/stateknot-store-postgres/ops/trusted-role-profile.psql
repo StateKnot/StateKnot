@@ -1,6 +1,6 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
--- Schema 46. Run as the dedicated database/migration owner; credentials belong in libpq
+-- Schema 47. Run as the dedicated database/migration owner; credentials belong in libpq
 -- services/passfiles, never in this file. Variables are quoted as SQL literals.
 \set ON_ERROR_STOP on
 \if :{?operator_role}
@@ -15,6 +15,10 @@
 \else
 \set artifact_sweep_role ''
 \endif
+\if :{?artifact_reconcile_role}
+\else
+\set artifact_reconcile_role ''
+\endif
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
@@ -24,6 +28,7 @@ SELECT set_config('stateknot.profile_runtime', :'runtime_role', true),
        set_config('stateknot.profile_operator', :'operator_role', true),
        set_config('stateknot.profile_archive_writer', :'archive_writer_role', true),
        set_config('stateknot.profile_artifact_sweep', :'artifact_sweep_role', true),
+       set_config('stateknot.profile_artifact_reconcile', :'artifact_reconcile_role', true),
        set_config('stateknot.profile_target', 'base', true),
        set_config('stateknot.profile_apply', :'apply', true);
 \ir trusted-role-profile.sql
