@@ -13,7 +13,9 @@ use object_store::{
 };
 use reqwest::{
     Client, Method, Response, StatusCode,
-    header::{CONTENT_ENCODING, CONTENT_RANGE, HeaderValue, RANGE},
+    header::{
+        CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, HeaderValue, RANGE, TRANSFER_ENCODING,
+    },
 };
 use serde::{Deserialize, Serialize};
 use stateknot_core::{ArtifactId, Digest, TenantId};
@@ -24,7 +26,7 @@ use crate::{
     ArtifactStoreError, ArtifactStoreErrorKind,
     archive::{
         OWNER_HEADER, SIGNATURE_LIFETIME, archive_http_client_builder, header, native_s3_owner,
-        native_s3_signer,
+        native_s3_signer, verify_bytes,
     },
     error::classified,
     store::hex_digest,
@@ -362,6 +364,54 @@ impl S3PublicationInspector {
                 return Ok(S3PublicationVersionStatus::NoSuchVersion);
             }
             Err(classified(ArtifactStoreErrorKind::Integrity))
+        })
+        .await
+        .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?
+    }
+
+    /// Reads and verifies all bytes of one concrete managed publication version.
+    ///
+    /// Supply the length and SHA-256 from trusted evidence. The request signs
+    /// the exact version and expected bucket owner. It requires a full response
+    /// with an explicit matching length and hashes the streamed bytes within the
+    /// configured inspection timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid coordinates, a mismatched or incomplete
+    /// response, denied access, timeout or provider failure.
+    pub async fn verify_version_bytes(
+        &self,
+        publication: &S3ManagedPublication,
+        version_id: &str,
+        expected_length: u64,
+        expected_digest: Digest,
+    ) -> Result<(), ArtifactStoreError> {
+        self.scope(publication)?;
+        if !valid_version_id(version_id) {
+            return Err(classified(ArtifactStoreErrorKind::Configuration));
+        }
+        tokio::time::timeout(self.timeout, async {
+            let query = [("versionId", version_id)];
+            let response = self
+                .request(Method::GET, &publication.key, &query, false)
+                .await?;
+            if response.status() != StatusCode::OK {
+                return Err(provider_error(response.status()));
+            }
+            let headers = response.headers();
+            let length = header(headers, CONTENT_LENGTH.as_str())?
+                .filter(|value| value.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|value| value.parse::<u64>().ok());
+            if checked_version_header(&response, version_id)? != Some(version_id)
+                || length != Some(expected_length)
+                || headers.contains_key(TRANSFER_ENCODING)
+                || header(headers, CONTENT_ENCODING.as_str())?
+                    .is_some_and(|value| !value.eq_ignore_ascii_case("identity"))
+            {
+                return Err(classified(ArtifactStoreErrorKind::Integrity));
+            }
+            verify_bytes(response, expected_length, expected_digest, None).await
         })
         .await
         .map_err(|_| classified(ArtifactStoreErrorKind::Unavailable))?

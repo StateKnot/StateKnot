@@ -311,6 +311,14 @@ Confirm the behavior with the deployed role and encryption configuration.
 [AWS HEAD permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) ·
 [AWS GET permissions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
 
+To check content integrity, supply the expected byte length and SHA-256 from
+trusted Artifact metadata to `verify_version_bytes(&publication, version_id,
+expected_length, expected_digest)`. The inspector reads the entire exact
+version under the configured timeout and verifies its length and digest before
+returning success. A partial response, missing version header, or digest
+mismatch fails verification. Empty objects are checked against the SHA-256
+of an empty byte sequence as well.
+
 ## Remote URL policy
 
 Text, structured JSON, inline bytes, and external URL parts are supported.
