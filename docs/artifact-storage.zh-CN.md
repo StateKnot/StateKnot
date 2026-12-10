@@ -262,6 +262,11 @@ Range GET 并有界读取错误响应。只有 AWS 明确返回 ``NoSuchVersion`
 [AWS HEAD 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html) ·
 [AWS GET 权限](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
 
+核验内容完整性时，从受信 Artifact 元数据读取预期字节数和 SHA-256，调用
+`verify_version_bytes(&publication, version_id, expected_length, expected_digest)`。
+检查器在配置的超时内读完指定版本，核对长度与摘要后才会成功返回。部分响应、缺少
+版本标头或摘要不匹配均会导致核验失败。空对象同样需要匹配空字节序列的 SHA-256。
+
 ## Remote URL Policy
 
 目前支持 Text、Structured JSON、Inline Bytes 和 External URL Part。External URL
