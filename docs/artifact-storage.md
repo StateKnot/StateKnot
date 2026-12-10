@@ -319,6 +319,40 @@ returning success. A partial response, missing version header, or digest
 mismatch fails verification. Empty objects are checked against the SHA-256
 of an empty byte sequence as well.
 
+### Reconcile an outstanding cleanup operation
+
+A Run legal hold covers every original object version, including retired
+generations with byte-identical replacements or verified archives. Physical
+cleanup may be enabled only after the provider can prevent an already in-flight
+delete from removing a covered version. Native S3 qualification for this race
+is outstanding. Keep managed-prefix lifecycle deletion disabled and provision
+only the read-only inspection role. S3 documents protection for an exact
+version with Object Lock. [S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
+
+Schema 47 refuses new dispatch and replay through
+`authorize_artifact_publication_delete` with SQLSTATE `0A000` for a caller
+with execute access. A new tenant retention revision, including emergency
+disable, takes effect on commit even with an outstanding operation. Place a
+hold through the usual operator function. An outstanding provider request
+retains its unresolved status across either transaction. Escalate any such
+request on a held Run to the retention operator and track the affected original
+version until the provider can account for it.
+
+Recover an operation by tenant and operation ID with
+`get_artifact_publication_delete`. After a restart, use
+`list_pending_artifact_publication_deletes(tenant, after_operation, limit)` with a
+NULL initial cursor and a limit of 1–64. Continue after the last operation ID on each page, even if that
+operation has since settled. A Run or an original version may have several
+historical requests. Reconcile each by its own operation ID. Start each new
+sweep from NULL.
+
+The independent observer checks the stored owner, region, bucket, namespace,
+key and exact version. Record native `NoSuchVersion` with
+`record_artifact_publication_absence`, the original coordinates and the
+observation time. Presence, a timeout or an ambiguous 404 leaves the operation
+open. The receipt establishes absence at observation time. If the original
+was under hold, retain the receipt and investigate the missing version.
+
 ## Remote URL policy
 
 Text, structured JSON, inline bytes, and external URL parts are supported.

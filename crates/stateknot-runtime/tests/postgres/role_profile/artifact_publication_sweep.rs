@@ -9,19 +9,49 @@ const OTHER_NAMESPACE: &str = "artifact-sweep-other";
 const HISTORICAL_PUBLICATION: &str =
     include_str!("../../../../stateknot-store-postgres/migrations/0043_artifact_publications.sql");
 
+const HISTORICAL_RETENTION_OPERATION: &str =
+    include_str!("../../../../stateknot-store-postgres/migrations/0042_run_archive_receipts.sql");
+
 type Cursor = (String, uuid::Uuid, uuid::Uuid, String);
 type PgError = sqlx_core::error::Error;
 
 pub(super) async fn rewind(
     tx: &mut sqlx_core::transaction::Transaction<'_, sqlx_postgres::Postgres>,
 ) {
+    let dispatches: i64 =
+        query_scalar("SELECT count(*) FROM stateknot.artifact_publication_delete_dispatches")
+            .fetch_one(&mut **tx)
+            .await
+            .unwrap();
+    assert_eq!(
+        dispatches, 0,
+        "historical fixture must preserve dispatch evidence"
+    );
+    let (_, historical) = HISTORICAL_RETENTION_OPERATION
+        .split_once("CREATE OR REPLACE FUNCTION stateknot.require_new_run_retention_operation(")
+        .unwrap();
+    let (definition, _) = historical
+        .split_once("CREATE FUNCTION stateknot.parse_run_archive_timestamp(")
+        .unwrap();
+    raw_sql(&format!(
+        "CREATE OR REPLACE FUNCTION stateknot.require_new_run_retention_operation({definition}"
+    ))
+    .execute(&mut **tx)
+    .await
+    .unwrap();
     raw_sql(
-        "DROP FUNCTION stateknot.retire_expired_artifact_publications(text,text,integer);
+        "DROP FUNCTION stateknot.authorize_artifact_publication_delete(text,uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,bigint,bytea);
+         DROP FUNCTION stateknot.get_artifact_publication_delete(text,uuid);
+         DROP FUNCTION stateknot.list_pending_artifact_publication_deletes(text,uuid,integer);
+         DROP FUNCTION stateknot.record_artifact_publication_absence(text,uuid,text,text,text,text,text,text,timestamptz);
+         DROP TABLE stateknot.artifact_publication_delete_dispatches;
+         DROP FUNCTION stateknot.guard_artifact_publication_delete_settlement();
+         DROP FUNCTION stateknot.retire_expired_artifact_publications(text,text,integer);
          DROP FUNCTION stateknot.list_retired_artifact_publications(text,text,timestamptz,uuid,uuid,integer);
          DROP FUNCTION stateknot.validate_artifact_publication_sweep_scope(text,text,integer);
          DROP INDEX stateknot.artifact_publications_expiring, stateknot.artifact_publications_retired_scan,
                     stateknot.artifact_publications_registration_history;
-         DELETE FROM public._sqlx_migrations WHERE version=46;",
+         DELETE FROM public._sqlx_migrations WHERE version IN (46,47);",
     )
     .execute(&mut **tx)
     .await

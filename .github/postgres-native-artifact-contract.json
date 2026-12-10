@@ -196,7 +196,8 @@
         "Qualify trusted SQL role profile",
         "Upload trusted SQL role evidence",
         "Qualify owned Agent maintenance",
-        "Upload owned maintenance evidence"
+        "Upload owned maintenance evidence",
+        "Qualify Artifact deletion dispatch recovery"
       ]
     },
     "postgres-protocol": {
@@ -1259,7 +1260,7 @@
       "source_step_sha256": "a8b10bd71fb07cfded53162c97f0c49734ae06088ddb2e14e4dc1c6a6d24744a",
       "shard": "process",
       "candidate_index": 30,
-      "equivalence": "original role qualification plus strict schema 46 runtime, abandoned managed publication sweeping, reference and archive receipts, and separate retention and archive writer marker validation; source_step_sha256 retains its historical identity"
+      "equivalence": "original role qualification plus strict schema 47 runtime, abandoned managed publication sweeping, reference and archive receipts, and separate retention and archive writer marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 41,
@@ -1422,7 +1423,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "fe153f5f8da5ae56907d4a4d3553cd7fb6b099d4ca7c4fa8e8f70e0b282bef75",
+  "current_candidate_workflow_sha256": "1112b121527e339510fe79d5bb1a8a98c2eef350bd4cf847930efe2657b5017d",
   "explicit_extra_steps": [
     {
       "shard": "native",
@@ -1519,6 +1520,11 @@
       "shard": "native",
       "candidate_index": 4,
       "kind": "same-run-producer-import-actual-ABI-and-full-inventory"
+    },
+    {
+      "shard": "process",
+      "candidate_index": 34,
+      "kind": "artifact-deletion-dispatch-qualification"
     }
   ],
   "producer_artifact_rejection_unit_cases": 6,

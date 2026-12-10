@@ -267,6 +267,31 @@ Range GET 并有界读取错误响应。只有 AWS 明确返回 ``NoSuchVersion`
 检查器在配置的超时内读完指定版本，核对长度与摘要后才会成功返回。部分响应、缺少
 版本标头或摘要不匹配均会导致核验失败。空对象同样需要匹配空字节序列的 SHA-256。
 
+### 核对历史未决清理请求
+
+Run 的法律保全覆盖每个原始对象版本，包括已有相同内容替代版本或已验证归档的
+退役代次。只有存储端能阻止在途删除移除受保全版本，才可启用物理清理。
+原生 S3 的这项并发保证仍待验收。受管前缀应禁用生命周期自动删除，维护任务仅配置
+只读核验身份。AWS 文档说明了 Object Lock 对指定版本的保护行为。
+[S3 Object Lock](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html)
+
+在 schema 47 中，有执行权限的调用者通过 `authorize_artifact_publication_delete`
+申请新派发或重试，都会收到 SQLSTATE `0A000`。即使有历史未决请求，新的租户保留策略
+也会在事务提交时生效，包括紧急停用。运维人员可以照常登记法律保全。这两类事务都会
+保留已发请求的未知状态。若受保全 Run 有此类请求，须向保全负责人报告确切原始版本，
+持续追踪存储端结果。
+
+已知操作 ID 时，用 `get_artifact_publication_delete` 按租户和操作查回原始记录。
+进程重启后，调用 `list_pending_artifact_publication_deletes(tenant, after_operation, limit)`
+从 NULL 游标起按租户扫描，每页 1 至 64 条。以上一页最后一个操作 ID 继续，即使该操作
+已经结案。同一 Run 或同一原始版本可能有多条历史请求，须按各自的操作 ID 核对。
+每轮重新从 NULL 开始。
+
+独立观察者按记录中的所有者、区域、桶、命名空间、键和版本核验。只有收到原生
+`NoSuchVersion`，才用 `record_artifact_publication_absence` 登记确切坐标及观察时间。
+版本仍在、请求超时或通用 404 都保留未决状态。收据证明该版本在观察时缺失。
+若缺失的原始版本受保全，应保留收据并调查原因。
+
 ## Remote URL Policy
 
 目前支持 Text、Structured JSON、Inline Bytes 和 External URL Part。External URL

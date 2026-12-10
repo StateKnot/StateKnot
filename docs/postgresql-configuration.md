@@ -96,10 +96,12 @@ receipts. Use a forward repair to preserve those writes.
 
 <a id="applying-schema-45-for-run-retention-and-artifacts"></a>
 
-## Applying schema 46 for Run retention and Artifacts
+<a id="applying-schema-46-for-run-retention-and-artifacts"></a>
+
+## Applying schema 47 for Run retention and Artifacts
 
 Validate a populated deployment backup and drain all writers before upgrading.
-With the schema 46 provider, run `PostgresStore::migrate_database` using
+With the schema 47 provider, run `PostgresStore::migrate_database` using
 the dedicated migration credential. This applies pending migrations, including
 40 on older databases. Apply and audit the matching runtime role profile. If Run retention
 operations are enabled, apply and audit the separate operator profile as well.
@@ -117,7 +119,7 @@ the optional [publication sweep profile](postgresql-roles.md#artifact-publicatio
 First qualify that migration on a populated schema 45 restore. Check that the
 sweep retires expired, uncommitted generations in bounded batches and that the
 managed writer can register a fresh generation after an eligible retry.
-Apply and audit the schema 46 role profiles before resuming writers.
+Schema 47 adds exact-version dispatch and absence records. Verify the upgrade on a populated schema 46 backup and preserve all pending records across a restore. Apply and audit the schema 47 role profiles before resuming writers.
 Verify a typed reference and one Artifact archive proof with the upgraded
 Store. Include the new evidence table in subsequent backups. A historical record without a receipt has unknown coverage.
 Before resuming traffic, connect with the runtime credential and verify the
@@ -130,6 +132,38 @@ Archive receipts record the source snapshot's migration evidence. Verify each
 older backup in an isolated database using a provider that matches its exact
 schema. Perform any forward migration after that verification. Use the same
 source schema and matching provider to verify a newly recorded archive.
+
+### Offboard a tenant and recover an older backup
+
+1. Record the authorized tenant, request and cutoff. Stop that tenant's new
+   admissions and drain its writers through the deployment. If tenant isolation
+   cannot be verified, drain all writers. Keep waiting and active Runs recoverable.
+   Use the [retention operator](postgresql-roles.md#run-retention-operator) to
+   record the current policy revision, holds and retirement receipts. Inventory
+   retained backups, PITR coverage, shared references and outstanding dispatches
+   for every storage namespace. Preserve the evidence outside the restore target.
+2. Before authorizing cleanup, the audit recipient must verify the authorized
+   tenant and resource scope, cutoff, record count and digest of the required
+   export and acknowledge receipt. A full-database dump contains other tenants'
+   data. Keep it with the backup job. Schema 47 has no tenant-scoped audit
+   exporter or tenant purge command. Keep unmet export or erasure requests open.
+3. Restore each backup selected for recovery in isolation with the same-major
+   clients and matching Store using the procedure below. Keep traffic, workers,
+   scheduled jobs and provider writes disconnected. Verify the authenticated
+   backup, Run evidence and required Artifact versions. Before reconnecting any
+   writer, bring the target up to date by reconciling later policy revisions, hold placements and releases,
+   retirement receipts, access revocations and pending dispatches against
+   authenticated current records. Recheck roles and the tenant admission block.
+   If the intervening history cannot be established, keep the restore isolated.
+4. Record access closure after checking the admission block and writer drain.
+   Track data erasure separately. Preserve shared or unresolved references, all
+   originals under hold, and database backups, WAL and object versions through
+   their applicable retention periods and holds. Record each copy's verified
+   disposition before confirming erasure. The
+   [deletion observer](postgresql-roles.md#outstanding-artifact-deletion-observer)
+   can investigate historical dispatches. Unknown outcomes remain open. Native S3
+   physical cleanup stays disabled pending proof that an in-flight delete can
+   be fenced.
 
 ## Verify a PostgreSQL backup against a retired Run
 

@@ -4,7 +4,7 @@
 
 [English](postgresql-roles.md)
 
-`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 46 的可执行最小权限
+`trusted-server-roles-v1` 是适用于 PostgreSQL 16/17、schema 47 的可执行最小权限
 部署配置，分离迁移、服务端运行时和公平调度预留记录清理账号。它**不构成不可信
 Worker 或租户的 SQL 安全边界**：运行时仍能跨租户读取并更新控制面投影。不得向
 用户、Tool、插件或远程 Worker 分发数据库凭证。RFC-0003 的 Worker 专用过程/服务
@@ -94,7 +94,7 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 
 - 新表、函数不会自动得到运行时授权；已有表新增列会继承表级 SELECT/INSERT，但
   不会自动得到 UPDATE。新迁移必须配套审核版本化白名单，再依次
-  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 46，迁移校验和
+  迁移、应用、审计、功能冒烟，最后启动应用。本脚本检查 schema 47，迁移校验和
   由固定版本的 provider 验证。
 - 重复应用幂等，并在已有持久化历史的数据上验证。只读审计只报告漂移，修复必须显式
   应用；其他 Schema 的异常创建权限会让操作回滚，不会被广泛撤销。
@@ -180,7 +180,25 @@ PGSERVICE=stateknot_migration psql -X --no-password \
 该角色无表权限、`public` Schema 使用权限或转授权权限。部署方应在每次调用前
 授权对应的租户和存储命名空间。用该专用账号执行
 [有界发布巡检](artifact-storage.zh-CN.md#扫描已过期的受管发布)。
-盘点或删除对象仍需独立的对象存储凭证和授权。
+对象盘点使用独立的只读凭证。
+
+## Artifact 历史未决派发核对账号
+
+使用独立的 `NOINHERIT` LOGIN。该账号的维护函数限于
+`get_artifact_publication_delete`、`list_pending_artifact_publication_deletes`
+和 `record_artifact_publication_absence`。独立备份账号可授予无转授权选项的表读取
+权限。先应用基础配置，再用迁移凭证执行下列命令。
+
+```sh
+PGSERVICE=stateknot_migration psql -X --no-password \
+  --set=runtime_role=stateknot_runtime --set=retention_role=stateknot_retention \
+  --set=artifact_reconcile_role=stateknot_artifact_observer --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/artifact-publication-reconciler.psql
+```
+
+传入其他已启用的可选角色名，随后用 `apply=false` 审计。启用核对账号后，每次应用或
+审计各角色配置时均传入 `artifact_reconcile_role`。登记缺失前，使用核对账号独立的
+只读 S3 会话核验确切版本。[核对操作](artifact-storage.zh-CN.md#核对历史未决清理请求)
 
 ## 验证与边界
 

@@ -5,7 +5,7 @@
 [简体中文](postgresql-roles.zh-CN.md)
 
 `trusted-server-roles-v1` is an executable least-privilege deployment profile for
-the **trusted server-side** PostgreSQL 16/17 provider at schema 46. It separates
+the **trusted server-side** PostgreSQL 16/17 provider at schema 47. It separates
 migration, application runtime and fairness-reservation retention credentials.
 Migration38 extends the complete frame-closure guard with the separately versioned
 published, unconsumed Join stop proof. Migration39 records which terminal Tool
@@ -123,7 +123,7 @@ timeout: investigate contention and retry the whole deployment step if it fails.
   on existing tables inherit table-level SELECT/INSERT, but never UPDATE. New
   migrations require a reviewed version-specific allowlist, migration, apply,
   audit and functional smoke tests before the new application starts. This
-  profile checks schema 46; migration checksums are checked by the pinned provider.
+  profile checks schema 47; migration checksums are checked by the pinned provider.
 - Reapplication is idempotent and is tested against populated durable histories.
   A read-only audit detects drift without silently fixing it; apply is a
   deliberate administrative change. Unrelated schema privilege drift is rejected
@@ -225,7 +225,28 @@ among application routines. It receives no table privileges, no usage of the
 `public` schema, and no grant options. The trusted deployment must authorize
 the tenant and storage namespace for each call. Use the dedicated credential
 in the [bounded publication sweep](artifact-storage.md#sweep-expired-managed-publications).
-Provider inventory and deletion require their own credential and approval.
+Provider inventory uses its own read-only credential.
+
+## Outstanding Artifact deletion observer
+
+Use a standalone `NOINHERIT` LOGIN whose only maintenance routines are
+`get_artifact_publication_delete`, `list_pending_artifact_publication_deletes` and
+`record_artifact_publication_absence`. A backup LOGIN may receive read-only
+table access without a grant option. To provision the observer with the migration
+credential, run the following after the base profile.
+
+```sh
+PGSERVICE=stateknot_migration psql -X --no-password \
+  --set=runtime_role=stateknot_runtime --set=retention_role=stateknot_retention \
+  --set=artifact_reconcile_role=stateknot_artifact_observer --set=apply=true \
+  --file=crates/stateknot-store-postgres/ops/artifact-publication-reconciler.psql
+```
+
+Pass the names of all other configured optional roles. Repeat with
+`apply=false`. Once configured, supply `artifact_reconcile_role` on every
+profile application and audit. Use the observer's separate read-only S3 session
+to qualify the observation before recording absence.
+[Reconciliation procedure](artifact-storage.md#reconcile-an-outstanding-cleanup-operation)
 
 ## Executable evidence and limits
 
