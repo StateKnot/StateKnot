@@ -1,0 +1,55 @@
+-- Copyright 2026 StateKnot contributors
+-- SPDX-License-Identifier: Apache-2.0
+-- Run with psql -X -v deployment_id=... -f storage-growth.psql on the designated database.
+-- Select an authenticated endpoint for this deployment. File sizes are sampled over
+-- the interval below; the SQL snapshot does not freeze concurrent file growth.
+\set ON_ERROR_STOP on
+\set QUIET on
+\pset format unaligned
+\pset tuples_only on
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL search_path = pg_catalog;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+SET LOCAL TIME ZONE 'UTC';
+
+WITH sizes AS MATERIALIZED (
+    -- Indexes and TOAST are already included by pg_total_relation_size. A
+    -- partitioned parent has no storage; its physical children have relkind r.
+    SELECT c.oid, pg_total_relation_size(c.oid) AS bytes
+    FROM pg_class c
+    WHERE c.relnamespace = 'stateknot'::regnamespace AND c.relkind IN ('r','m','S')
+), totals AS MATERIALIZED (
+    SELECT count(*) AS relations, count(bytes) AS measured, sum(bytes) AS relation_bytes,
+           bool_or(oid = 'stateknot.artifact_publication_delete_dispatches'::regclass) AS has_dispatch_ledger,
+           pg_database_size(current_database()) AS database_bytes
+    FROM sizes
+), migrations AS (
+    SELECT max(version) AS version
+    FROM public._sqlx_migrations
+    HAVING count(*) = 47 AND array_agg(version ORDER BY version) FILTER (WHERE success)
+        = ARRAY(SELECT generate_series(1,47)::bigint)
+)
+SELECT json_build_object(
+    'deployment_id', :'deployment_id'::text,
+    'database', current_database(),
+    'database_oid', d.oid::bigint,
+    'server_version_num', current_setting('server_version_num')::integer,
+    'in_recovery', pg_is_in_recovery(),
+    'schema_version', migrations.version,
+    'started_at', statement_timestamp(),
+    'sampled_at', clock_timestamp(),
+    'database_bytes', totals.database_bytes,
+    'relation_count', totals.relations,
+    'stateknot_relation_bytes', totals.relation_bytes
+) AS sample
+FROM totals CROSS JOIN migrations CROSS JOIN pg_database d
+WHERE d.datname = current_database()
+  AND :'deployment_id' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+  AND current_setting('server_version_num')::integer / 10000 IN (16,17)
+  AND totals.has_dispatch_ledger AND totals.relations = totals.measured
+  AND totals.database_bytes > 0 AND totals.relation_bytes > 0
+\gset
+-- gset fails unless the complete sample has exactly one row.
+COMMIT;
+\echo :sample

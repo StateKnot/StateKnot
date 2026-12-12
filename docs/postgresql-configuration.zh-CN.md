@@ -129,6 +129,40 @@ schema 44 新增类型化引用回执和反向查询索引。schema 45 增加持
    [未决派发核对账号](postgresql-roles.zh-CN.md#artifact-历史未决派发核对账号)可调查历史派发。
    结果未知的请求保持待核对。原生 S3 的物理清理继续停用，直至后端能证明在途删除可被阻止。
 
+### 验证保留工作负载的数据库增长
+
+开始前记录部署、数据库、图版本、观察窗口、准入笔数和负载大小上限、预计重试次数、保全、
+备份安排、采样间隔及批准的字节预算。负载中覆盖一次终态退役、幂等重试、未决请求和受保全
+Run。将实际发生的笔数、对应回执和采样一并保存，供下次按同一条件复验。
+
+从匹配的源码版本执行下列命令，使用已启用 TLS 身份校验的 libpq 服务连接指定节点。
+在负载前、负载期间和写入排空后采样，为每次采样指定证据目录中的新文件。采样只读取
+schema 47 迁移台账和系统目录，无需读取业务行。
+
+```sh
+psql -X -w --dbname="service=$pg_service" --set=deployment_id="$deployment_id" \
+  --file=crates/stateknot-store-postgres/ops/storage-growth.psql > "$sample_file"
+```
+
+按采集顺序传入文件。总量、增长量以及两次采样开始时间的间隔上限（含调度容差）
+均取演练前批准的值。下例演示三个采样点的窗口。
+
+```sh
+python3 scripts/verify-postgres-growth.py --max-database-bytes "$database_limit" \
+  --max-growth-bytes "$growth_limit" --max-gap-seconds "$gap_limit" \
+  "$baseline" "$under_load" "$drained"
+```
+
+退出码 0 表示所有采样点的数据库总量及相对基线的最大增量都在预算内。退出码 1 表示曾经
+超出预算，即使排空后已经回落。退出码 2 表示样本无法比较。另行核对时间戳与计划中的
+开始、负载和排空时点。各节点分别留存序列，恢复、主备切换或部署变化后重新建立基线。
+
+数据库总量包含整个数据库。StateKnot 关系占用已包含索引和 TOAST，也已计入数据库总量。
+另行记录数据、表空间和 WAL 所在卷的最低可用空间、备库空间、保留的 WAL 和备份占用。
+采样可能漏过两次观测之间的峰值。持续写入和无限期保全会持续占用容量。将结论限定在实测
+工作量与窗口内，并结合对象桶数据验收。[Artifact 存储手册](artifact-storage.zh-CN.md) ·
+[PostgreSQL 大小函数](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE)
+
 ## 用退役 Run 验证 PostgreSQL 备份
 
 备份任务在同一个数据库快照中生成指定退役 Run 的证据，并让 PostgreSQL 导出逻辑备份。
