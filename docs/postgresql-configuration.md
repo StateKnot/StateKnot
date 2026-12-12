@@ -165,6 +165,50 @@ source schema and matching provider to verify a newly recorded archive.
    physical cleanup stays disabled pending proof that an in-flight delete can
    be fenced.
 
+### Measure database growth during a retention workload
+
+Before admitting work, record the deployment and database, graph versions, test window,
+maximum admissions and payload sizes, expected retries, holds, backup schedule, sampling
+interval and approved byte budgets. Include a terminal retirement, an idempotent retry,
+an unresolved request and a held Run in the workload. Keep their authoritative receipts
+and actual counts with the samples so the next drill can repeat the same work.
+
+Using a libpq service with verified TLS to the designated node, collect a baseline,
+samples throughout the load, and a final sample after writers drain. Run from the matching
+checkout. Give each sample a new path in the drill's private evidence directory. The
+sampler uses the schema 47 migration ledger and catalogs without reading business rows.
+The measurement LOGIN needs database CONNECT, USAGE on the public and stateknot schemas,
+and SELECT on the version and success columns of public._sqlx_migrations.
+
+```sh
+psql -X -w --dbname="service=$pg_service" --set=deployment_id="$deployment_id" \
+  --file=crates/stateknot-store-postgres/ops/storage-growth.psql > "$sample_file"
+```
+
+Supply the sample files in collection order. Use the byte ceilings and maximum
+start-to-start interval (including timing tolerance) agreed before the drill. For example,
+a three-sample window can be checked with the following command.
+
+```sh
+python3 scripts/verify-postgres-growth.py --max-database-bytes "$database_limit" \
+  --max-growth-bytes "$growth_limit" --max-gap-seconds "$gap_limit" \
+  "$baseline" "$under_load" "$drained"
+```
+
+Exit 0 means both the highest sampled database size and its increase from the baseline
+fit the budgets. Exit 1 means a budget was exceeded, including a peak followed by a
+smaller final sample. Exit 2 means the samples cannot be compared. Check the timestamps
+against the planned start, workload and drain boundaries. Keep separate series for
+each node. Start a new baseline after a restore, failover or deployment change.
+
+Database bytes cover the whole database. StateKnot relation bytes include indexes and
+TOAST and are already part of that total. Record the free-space low-water mark on the
+actual data, tablespace and WAL volumes, standby space, retained WAL and backup storage
+independently. Sampling can miss peaks between observations. Continued writes and
+indefinite holds require capacity to keep growing. Use this result only for the measured
+workload and window. Pair it with the bucket observations in the
+[Artifact storage guide](artifact-storage.md). [PostgreSQL size functions](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE)
+
 ## Verify a PostgreSQL backup against a retired Run
 
 Use the backup job to bind evidence for one retired Run to the same database
@@ -256,6 +300,18 @@ resumable procedure. See the PostgreSQL
 [snapshot synchronization](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION),
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html), and
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) documentation.
+
+Before restoring service, exercise a waiting Run in the same tenant as the
+retired Run. Use a designated test Run, its recorded graph version and digest,
+and the executors the deployment retains for that version. In the isolated
+restore, compare the pending approval and Checkpoint with their saved IDs and
+Journal head. Resolve the original approval using a test identity authorized
+for that Run. Drive the Run from the restored state and check that only the
+successor executes. If the backup also contains a newer version of the same graph, load
+both versions and their executors. Check the successor Checkpoint against the original
+graph reference and verify that the newer executors received zero calls. Keep the
+restore isolated if the pinned graph or executor
+is unavailable.
 
 ### Inventory registered Artifacts in the backup snapshot
 

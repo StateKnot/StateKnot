@@ -353,6 +353,59 @@ observation time. Presence, a timeout or an ambiguous 404 leaves the operation
 open. The receipt establishes absence at observation time. If the original
 was under hold, retain the receipt and investigate the missing version.
 
+### Measure daily S3 storage growth
+
+Choose an approved general purpose bucket. Before the workload starts, record
+the bucket owner and native region, the planned workload, the UTC baseline day,
+the exclusive end day, and the maximum allowed increase in bytes and object
+count above baseline. Include at least two completed UTC days. Supply the full
+deployment inventory of applicable `BucketSizeBytes` StorageType dimensions
+for the window, including historical tiers and their applicable size or
+metadata overhead. For a Standard-only bucket this JSON list is
+`["StandardStorage"]`. If bucket configuration or transitions make the list
+uncertain, the total remains unverified. Use the same procedure for each
+separately budgeted backup or replica bucket.
+
+Run the [measurement script](../scripts/measure-s3-storage-growth.sh) with
+Bash, jq and AWS CLI v2 in the bucket owner's account. Use a read-only
+measurement role with `s3:ListBucket`, `cloudwatch:ListMetrics` and
+`cloudwatch:GetMetricData`. The baseline UTC midnight must be within the last
+14 days. Wait at least 15 minutes after the exclusive end midnight. CloudWatch
+lists metrics active in the last two weeks, and new metrics can take 15 minutes
+to appear. [AWS ListMetrics](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_ListMetrics.html)
+
+Set the shell variables below from the recorded
+plan. Use dates in `YYYY-MM-DD` format and nonnegative integer budgets.
+
+```bash
+OWNER="$bucket_owner" REGION="$bucket_region" BUCKET="$bucket_name" \
+STORAGE_TYPES="$storage_types_json" START_DAY="$baseline_day" END_DAY="$exclusive_end_day" \
+MAX_BYTE_GROWTH="$byte_budget" MAX_OBJECT_GROWTH="$object_budget" \
+EVIDENCE_DIR="$new_report_directory" bash scripts/measure-s3-storage-growth.sh
+```
+
+The script checks the caller account, expected bucket owner and returned bucket
+region. It enumerates all pages of published bucket byte dimensions and
+requires an exact match with the declared inventory. It also queries the
+documented general purpose bucket byte dimensions directly. Any sample for
+an undeclared type prevents a pass. Keep `published.json` and `queries.json`
+for the list and query scope. It reads the daily `Average` of each byte series and of
+`NumberOfObjects` with `StorageType=AllStorageTypes`. That count includes
+current and noncurrent objects, delete markers and parts of incomplete
+multipart uploads. The byte metric includes object metadata and unfinished
+parts. The report compares **every observed day** with the baseline, including
+days before a later drop. Each selected series must have one complete sample
+for each UTC day. Missing or duplicate days, a partial response and totals
+outside the exact integer range prevent a pass. Allow for publication lag
+before rerunning with a new report directory. Keep the plan, raw results and
+`report.json` together. A failed budget check exits nonzero and retains the
+observed totals. [AWS metric dimensions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/metrics-dimensions.html) · [AWS GetMetricData](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html)
+
+These are bucket-wide daily observations. They cannot isolate a tenant in a
+shared bucket or establish an intraday peak. Retained originals, delayed writes
+and indefinite holds can accumulate for as long as writes continue. A passing
+window establishes no lifetime storage bound.
+
 ## Remote URL policy
 
 Text, structured JSON, inline bytes, and external URL parts are supported.

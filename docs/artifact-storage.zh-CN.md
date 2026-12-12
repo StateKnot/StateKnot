@@ -292,6 +292,43 @@ Run 的法律保全覆盖每个原始对象版本，包括已有相同内容替�
 版本仍在、请求超时或通用 404 都保留未决状态。收据证明该版本在观察时缺失。
 若缺失的原始版本受保全，应保留收据并调查原因。
 
+### 核验 S3 按日存储增长
+
+选择已批准的通用桶。在施加负载前，记录桶所有者、原生区域、计划工作量、UTC 基准日、
+结束日（不含），以及相对基准允许增加的字节数和对象数。观察窗口至少包含两个完整 UTC 日。
+根据部署清单列出窗口内全部适用的 `BucketSizeBytes` StorageType 维度，包括历史存储层
+及其适用的大小或元数据开销。只用 Standard 的桶可填写 JSON 数组
+`["StandardStorage"]`。若桶配置或存储层转换使清单无法确认，桶总量仍待验。
+独立核算的备份桶和副本桶分别执行该流程。
+
+使用 Bash、jq 和 AWS CLI v2，在桶所有者账号下运行[计量脚本](../scripts/measure-s3-storage-growth.sh)。
+只读计量角色需要 `s3:ListBucket`、`cloudwatch:ListMetrics` 和 `cloudwatch:GetMetricData`。
+基准日的 UTC 零时须在查询前 14 天内，结束日的 UTC 零时须至少已过 15 分钟。
+CloudWatch 只列出近两周上报的维度，新指标最长需要 15 分钟才能出现在列表里。
+[AWS ListMetrics](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_ListMetrics.html)
+以下变量取自事先记录的计划。日期格式为 `YYYY-MM-DD`，增长预算均为非负整数。
+
+```bash
+OWNER="$bucket_owner" REGION="$bucket_region" BUCKET="$bucket_name" \
+STORAGE_TYPES="$storage_types_json" START_DAY="$baseline_day" END_DAY="$exclusive_end_day" \
+MAX_BYTE_GROWTH="$byte_budget" MAX_OBJECT_GROWTH="$object_budget" \
+EVIDENCE_DIR="$new_report_directory" bash scripts/measure-s3-storage-growth.sh
+```
+
+脚本核对调用账号、预期桶所有者和桶返回的区域，分页读取该桶已发布的字节维度并与部署清单核对。
+维度须完全相符。脚本还直接查询 AWS 文档列出的通用桶字节维度，任何未申报维度出现日样本都阻止验收。
+保存 `published.json` 和 `queries.json` 可复核枚举结果及查询范围。对通过核对的桶，脚本读取各字节维度以及
+`StorageType=AllStorageTypes` 的 `NumberOfObjects` 每日 `Average`。该计数涵盖当前
+及非当前版本、删除标记和未完成分段上传的各个分段。字节指标也包含对象元数据和未完成分段。
+报告将**每个观察日**与基准日比较，能发现期末回落前的超额。每个选定序列在每个 UTC 日
+必须恰有一个完整样本。缺失或重复日期、部分响应或超出精确整数范围均无法通过。
+日指标延迟发布时，等数据到齐后用新报告目录重跑。将计划、原始返回和 `report.json`
+一同保存。超预算时脚本退出非零，并保留每日实测总量。
+[AWS 指标维度](https://docs.aws.amazon.com/AmazonS3/latest/userguide/metrics-dimensions.html) · [AWS GetMetricData](https://docs.aws.amazon.com/AmazonCloudWatch/latest/APIReference/API_GetMetricData.html)
+
+整桶日指标无法区分共用桶的各租户，也无法证明日内峰值。持续写入时，受保全的原始版本、
+迟到写入和无限期保留的数据可以持续累积。通过本窗口验收不构成全生命周期容量上界。
+
 ## Remote URL Policy
 
 目前支持 Text、Structured JSON、Inline Bytes 和 External URL Part。External URL

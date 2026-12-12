@@ -284,6 +284,21 @@ Interface、目录准入、关联/聚合限额、逐调用发送阶段、取消�
 
 ## R2 持久数据生命周期
 
+2026-12-10，R2 仍在进行。退役 Run 的逻辑备份、归档回执和有界 Artifact 扫描已进入候选分支。
+精确版本字节核验通过 [#229 的完整 CI](https://github.com/StateKnot/StateKnot/actions/runs/48504533333)。
+法律保全覆盖每个原始版本。新租户策略可在提交时生效，历史删除结果未知时须继续核对。
+[schema 47 与角色验收](https://github.com/StateKnot/StateKnot/pull/230)及
+[同租户挂起 Run 恢复演练](https://github.com/StateKnot/StateKnot/pull/231)分别跟踪这两项交付。
+原生 S3 物理清理保持停用，启用前须取得存储端拦截在途删除的实证；[真实 AWS 验收](https://github.com/StateKnot/StateKnot/issues/214)、容量增长边界及合并仍待完成。
+
+2026-12-12，schema 47 的 PostgreSQL 16.15 和 17.11 隔离实测中，写入 2,048 条保留策略修订后，
+两版的 StateKnot 关系均增长 385,024 字节。逐条重放后，修订行数和关系占用均保持稳定。
+[数据库增长验收](postgresql-configuration.zh-CN.md#验证保留工作负载的数据库增长)和
+[S3 每日增长验收](artifact-storage.zh-CN.md)说明如何按预先批准的工作负载、窗口和预算取证。生产数据库、WAL、备份和真实桶仍需各自的测量记录。
+增长工具已通过 [#235 的完整 CI](https://github.com/StateKnot/StateKnot/actions/runs/48982393715) 并合入恢复演练分支。
+在 PostgreSQL 16.15 和 17.11 本地备份恢复演练中，同一租户发布图 2.0.0 后，等待审批的 1.0.0 Run
+仍按原 Checkpoint 执行旧版后继一次，新版执行器调用为零。
+
 ### 交付任务
 
 - 定义并实现租户保留策略、法律保留、逻辑删除标记、归档及物理清理顺序。
