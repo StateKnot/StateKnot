@@ -295,6 +295,9 @@ Interface、目录准入、关联/聚合限额、逐调用发送阶段、取消�
 两版的 StateKnot 关系均增长 385,024 字节。逐条重放后，修订行数和关系占用均保持稳定。
 [数据库增长验收](postgresql-configuration.zh-CN.md#验证保留工作负载的数据库增长)和
 [S3 每日增长验收](artifact-storage.zh-CN.md)说明如何按预先批准的工作负载、窗口和预算取证。生产数据库、WAL、备份和真实桶仍需各自的测量记录。
+增长工具已通过 [#235 的完整 CI](https://github.com/StateKnot/StateKnot/actions/runs/48982393715) 并合入恢复演练分支。
+在 PostgreSQL 16.15 和 17.11 本地备份恢复演练中，同一租户发布图 2.0.0 后，等待审批的 1.0.0 Run
+仍按原 Checkpoint 执行旧版后继一次，新版执行器调用为零。
 
 ### 交付任务
 

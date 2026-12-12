@@ -177,6 +177,8 @@ Using a libpq service with verified TLS to the designated node, collect a baseli
 samples throughout the load, and a final sample after writers drain. Run from the matching
 checkout. Give each sample a new path in the drill's private evidence directory. The
 sampler uses the schema 47 migration ledger and catalogs without reading business rows.
+The measurement LOGIN needs database CONNECT, USAGE on the public and stateknot schemas,
+and SELECT on the version and success columns of public._sqlx_migrations.
 
 ```sh
 psql -X -w --dbname="service=$pg_service" --set=deployment_id="$deployment_id" \
@@ -305,7 +307,10 @@ and the executors the deployment retains for that version. In the isolated
 restore, compare the pending approval and Checkpoint with their saved IDs and
 Journal head. Resolve the original approval using a test identity authorized
 for that Run. Drive the Run from the restored state and check that only the
-successor executes. Keep the restore isolated if the pinned graph or executor
+successor executes. If the backup also contains a newer version of the same graph, load
+both versions and their executors. Check the successor Checkpoint against the original
+graph reference and verify that the newer executors received zero calls. Keep the
+restore isolated if the pinned graph or executor
 is unavailable.
 
 ### Inventory registered Artifacts in the backup snapshot

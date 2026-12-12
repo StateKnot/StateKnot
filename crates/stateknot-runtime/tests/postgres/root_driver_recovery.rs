@@ -49,55 +49,55 @@ fn driver(store: &PostgresStore, fixture: &DriverFixture, quantum: u32) -> Durab
     .unwrap()
 }
 
-fn interrupt_fixture(id: InterruptId, principal: &PrincipalIdentity) -> DriverFixture {
-    let original = driver_fixture();
+fn interrupt_graph(template: &CompiledGraph, version: Version) -> CompiledGraph {
     let first = NodeId::new("Step_A").unwrap();
     let second = NodeId::new("Step.B").unwrap();
-    let graph = CompiledGraph::compile(
-        capability("root-driver-wait-restart"),
-        original.graph.input_schema().clone(),
-        original.graph.state_schema().clone(),
-        original.graph.update_schema().clone(),
-        original.graph.output_schema().clone(),
-        original.graph.reducer().clone(),
+    let identity = capability("root-driver-wait-restart");
+    CompiledGraph::compile(
+        CapabilityIdentity::new(
+            identity.owner().clone(),
+            CapabilityReference::new(identity.name().clone(), version),
+        ),
+        template.input_schema().clone(),
+        template.state_schema().clone(),
+        template.update_schema().clone(),
+        template.output_schema().clone(),
+        template.reducer().clone(),
         ReadyNodes::try_new([first.clone()]).unwrap(),
         [
             GraphNode::new(
-                first.clone(),
+                first,
                 None,
                 GraphRoutes::empty(),
                 Some(ReadyNodes::try_new([second.clone()]).unwrap()),
                 false,
             )
             .unwrap(),
-            GraphNode::new(second.clone(), None, GraphRoutes::empty(), None, true).unwrap(),
+            GraphNode::new(second, None, GraphRoutes::empty(), None, true).unwrap(),
         ],
-        original.graph.limits(),
+        template.limits(),
     )
-    .unwrap();
-    let waits = NodeWaits::try_new([NodeWait::interrupt(
-        id,
-        RunInterruptKind::Approval,
-        test_payload(),
-        Digest::sha256(b"actual Root driver interrupt restart"),
-        Some(principal.clone()),
-        ScopeSet::default(),
-        None,
-    )])
-    .unwrap();
-    let mut registry = ExecutableGraphRegistryBuilder::new(original.registry.schemas().clone());
+    .unwrap()
+}
+
+fn register_interrupt_nodes(
+    registry: &mut ExecutableGraphRegistryBuilder,
+    graph: &CompiledGraph,
+    waits: NodeWaits,
+    first_calls: &Arc<AtomicUsize>,
+    second_calls: &Arc<AtomicUsize>,
+) {
     registry.register_graph(graph.clone()).unwrap();
-    registry
-        .register_reducer(Arc::new(TestReducer {
-            reference: graph.reducer().clone(),
-        }))
-        .unwrap();
     for (node, behavior, calls) in [
-        (first, TestNodeBehavior::Wait(waits), &original.first_calls),
         (
-            second,
+            NodeId::new("Step_A").unwrap(),
+            TestNodeBehavior::Wait(waits),
+            first_calls,
+        ),
+        (
+            NodeId::new("Step.B").unwrap(),
             TestNodeBehavior::Terminal(graph.output_schema().clone()),
-            &original.second_calls,
+            second_calls,
         ),
     ] {
         registry
@@ -109,6 +109,41 @@ fn interrupt_fixture(id: InterruptId, principal: &PrincipalIdentity) -> DriverFi
                 calls: Arc::clone(calls),
             }))
             .unwrap();
+    }
+}
+
+fn interrupt_fixture(
+    id: InterruptId,
+    principal: &PrincipalIdentity,
+    newer_revision: Option<(&CompiledGraph, &Arc<AtomicUsize>)>,
+) -> DriverFixture {
+    let original = driver_fixture();
+    let graph = interrupt_graph(&original.graph, Version::new(1, 0, 0));
+    let waits = NodeWaits::try_new([NodeWait::interrupt(
+        id,
+        RunInterruptKind::Approval,
+        test_payload(),
+        Digest::sha256(b"actual Root driver interrupt restart"),
+        Some(principal.clone()),
+        ScopeSet::default(),
+        None,
+    )])
+    .unwrap();
+    let mut registry = ExecutableGraphRegistryBuilder::new(original.registry.schemas().clone());
+    registry
+        .register_reducer(Arc::new(TestReducer {
+            reference: graph.reducer().clone(),
+        }))
+        .unwrap();
+    register_interrupt_nodes(
+        &mut registry,
+        &graph,
+        waits.clone(),
+        &original.first_calls,
+        &original.second_calls,
+    );
+    if let Some((newer, calls)) = newer_revision {
+        register_interrupt_nodes(&mut registry, newer, waits, calls, calls);
     }
     DriverFixture {
         graph,
@@ -177,6 +212,10 @@ async fn assert_resumed(
         .await
         .unwrap();
     assert_eq!(handoff.plan().barrier().base_checkpoint(), &expected.head());
+    assert_eq!(
+        handoff.plan().barrier().successor().graph(),
+        expected.graph()
+    );
     assert_eq!(resumed.report().whole_replay_passes(), 1);
     assert_eq!(resumed.report().node_attempts_started(), 1);
     assert_eq!(fixture.second_calls.load(Ordering::SeqCst), 1);
@@ -270,6 +309,7 @@ pub(super) struct WaitingApproval {
     checkpoint: Checkpoint,
     request: InterruptRequest,
     previous_fence: RunFence,
+    newer_graph: GraphReference,
 }
 
 impl WaitingApproval {
@@ -280,7 +320,7 @@ impl WaitingApproval {
     pub(super) async fn park(store: &PostgresStore, tenant: &TenantId) -> Self {
         let principal = approver();
         let interrupt = InterruptId::generate();
-        let fixture = interrupt_fixture(interrupt, &principal);
+        let fixture = interrupt_fixture(interrupt, &principal, None);
         let ids = AgentRunIds::generate();
         let (previous_fence, handoff) = Box::pin(wait_handoff(store, &fixture, tenant, ids)).await;
         Box::pin(commit_wait(store, &fixture, tenant, ids.run_id(), &handoff)).await;
@@ -297,10 +337,30 @@ impl WaitingApproval {
         assert_eq!(request.intent().required_principal(), Some(&principal));
         assert_eq!(fixture.first_calls.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.second_calls.load(Ordering::SeqCst), 0);
+        let newer = interrupt_graph(&fixture.graph, Version::new(2, 0, 0));
+        assert_eq!(
+            newer.identity().owner(),
+            checkpoint.graph().identity().owner()
+        );
+        assert_eq!(
+            newer.identity().name(),
+            checkpoint.graph().identity().name()
+        );
+        assert!(newer.identity().version() > checkpoint.graph().identity().version());
+        assert_ne!(
+            newer.definition_digest(),
+            checkpoint.graph().definition_digest()
+        );
+        let newer_graph = newer.reference();
+        store
+            .register_graph_definition(tenant.clone(), newer)
+            .await
+            .unwrap();
         Self {
             checkpoint,
             request,
             previous_fence,
+            newer_graph,
         }
     }
 
@@ -346,7 +406,13 @@ impl WaitingApproval {
         ));
 
         let principal = approver();
-        let rebuilt = interrupt_fixture(interrupt, &principal);
+        let newer = restored
+            .load_graph_definition(tenant, &self.newer_graph)
+            .await
+            .unwrap();
+        let newer_calls = Arc::new(AtomicUsize::new(0));
+        let rebuilt = interrupt_fixture(interrupt, &principal, Some((newer.graph(), &newer_calls)));
+        assert!(rebuilt.registry.resolve(&self.newer_graph).is_some());
         assert_eq!(&rebuilt.graph.reference(), self.checkpoint.graph());
         Box::pin(resolve(restored, tenant, run, interrupt, principal)).await;
         let ready = restored.load_run(tenant, run).await.unwrap();
@@ -373,6 +439,7 @@ impl WaitingApproval {
         ))
         .await;
         assert_eq!(rebuilt.first_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(newer_calls.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -439,7 +506,7 @@ async fn root_wait_resolution_and_original_ack_then_fresh_driver_replay() {
     };
     let principal = approver();
     let interrupt = InterruptId::generate();
-    let fixture = interrupt_fixture(interrupt, &principal);
+    let fixture = interrupt_fixture(interrupt, &principal, None);
     let tenant = tenant("root-driver-wait-restart");
     let ids = AgentRunIds::generate();
     let (first, handoff) = Box::pin(wait_handoff(&store, &fixture, &tenant, ids)).await;
