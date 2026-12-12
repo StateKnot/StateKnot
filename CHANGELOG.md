@@ -12,6 +12,12 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Measure retention storage growth against operator budgets. PostgreSQL 16/17
+  reports sampled database peaks. The S3 check verifies the observed storage
+  tiers and compares each day's bytes and object count with the baseline.
+  [PostgreSQL guide](docs/postgresql-configuration.md#measure-database-growth-during-a-retention-workload) ·
+  [S3 guide](docs/artifact-storage.md#measure-daily-s3-storage-growth).
+
 - Record durable Artifact archive evidence for an immutable Run archive.
   Schema 45 binds the same manifest and verified exact S3 versions, and
   rechecks the source registry, retention policy and legal holds as one

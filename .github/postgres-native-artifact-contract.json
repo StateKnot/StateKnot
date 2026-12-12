@@ -197,7 +197,8 @@
         "Upload trusted SQL role evidence",
         "Qualify owned Agent maintenance",
         "Upload owned maintenance evidence",
-        "Qualify Artifact deletion dispatch recovery"
+        "Qualify Artifact deletion dispatch recovery",
+        "Verify storage growth sampling and budget controls"
       ]
     },
     "postgres-protocol": {
@@ -1423,7 +1424,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "07e5f4ce7459b580d45a68741e710057055912b1cca6e38f98f2b63a11132ed4",
+  "current_candidate_workflow_sha256": "c7966c80ed51f23a84815b6d1d0624f03df9b88519db919572f7e42e702d1856",
   "explicit_extra_steps": [
     {
       "shard": "native",
@@ -1525,6 +1526,11 @@
       "shard": "process",
       "candidate_index": 34,
       "kind": "artifact-deletion-dispatch-qualification"
+    },
+    {
+      "shard": "process",
+      "candidate_index": 35,
+      "kind": "storage-growth-sampling-and-budget-controls"
     }
   ],
   "producer_artifact_rejection_unit_cases": 6,
