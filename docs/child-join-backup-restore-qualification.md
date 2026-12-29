@@ -27,8 +27,18 @@ lookup. A rebuilt graph registry then resumes the restored parent to a real
 non-initial checkpoint: the consumed Join node never executes again and its
 successor executes once. The restored database also matches the retired Run's
 original evidence and Journal, excludes the later hold, and rejects tampered
-evidence. The drill drops only its two uniquely named test
-databases after a successful run.
+evidence.
+
+The tenant of the retired Run also has two Runs on graph 1.0.0. One is
+waiting for approval. The other received approval before the snapshot and
+is active without a lease. The same policy that retired the terminal Run
+must reject both retirement requests with SQLSTATE `55000`. The drill
+compares each restored Checkpoint, interrupt history and complete Journal
+with the source. Only the waiting Run needs
+approval after restore. With graph 2.0.0 also registered, each fresh Driver
+must obtain a higher fencing epoch and execute only the original successor
+once, up to the terminal barrier handoff. The drill drops its two uniquely
+named test databases after a successful run.
 
 ## Reproduce
 

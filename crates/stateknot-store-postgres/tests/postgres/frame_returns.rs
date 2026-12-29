@@ -1213,7 +1213,12 @@ async fn source_schema_30_upgrade_retains_terminal_and_rebound_caller_before_ret
         &binding.attempt().start().head()
     );
     upgraded.verify_schema().await.unwrap();
-    upgraded.close().await;
+    // Let SQLx begin returning the last query connection before shutdown.
+    // Keep the Store alive through DROP so a leaked idle backend is observable.
+    tokio::task::yield_now().await;
+    tokio::time::timeout(Duration::from_secs(30), upgraded.close())
+        .await
+        .expect("the upgraded Store must drain its final schema-check connection");
     fixture.close().await;
     drop_isolated_test_database(&admin, &name).await;
     admin.close().await;

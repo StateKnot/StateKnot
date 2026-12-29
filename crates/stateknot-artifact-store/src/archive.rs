@@ -585,7 +585,7 @@ fn validate_response(
         .ok_or_else(|| classified(ArtifactStoreErrorKind::PolicyDenied))
 }
 
-async fn verify_bytes(
+pub(crate) async fn verify_bytes(
     response: Response,
     length: u64,
     digest: Digest,

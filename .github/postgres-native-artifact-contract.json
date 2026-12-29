@@ -196,7 +196,9 @@
         "Qualify trusted SQL role profile",
         "Upload trusted SQL role evidence",
         "Qualify owned Agent maintenance",
-        "Upload owned maintenance evidence"
+        "Upload owned maintenance evidence",
+        "Qualify Artifact deletion dispatch recovery",
+        "Verify storage growth sampling and budget controls"
       ]
     },
     "postgres-protocol": {
@@ -1147,7 +1149,7 @@
       "source_step_sha256": "16a5cf71355c88693329f776302eefc8775b6df39998b73ca17a17ef96fd5b89",
       "shard": "process",
       "candidate_index": 22,
-      "equivalence": "original consumed Child Join logical restore plus exact retired Run exported-snapshot restore marker; source_step_sha256 retains its historical identity"
+      "equivalence": "Preserves consumed Child Join and retired Run snapshot restore. Rejects retirement of waiting and active Runs in the same tenant and recovers both under their pinned graph. The original source step digest stays unchanged."
     },
     {
       "source_index": 27,
@@ -1259,7 +1261,7 @@
       "source_step_sha256": "a8b10bd71fb07cfded53162c97f0c49734ae06088ddb2e14e4dc1c6a6d24744a",
       "shard": "process",
       "candidate_index": 30,
-      "equivalence": "original role qualification plus strict schema 46 runtime, abandoned managed publication sweeping, reference and archive receipts, and separate retention and archive writer marker validation; source_step_sha256 retains its historical identity"
+      "equivalence": "original role qualification plus strict schema 47 runtime, abandoned managed publication sweeping, reference and archive receipts, and separate retention and archive writer marker validation; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 41,
@@ -1422,7 +1424,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "fe153f5f8da5ae56907d4a4d3553cd7fb6b099d4ca7c4fa8e8f70e0b282bef75",
+  "current_candidate_workflow_sha256": "94ca0d9139a8d4c076f0d90f7476c141177727527a1fa0271ce5062f7d0ca716",
   "explicit_extra_steps": [
     {
       "shard": "native",
@@ -1519,6 +1521,16 @@
       "shard": "native",
       "candidate_index": 4,
       "kind": "same-run-producer-import-actual-ABI-and-full-inventory"
+    },
+    {
+      "shard": "process",
+      "candidate_index": 34,
+      "kind": "artifact-deletion-dispatch-qualification"
+    },
+    {
+      "shard": "process",
+      "candidate_index": 35,
+      "kind": "storage-growth-sampling-and-budget-controls"
     }
   ],
   "producer_artifact_rejection_unit_cases": 6,

@@ -308,6 +308,22 @@ retention and references before any physical cleanup.
 [AWS exact-version reads](https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html)
 [Scope and acceptance](https://github.com/StateKnot/StateKnot/issues/226)
 
+### Original versions under a legal hold
+
+A legal hold covers every original version within the Run, including retired
+publications whose verified bytes exist in the archive or the replacement.
+Physical cleanup requires a provider-enforced guarantee that even an in-flight
+delete cannot subsequently remove a covered version. Native S3 physical
+cleanup is disabled pending that qualification. Database authorization, a
+client timeout and checksums alone cannot establish that guarantee.
+
+A new tenant policy revision, including emergency disable, applies at commit.
+Any previously dispatched request with an unknown outcome remains independently
+reconcilable. An old revision cannot authorize a resend. Legal hold placement
+records the operator's protection requirement. A pending historical dispatch
+must be disclosed and investigated before confirming physical preservation.
+[Reconciliation procedure](../artifact-storage.md#reconcile-an-outstanding-cleanup-operation)
+
 ## Migration and validation
 
 Migration 40 adds the retention tables and operator functions. Migration 41
@@ -317,7 +333,8 @@ ledger, reservation function and registry triggers. Migration 44 adds the
 protected owner and pin tables with their source-checking recorder. Migration
 45 adds the durable Artifact archive receipt and the lineage write fence.
 Migration 46 adds the bounded retirement and discovery functions for managed
-publication generations. Restore and validate a populated backup before the
+publication generations. Migration 47 preserves historical exact-version dispatch
+records and independent absence observations. Restore and validate a populated backup before the
 maintenance window, drain all earlier writers,
 then apply the migrations and matching ACL profiles with the dedicated schema
 owner. Keep schema 39 backups and binaries for pre-write rollback. After schema
@@ -348,6 +365,11 @@ Qualify migration 46 on a populated schema 45 upgrade on both server majors.
 Test expired, still-current and committed generations, producer and sweep
 interleavings, historical identity conflicts, exact cursor scope, bounded
 pages, lost-ack discovery and the sweep credential's effective permissions.
+Qualify migration 47 on both server majors with a populated schema 46 upgrade.
+Restore outstanding requests, including several operations on the same version.
+Verify that a hold and a new policy revision can commit during an unresolved
+request, that new dispatch and replay are refused, and that an independent
+observer can resume after a settled cursor and record exact-version absence.
 Qualify native S3 publication inspection against an approved live bucket.
 Verify a paginated retired key, explicit old-version reads when a different
 version is current, a late write after an empty sweep, and missing-version,

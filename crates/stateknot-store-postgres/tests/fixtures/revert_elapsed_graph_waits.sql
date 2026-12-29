@@ -7,6 +7,11 @@
 -- records in place. Production rollback restores a verified backup.
 DO $retention_fixture$
 BEGIN
+    IF to_regclass('stateknot.artifact_publication_delete_dispatches') IS NOT NULL THEN
+        IF EXISTS (SELECT FROM stateknot.artifact_publication_delete_dispatches) THEN
+            RAISE EXCEPTION 'historical fixture contains Artifact dispatch evidence';
+        END IF;
+    END IF;
     IF to_regclass('stateknot.artifact_publications') IS NOT NULL THEN
         IF EXISTS (SELECT FROM stateknot.artifact_publications) THEN
             RAISE EXCEPTION 'historical fixture contains Artifact publication records';
@@ -31,6 +36,12 @@ BEGIN
     END IF;
 END;
 $retention_fixture$;
+DROP FUNCTION IF EXISTS stateknot.authorize_artifact_publication_delete(text,uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,bigint,bytea);
+DROP FUNCTION IF EXISTS stateknot.get_artifact_publication_delete(text,uuid);
+DROP FUNCTION IF EXISTS stateknot.list_pending_artifact_publication_deletes(text,uuid,integer);
+DROP FUNCTION IF EXISTS stateknot.record_artifact_publication_absence(text,uuid,text,text,text,text,text,text,timestamptz);
+DROP TABLE IF EXISTS stateknot.artifact_publication_delete_dispatches;
+DROP FUNCTION IF EXISTS stateknot.guard_artifact_publication_delete_settlement();
 DROP TRIGGER IF EXISTS artifact_archive_lineage_before_insert ON stateknot.artifact_parents;
 DROP FUNCTION IF EXISTS stateknot.guard_artifact_archive_lineage_write();
 DROP FUNCTION IF EXISTS stateknot.get_run_archive_artifact_receipt(text,uuid);
@@ -65,7 +76,7 @@ DROP TABLE IF EXISTS stateknot.run_retirements, stateknot.run_legal_holds, state
 DROP FUNCTION IF EXISTS stateknot.reject_run_retention_edit();
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_tenant(text,uuid);
 DROP FUNCTION IF EXISTS stateknot.lock_run_retention_target(text,uuid);
-DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44, 45, 46);
+DELETE FROM _sqlx_migrations WHERE version IN (40, 41, 42, 43, 44, 45, 46, 47);
 
 -- Only historical rows without an invocation-level charge receipt can be
 -- represented by schema38. Source reconstruction must preserve paid history.

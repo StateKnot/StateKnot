@@ -338,6 +338,148 @@ async fn exact_head_observes_a_historical_version() {
 }
 
 #[tokio::test]
+async fn verifies_full_bytes_at_the_requested_version_including_empty_objects() {
+    let publication = publication(NAMESPACE);
+    let path = format!("/{BUCKET}/{}", publication.object_key());
+    for body in ["historical payload é", ""] {
+        let reply = response(
+            "200 OK",
+            body,
+            &[
+                ("x-amz-version-id", VERSION),
+                ("Content-Encoding", "identity"),
+            ],
+        );
+        let (origin, server) = serve_archive_many([reply]).await;
+        loopback_inspector(&origin, BUCKET)
+            .verify_version_bytes(
+                &publication,
+                VERSION,
+                u64::try_from(body.len()).unwrap(),
+                Digest::sha256(body),
+            )
+            .await
+            .unwrap();
+        let requests = archive_request(server).await;
+        assert_eq!(requests.len(), 1);
+        let query = assert_signed_request(&requests[0], "GET", &path);
+        assert_eq!(query["versionId"], VERSION);
+        assert!(request_header(&requests[0], "range").is_none());
+    }
+}
+
+#[tokio::test]
+async fn refuses_unbound_partial_transformed_or_changed_version_bytes() {
+    const BODY: &str = "source";
+    let publication = publication(NAMESPACE);
+    let path = format!("/{BUCKET}/{}", publication.object_key());
+    let version_header = ("x-amz-version-id", VERSION);
+    let chunked = format!(
+        "HTTP/1.1 200 OK\r\nConnection: close\r\nx-amz-version-id: {VERSION}\r\nTransfer-Encoding: chunked\r\n\r\n6\r\n{BODY}\r\n0\r\n\r\n"
+    );
+    for (reply, classification) in [
+        (
+            response("200 OK", "alter!", &[version_header]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response("200 OK", "short", &[version_header]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response("200 OK", "oversized", &[version_header]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response("200 OK", BODY, &[]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response(
+                "200 OK",
+                BODY,
+                &[("x-amz-version-id", "different-current-version")],
+            ),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response("200 OK", BODY, &[version_header, version_header]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response(
+                "200 OK",
+                BODY,
+                &[version_header, ("x-amz-delete-marker", "true")],
+            ),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response(
+                "200 OK",
+                BODY,
+                &[version_header, ("Content-Encoding", "gzip")],
+            ),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response(
+                "200 OK",
+                BODY,
+                &[version_header, ("Content-Range", "bytes 0-5/6")],
+            ),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (chunked.into_bytes(), ArtifactStoreErrorKind::Integrity),
+        (
+            response("206 Partial Content", BODY, &[version_header]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response("404 Not Found", NO_SUCH_VERSION, &[]),
+            ArtifactStoreErrorKind::Integrity,
+        ),
+        (
+            response("403 Forbidden", "", &[]),
+            ArtifactStoreErrorKind::AuthorizationDenied,
+        ),
+    ] {
+        let (origin, server) = serve_archive_many([reply]).await;
+        let error = loopback_inspector(&origin, BUCKET)
+            .verify_version_bytes(
+                &publication,
+                VERSION,
+                u64::try_from(BODY.len()).unwrap(),
+                Digest::sha256(BODY),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), classification);
+        let requests = archive_request(server).await;
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            assert_signed_request(&requests[0], "GET", &path)["versionId"],
+            VERSION
+        );
+        assert!(request_header(&requests[0], "range").is_none());
+    }
+}
+
+#[tokio::test]
+async fn byte_verification_rejects_unscoped_or_nonconcrete_targets() {
+    let inspector = loopback_inspector("http://127.0.0.1:9", BUCKET);
+    let correct = publication(NAMESPACE);
+    let crossed = publication("another-namespace");
+    for (publication, id) in [(&correct, ""), (&correct, "null"), (&crossed, VERSION)] {
+        let error = inspector
+            .verify_version_bytes(publication, id, 0, Digest::sha256(""))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ArtifactStoreErrorKind::Configuration);
+    }
+}
+
+#[tokio::test]
 async fn only_well_formed_native_no_such_version_qualifies_exact_absence() {
     let publication = publication(NAMESPACE);
     let path = format!("/{BUCKET}/{}", publication.object_key());
