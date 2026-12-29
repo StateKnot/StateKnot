@@ -161,7 +161,7 @@ jobs:
                   or root["name"] != "stateknot-mcp-stdio-consumer"
                   or root["manifest_path"] != str(staged / "Cargo.toml") or root["source"] is not None):
               raise ValueError("consumer metadata does not identify the staged standalone crate")
-          revision = "6468559ecda2420468dfe34af510df6682ff0294"
+          revision = "b1fc22ea899881385e843c65a44efe09ee83403b"
           source = f"git+https://github.com/StateKnot/StateKnot.git?rev={revision}#{revision}"
           stateknot_names = {"stateknot-core", "stateknot-integrations", "stateknot-runtime"}
           nodes = {node["id"]: node for node in resolve["nodes"]}
@@ -545,7 +545,7 @@ jobs:
           raise SystemExit(0 if qualified and consumer_qualified else (result.returncode or consumer_exit or 1))
       - name: Preserve actual raw foundation, recovery and launch evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stdio-native-owner-foundation-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/stdio-native-owner-foundation

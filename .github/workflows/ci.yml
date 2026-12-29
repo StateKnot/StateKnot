@@ -29,7 +29,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install pinned Node.js toolchain
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: website/.nvmrc
           cache: npm
@@ -169,7 +169,7 @@ jobs:
 
       - name: Retain qualification, coverage corpus and failure reproducers
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-fuzz-${{ github.sha }}
           path: |
@@ -241,7 +241,7 @@ jobs:
 
       - name: Upload physical PITR evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-join-pitr-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -262,7 +262,7 @@ jobs:
         run: rustup toolchain install 1.88.0 --profile minimal
 
       - name: Install pinned Node.js toolchain
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: conformance/mcp-client/.nvmrc
           cache: npm
@@ -294,7 +294,7 @@ jobs:
         run: rustup toolchain install 1.88.0 --profile minimal
 
       - name: Install pinned uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
           version: "0.11.25"
           enable-cache: false
@@ -304,7 +304,7 @@ jobs:
 
       - name: Upload A2A conformance evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: a2a-1.0-conformance-${{ github.run_id }}
           path: conformance/a2a-server/results/
@@ -372,7 +372,7 @@ jobs:
 
       - name: Upload same-run Native binaries
         id: native-artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: postgres-native-build-${{ github.run_id }}-${{ github.run_attempt }}
           path: postgres-native-artifact/
@@ -381,7 +381,7 @@ jobs:
 
       - name: Retain producer compilation diagnostics
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: postgres-native-build-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
@@ -476,7 +476,7 @@ jobs:
 
       - name: Upload complete native-suite outputs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: postgres-native-parallel-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -664,7 +664,7 @@ jobs:
 
       - name: Upload frame Return COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: frame-return-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -688,7 +688,7 @@ jobs:
 
       - name: Upload scoped Wait COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scoped-wait-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -750,7 +750,7 @@ jobs:
 
       - name: Upload child-admission COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-admission-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -774,7 +774,7 @@ jobs:
 
       - name: Upload child-cancellation COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-cancellation-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -797,7 +797,7 @@ jobs:
 
       - name: Upload child-settlement COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-settlement-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -820,7 +820,7 @@ jobs:
 
       - name: Upload parent-finalization COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: parent-finalization-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -843,7 +843,7 @@ jobs:
 
       - name: Upload child-join consumption COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-join-consumption-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -872,7 +872,7 @@ jobs:
 
       - name: Upload child-join logical restore evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-join-backup-restore-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -883,7 +883,7 @@ jobs:
 
       - name: Upload Join and deadline COMMIT-loss evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: join-deadline-commit-loss-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -920,7 +920,7 @@ jobs:
 
       - name: Upload child-join process qualification evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: child-join-process-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -931,7 +931,7 @@ jobs:
 
       - name: Upload deadline cancel-and-join qualification evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deadline-join-process-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -942,7 +942,7 @@ jobs:
 
       - name: Upload process-kill qualification evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: failure-close-process-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1020,7 +1020,7 @@ jobs:
 
       - name: Upload trusted SQL role evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trusted-role-profile-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1045,7 +1045,7 @@ jobs:
 
       - name: Upload owned maintenance evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-maintenance-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1185,7 +1185,7 @@ jobs:
 
       - name: Upload MCP call authorization evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-authorization-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1229,7 +1229,7 @@ jobs:
 
       - name: Upload MCP host-bound state ingress evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-bound-state-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1252,7 +1252,7 @@ jobs:
 
       - name: Upload MCP outcome reconciliation evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-reconciliation-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1273,7 +1273,7 @@ jobs:
 
       - name: Upload MCP compute Worker evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mcp-compute-worker-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1409,7 +1409,7 @@ jobs:
 
       - name: Upload Agent HTTP evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-http-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1445,7 +1445,7 @@ jobs:
 
       - name: Upload owned Worker evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-worker-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1469,7 +1469,7 @@ jobs:
 
       - name: Upload co-located host evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-host-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1492,7 +1492,7 @@ jobs:
 
       - name: Upload protected operations evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-operations-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1549,7 +1549,7 @@ jobs:
 
       - name: Upload reduced host qualification evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reduced-host-qualification-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |
@@ -1571,7 +1571,7 @@ jobs:
 
       - name: Upload real identity qualification evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-identity-postgres-${{ matrix.version }}-${{ github.run_id }}
           path: |

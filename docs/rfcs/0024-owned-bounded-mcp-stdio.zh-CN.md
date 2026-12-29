@@ -8,188 +8,213 @@ SPDX-License-Identifier: Apache-2.0
 - 状态：Draft
 - 作者：StateKnot contributors
 - 创建日期：2026-10-15
-- 跟踪 Issue：https://github.com/StateKnot/StateKnot/issues/140
+- 跟踪 Issue：[#140](https://github.com/StateKnot/StateKnot/issues/140)
 - 替代：无
 - 被替代：无
-- 审阅基准：c7d8768356b30207cd637d81e406056b745d35ac
-- 说明：公开名称在 Draft 阶段仍可修订。
 - [英文对照](0024-owned-bounded-mcp-stdio.md)
 
 ## 摘要
 
-新增一个拥有 MCP stdio 生命周期的 session：启动显式配置的 executable，完成整个有界工具目录的准入，关联并发请求，并负责整个受约束进程树的关闭。可 Clone 的 client 共享由 session 控制的准入状态，不持有独立 OS owner 能力；丢弃请求不会把进程所有权移交给调用者。协议固定为 modern MCP 2026-07-28，HTTP MCP 保留其现有契约。
-
-[实验性 Linux systemd 实现](../mcp-stdio-linux-owner.zh-CN.md)每次只允许一个调用，
-仅接收完整 Tool 结果。它与 HTTP 共享解码器，收到交互式续接要求时拒绝继续。
-[PR #205](https://github.com/StateKnot/StateKnot/pull/205) 提出的限定契约仍待审阅。
-下文的并发和交互能力仍属提案，实验实现尚未取得 Supported 资格。
-接受前必须解决下述平台 owner 与依赖选型。parser 测试、SDK child transport 或仅终结初始 child 均不足以满足本 RFC。
+提议一个按需启用的 Linux MCP stdio Session。它启动显式配置的可执行文件，负责可验证地
+清理目标进程树，并在完整审核有界工具目录后开放调用。可克隆的 Client 使用当前代际的
+授权，每次处理一个请求，失败时报告发送阶段。首个协议范围是 MCP 2026-07-28 的完整
+Tool 结果。
 
 ## 动机
 
-Issue 140 要求 JiaClaw 能发现并调用本地工具。R1 要求字面参数、显式环境、协议资源上限、完整树清理和精确 pin 的独立外部消费者。现有通用 MCP client 支持 HTTP 和交互结果；持久执行 MCP Adapter 另有更严格授权及不确定效果语义。二者应继续可用，不能要求消费者自行拼出第二套协议实现。
-
-[进程所有权研究](../research/mcp-stdio-process-ownership-2026-10-12.md)记录了固定 SDK 和平台机制的限制。process group 不能让任意后代永久留在组内；owner 因而需要独立验证的 containment 机制。
-
-## 目标与非目标
-
-- 一个拥有生命周期的 session Module 隐藏 discovery、目录准入、framing、关联、有界队列、stderr drain 和进程清理。
-- 共享协议 Module 复用现有 discovery、metadata、descriptor、result、notification 和交互结果语义；HTTP 授权头和重试规则留在该 Adapter 内。
-- 持久执行 Tool Adapter 保证发送前已提交 durable attempt start，保留逐次授权，以及不确定写入的 Unknown + ReconcileFirst。
-- 只有通过真实进程树与 host-crash 测试的平台才能列为支持；不满足 containment 时，在执行配置的 server 前拒绝。
-
-本 profile 不包含 legacy negotiation、自动安装、自动重启/重放、跨租户进程共享或通用 OS 沙箱。RFC-0005 的纯计算限制不变。
+JiaClaw 需要使用字面参数和显式环境发现并调用本地已安装的 Tool。宿主负责在启动失败、
+超时、取消和关闭后停止接收请求，并确认进程树已经清理。HTTP MCP 继续负责自己的路由、
+授权、重试和交互结果。两条路径复用适用的协议解析和结果校验。
+[Issue #140](https://github.com/StateKnot/StateKnot/issues/140)
 
 ## 面向调用者的设计
 
-拟议 Interface 包含拥有生命周期的 McpStdioSession 与可 Clone 的 McpStdioClient。构造仅校验配置，不 spawn。start(&mut self) 负责 discovery 和准入；首次 poll 开始启动后，丢弃尚未完成的 Future 必须同步关闭准入并通知独立 owner 停止，不能仅让清理成为调用者下一次可选操作。session 保留 owner，可继续等待清理。丢弃从未 poll 的 start Future 不启动任何进程，状态仍为 Configured。只有全部准入成功才返回 client，不发布局部目录。
+候选版在 Linux feature `experimental-mcp-stdio-linux-owner` 下导出 `McpStdioSession`、
+`McpStdioClient`、`McpStdioOwnerProfile`、`McpStdioCommand`、`McpStdioConfig`、
+`McpStdioToolPin` 和类型化错误。宿主配置 owner 启动器、新代际、绝对可执行文件及工作
+目录、字面 Unix 参数、显式环境、预期服务端名称与版本、本地 schema registry 和已审核的
+Tool pin。配置在启动前校验。候选版的 `McpStdioError` 单独报告错误种类和发送阶段，
+默认诊断不携带原始数据。
 
-配置包含绝对 executable、字面 OS 参数、显式 cwd 与环境、有界策略、本地 schema registry、审核 descriptor pins、预期 server implementation 身份、一个可信本地安全作用域及运维配置的 containment profile。没有 shell string、PATH 查找、继承后过滤宿主环境、隐式安装器，也不自动换 executable/profile。
-
-调用者可以读取脱敏状态、取得已准入目录、调用已准入工具并显式关闭。begin_shutdown() 同步关闭准入；shutdown(&mut self) 发起清理，wait(&mut self) 仅观察，不另行发起停止。丢弃等待 Future 均保留 owner。shutdown 只有在确认 tree-empty/reaped 时成功返回报告；pending/failed cleanup 必须返回错误，原始原因与恢复状态仍可从保留的 owner 读取。清理错误不替换原调用错误。pending 状态保留 owner 和可恢复的真实 containment identity，不报告成功，也不允许新 generation 复用该 identity。
-
-复用 McpTool、McpToolCallResponse、McpCompleteToolResult、McpNotification、McpInputRequired。通过私有 HTTP/stdio continuation enum 保留现有公开 resume 签名。原 non_exhaustive client error 增加脱敏 stdio 分类，不要求重命名旧类型。配置、启动和清理错误区分无效配置、不支持 containment、准入拒绝、协议错误、上限耗尽、超时和 owner 故障。每项 stdio 调用错误都保留自己的 NotSent 或 MayHaveBeenSent，包括本地参数校验或 MRTR keys 拒绝；该错误的 Display/Debug 不含 OS 原始错误或 server 原文。共享协议解析错误由 stdio Adapter 包装，不能从缺少发送阶段的旧 HTTP variant 直接逸出。
-
-现有 HTTP 诊断边界已为 McpRemoteError、McpCompleteToolResult、McpNotification 与 McpToolCallResponse 提供无 payload 的 Debug。未来 stdio 实现必须保留并回归这一共享边界；显式 raw accessor 仍可取得不可信数据。HTTP wire、授权和重试行为保持不变。
-
-接受前须在独立消费者中编译公开名称、精确配置/错误/报告类型和真实示例。本节没有声称这些 Rust 类型已经存在。
-
-## 详细语义
+控制端创建 Session 并等待 `start()`。整个目录准入成功后，才通过 `client()` 获取接口，
+选择已准入的 `McpTool` 并使用 `call_tool()` 调用。成功返回完整的
+`McpToolCallResponse`。控制端用 `begin_shutdown()` 关闭准入，用 `shutdown()` 启动并
+等待清理，或用 `wait()` 等待关闭结果。可编译的配置、发现、调用和关闭流程见独立测试。
+[固定版本的消费者](https://github.com/StateKnot/StateKnot/blob/b3e8519469709b0c284e539dfd33c044c19c1c90/examples/mcp-stdio-consumer/tests/mcp_stdio_session.rs)
 
 ### 所有权与状态
 
-一个 generation 按 Configured → Starting → Ready → Stopping → Closed 推进。启动/准入失败进入 Stopping；终结原因与 cleanup status 分开保留。Stopping 不回到 Ready，不隐式重启。新 session 必须重新配置与准入。
+一个代际依次经历已配置、启动中、就绪、停止中和关闭。启动失败进入停止流程。尚未
+轮询的启动 Future 被丢弃时不启动进程。轮询后丢弃未完成的启动 Future 会关闭准入并
+请求停止。就绪需要完成启动和全部准入。Client 的克隆不持有 OS 控制句柄或独立管道。
+代际停止或 Session 被丢弃时，所有克隆失去发送权限。
 
-owner 必须在不可信目标可能执行前存在，拥有 containment identity、初始 child、三条标准管道、dispatcher 和 pending requests。只有完整准入与 Ready 发布成功后才解除 start stop-guard；已完成 start Future 的正常析构不算取消。client clone 没有独立管道，也不能让已退役 generation 重新可用。显式 shutdown、最后 Session drop、runtime teardown、host crash、owner 控制连接丢失都必须有清理路径；单一 Tokio task 无法成为跨这些故障存活的 owner。
+Session 在发送和收取结果期间独占一个调用位置。并发调用直接得到 `Busy` 和
+`NotSent`，不进入队列。已发送调用被取消或丢弃、交换超时、部分写入或致命协议违规
+时，启动代际清理。 `begin_shutdown()` 同步关闭准入，停止流程无需占用调用位置。
+丢弃清理等待仍保留所有权。重新开始必须使用新代际、新配置和新准入。
 
-第一次可能执行目标前安装 stop guard，跨每个 await 保留。普通请求不能填满或阻塞保留的 stop 通道。OS fallback 在 Tokio runtime 已不存在时仍须工作；Drop 不能依赖新 spawn 一个 async task。client 与已返回的 MRTR continuation 不能在 Session drop 后持有最后一个 Job/containment 控制 handle。
+代际已启动时，在线关闭成功要求确认原代际退役、回收启动器并观察 stdout 和 stderr
+的 EOF。期限到达或缺少证明时返回 `CleanupPending`。宿主分别保留调用和清理结果，再
+走恢复流程。丢弃 Session 会请求清理，由 owner 后续核验。
 
-观察到 owner 控制连接丢失后，readiness 变 false，新准入关闭。已经跨入发送阶段的调用仍保守分类；owner 存活与外部写入之间没有原子事务。平台 profile 还必须定义 supervisor 自身退出或被杀时的行为，而非只处理其 client 断开。
+### 发现、分帧与固定目录
 
-调用超时、取消、被 dispatcher 接收后丢弃 Future、partial write、致命 reader/writer/output 违规均使 generation 退役。其他 pending 调用接收同一终结原因，但保留各自 NotSent/MayHaveBeenSent：其他请求引发退役不能把未发排队调用标成不确定写入。Module 接收请求前就取消，不算已发送。可先有界、尽力发送协议取消通知；它不证明外部效果停止或回滚。
+Client 通过 `server/discover` 发送协议、Client 身份及能力元数据，并确认
+MCP 2026-07-28、Tools 能力与配置的服务端身份。名称和版本由服务端自述，可执行文件的
+信任来自启动器和部署。此 profile 不包含旧版协商、服务端请求、订阅、MRTR 续接或 Task
+执行。
 
-### 协议与关联
+读取整个有界 `tools/list` 目录后才发布 Tool。所有页面和声明的条目均计入限制，包括
+被过滤的条目。批准名称重复、cursor 循环、缺少 pin、描述符变化、本地 schema 不符，
+或批准项声明了 `x-mcp-header` 或非 forbidden Task 执行时，拒绝准入。每个 pin 绑定远端
+名称、完整已审核的描述符摘要以及离线 input schema。可选 output schema 是显式策略，
+其有无和规范化字节必须与描述符一致。发送前本地验证输入，返回前验证成功结果中要求的
+结构化内容。绑定 ID 区分不同代际和 HTTP Client 的 Tool。
 
-首先发送 server/discover，带现有三项 inline metadata，并要求支持 MCP 2026-07-28。沉默或 legacy-only server 在启动期限内失败；未知错误不触发 legacy fallback 或隐式重发。目录准入前须确认 Tools capability 和配置的 server name/version 自述；serverInfo 不是 executable 或密码学 attestation。本 profile 不支持 server request。
+按有界数据块读取 LF 分隔的 JSON。可以有单个末尾 CR。拒绝嵌入的 CR、畸形 JSON、重复
+键、非法 UTF-8、批处理、空帧以及 EOF 半帧。采用 Core JSON 的各项限制和有界写入。
+接收的所有 stdout 字节均计入预算，包括分隔符和丢弃的消息。单独 drain stderr，不保留
+原文。
 
-每个 generation 只有一个 reader 和串行 writer。任何请求字节可能发送前，先分配并注册唯一 pending ID。ID 不回绕，同 generation 不复用；数字 ID 与字符串 ID 不等价。Tool binding ID 使用 HTTP 与所有 stdio generation 共用的 checked、process-wide allocator，不能因两个计数器都从 1 开始而使外来工具匹配另一个 Adapter。unknown、duplicate、id-less 或 stale response 使 generation 失败。
+每个代际串行交换消息，使用单调递增的数字 JSON-RPC ID。响应要匹配当前数字 ID。
+终态响应后若读缓冲已预读其他字节，此次交换失败。仅把与本请求 token 精确关联、已校验
+且进度单调增加的通知交给调用者。未关联通知仍计入通知和输出预算。
 
-notification 按真实 progress token 关联，无关联 log 不借用“当前调用”的身份。active token 使用固定 SDK 中真实的 request _meta 形状。仅可证明属于本请求的 notification 进入其 McpToolCallResponse；无关联 log/unknown notification 进入独立有界 sink/counter。未知 token 的有界丢弃/拒绝策略必须明确，不能不断扩张 map。本 profile 不启用或广告 subscription。
+### 参考限额
 
-LF scanner 使用固定 chunk，在读入时限制字节；允许 LF 前一个末尾 CR，拒绝非法 UTF8、batch、重复 JSON key、裸 CR、stdout log、空帧和 EOF 半帧。随后复用 Core 有界 JSON 的全部维度，不能 read_until 后才检查长度。record 上限不计 LF，但计入可选末尾 CR；generation output 计入实际读到的每个字节及分隔符。固定 read chunk 和分隔符的额外 buffer headroom 也必须有界。
+以下为当前候选版常量。容量等级与其他部署 profile 需要各自的证据。
 
-启动遍历整个有界目录，包括被拒绝条目和全部页面。cursor 循环、歧义、缺少审核工具、pin 漂移或本地 schema 不符使准入原子失败。发送前校验本地 input schema，结构化成功输出在响应后本地校验。server 不能触发网络 schema resolution 或无界编译。
+| 资源 | 候选版上限 |
+|---|---:|
+| 启动与发现 | 10 秒 |
+| Tool 调用 | 10 秒 |
+| 停止后的在线清理等待 | 15 秒 |
+| 并发与队列 | 1 个活跃调用，无队列 |
+| JSON 帧，包含可选 CR，排除 LF | 256 KiB |
+| 每代际 stdout 总量 | 8 MiB |
+| 每次交换的通知量，包含丢弃项 | 32 条、256 KiB |
+| 触发停止的 stderr 总量 | 256 KiB |
+| 目录页数、声明 Tool 数、审核 pin 数 | 16 / 1,024 / 64 |
+| 启动前导编码，排除 4 字节长度 | 32 KiB |
+| 命令参数和环境项 | 各 128 项，原始命令数据合计 8 KiB |
+| systemd watchdog、代际时长和任务数 | 5 秒 / 35 秒 / 16 |
+| systemd 内存与 CPU | 128 MiB / 单核 100% |
 
-每项准入固定 remote name、完整已审核 descriptor digest、本地 input schema，并显式选择可选本地 output schema 策略。远端 output schema 是否存在及规范字节须与此策略一致；策略要求的结构化成功输出不能省略。通用 text-only Tool 可在显式无 output-schema 策略下准入；持久执行 Adapter 仍要求已有结构化输出契约。审核名称的任何重复都失败，即使某个重复本来会被排除。首个严格 profile 拒绝审核工具上的 x-mcp-header 与非 forbidden Task 声明；stdio 不作 header promotion，也不把参数改写为 HTTP header。
+启动和调用期限覆盖对应的整个交换，各帧不会重置期限。在线清理期限从观察到停止后
+开始，本次等待中的 owner 和管道回收共享这个期限。字节预算覆盖 Session 自有数据。
+已交给调用者的完整结果及其副本由调用者负责。
+[Session 常量](https://github.com/StateKnot/StateKnot/blob/2e12060f46b6cbcecfbf6cb2daa59688b7a3035c/crates/stateknot-integrations/src/mcp_client/stdio.rs) · [线协议限额](https://github.com/StateKnot/StateKnot/blob/2e12060f46b6cbcecfbf6cb2daa59688b7a3035c/crates/stateknot-integrations/src/mcp_client/stdio/wire.rs) · [systemd 配置](https://github.com/StateKnot/StateKnot/blob/2e12060f46b6cbcecfbf6cb2daa59688b7a3035c/crates/stateknot-integrations/src/bin/mcp_stdio_owner/linux/broker.rs)
 
-交互 continuation 保留原 generation、opaque state、原参数与精确 requested keys。resume 消费 continuation，显式发起一轮新请求，不迁移到替换进程。持久执行 write profile 像现有 HTTP Adapter 一样拒绝 interactive/incomplete outcome，可能发送后保留不确定效果。已返回 continuation 中的 MRTR state/input requests/原参数，持续占用 generation 的有界 continuation count 与 byte/node 预算，直到消费或丢弃；它与单轮在途状态分开计数。退役 continuation 不能重启进程或取得新凭据。
+### 发送与不确定效果
 
-InputRequired 是不可信的宿主动作请求，不代表允许自动读取 Roots、执行 Sampling 或展示/回答 Elicitation。宿主必须在同一冻结安全作用域内显式授权响应。resume 重新检查 generation/准入与有界 input-response serialization，保留精确原参数/state，并分配新 correlation ID。
+在首次可能写入字节前标记 `MayHaveBeenSent`。`NotSent` 表示请求不可能到达目标的
+stdin。完整的 `isError` 仍为 Tool 结果。合法 JSON-RPC 错误返回 `Remote` 与
+`MayHaveBeenSent`。这两种结果都允许 Session 接收下一次显式授权的调用。请求可能已
+发送后，运输中断或结果无法核验会触发代际清理。进程清理、JSON-RPC 错误和业务错误
+均不能证明外部写入已回滚。
 
-### 期限与上限
+未来将 Session 接入持久执行的宿主，必须在调用前提交 attempt 并授权发送。可能已发
+出的写入缺少可信结果时，持久化 `Unknown`、`AmbiguousExternalOutcome` 和
+`ReconcileFirst`。对原 attempt 走已授权的成功结果或已知效果错误对账。包括恢复 owner
+或创建新代际在内，均禁止自动重发不确定写入。当前 Session 提供发送阶段和完整结果，
+供未来的持久适配器执行这条规则。
+[结果对账](0006-authenticated-tool-result-reconciliation.md) · [已知效果错误对账](0007-authenticated-known-error-reconciliation.md)
 
-所有上限均有限、非零、构造时校验，并有 hard ceiling。startup 包含 preflight、containment、spawn、discovery 与完整准入。单个绝对 call deadline 覆盖 permit、排队、write/flush、响应、本地校验与逐次 policy；cleanup 的独立绝对 deadline 覆盖全部停止步骤，不能每步重置完整 timeout。
+## Linux 约束与恢复
 
-同步 host callback 须有界且不阻塞，完成后重新检查 deadline。Rust Future timeout 无法抢占不可中断 OS 操作；缺少清理证明时由独立 owner 保留 Pending，不能虚报 clean。
+参考部署由 cgroup v2 宿主的 root systemd manager 管理，控制端位于其宿主 PID namespace。
+运维在 root 控制的路径安装审核过的 owner 和固定系统工具。systemd 在目标执行前建立私有
+PID namespace，负责目标之外的 cgroup 整体终止和 watchdog。采用固定 unit 配置，包括
+`Restart=no`、`KillMode=control-group`、cgroup 保护和 namespace 限制。独立 owner 控制
+通道在收到停止、控制丢失或租约过期时停止代际。namespace init 停止工作时由外层 manager
+watchdog 处理。在线控制端持有启动器句柄，并分别 drain 管道。
+[Linux 接入指南](https://github.com/StateKnot/StateKnot/blob/b3e8519469709b0c284e539dfd33c044c19c1c90/docs/mcp-stdio-linux-owner.zh-CN.md)
 
-拟议默认值为 startup 10 秒、call 30 秒、cleanup 5 秒。frame 默认 256 KiB、hard 为 Core 2 MiB；active+queued 默认 16、hard 1024；聚合保留 request bytes 默认 8 MiB、hard 64 MiB；目录默认 16 页/hard64，advertised Tool 默认 1024/hard4096；保留 catalog 默认 8 MiB/hard32 MiB；每调用 notification 默认 1024/hard4096；保留 stderr 默认 64 KiB/hard256 KiB。这些是设计输入，不是容量结果。接受的契约必须冻结并验证其余 hard ceiling、generation lifetime/request/output 总量与 stderr rate policy。
+预先提供 root 所有的 0700 控制和恢复目录，以及 0600 配置文件。恢复目录位于独立的持久
+路径 `/var/lib/stateknot/mcp-stdio/<generation>`。Broker 在请求 unit 前原子发布并同步
+`launch-intent.json`，为本代际保留唯一一次启动。放行目标前原子发布并同步
+`generation.json`，再发布 ready 标记。记录绑定 boot、代际、精确 systemd invocation、
+namespace init 的 PID 和起始时间、PID namespace，以及 cgroup device/inode。放行必须
+同时具备匹配的持久记录、就绪及受控 GO 握手。只有 intent 时保留该代际，不能据此发信号
+或宣告退役。对于已获 systemd 准入的 unit，由 GO 前的期限和 watchdog 限制生命周期。
+换一个控制目录也不能复用原代际。
 
-实际 raw buffer capacity、保留的 compact JSON bytes、JSON node count 与对象 count 必须分开定义。compact/wire bytes 不是精确 allocator/RSS bytes。先 reserve 再分配/复制；owned storage 移动时携带 reservation，只有同一个 immutable allocation 才共享同一份 charge。克隆已 materialize JSON 必须重新计费。reservation 跨越结果 handoff queue 和 MRTR continuation，在最后一个计费 storage drop 时恰好释放一次。outbound serialization 使用 bounded sink，不能先建任意巨大 Vec 再检查。等待 permit 的调用不能形成无界参数克隆队列。
+同一次 boot 中，运维在 manager 的 PID namespace 内，对保留的代际目录运行
+`recover-generation`。核验记录和当前 manager 的身份。原 namespace init 仍存活且
+身份匹配时，可通过其 pidfd 发信号。恢复成功需要原 systemd invocation 的退出证据、原
+init 已回收，以及原 cgroup 为空或被移除。保留不可变记录和验证故障 unit 所需的证据。
+boot 变化、身份不符、证据缺失或只有 intent 时安全失败。无法确认退役时由运维检查原
+代际。新工作只允许进入经过授权的新代际。恢复不会恢复原 Session 或结算未明的 Tool
+效果。
 
-Module 预算覆盖 queued objects、active state、writer buffers、尚未交付的 replies 和自身保留的 continuation state，也覆盖被拒绝目录条目。已交给可信调用者的普通完成值、调用者自行克隆的数据，以及调用者拥有/尚未 poll 的请求 Future 中的 input 不在此 session storage 保证内；部署须明确这一限制，提供宿主 session 配额和 OS memory quota。Interface 无法限制任意调用者分配。
-
-unknown message/whitespace 也消耗 output budget。stderr 从 spawn 起独立 drain，不依赖用户消费；retention 满不能阻塞 child。超出总输出/rate 上限使 generation 退役。慢 notification consumer 不能反压 reader 或造成无界队列。
-
-### 发送与关闭
-
-首次可能写入字节前切换为 MayHaveBeenSent。partial write 使共享 generation 失效，不能在未完成帧后追加下一帧；不自动重试。完整 JSON-RPC error、Tool isError 和 transport failure 保持不同 outcome。dispatcher 对完成与退役作线性化选择，不能覆盖已交付的有效结果，也不能把尚未交付的结果当作已提交 durable ledger。任一错误形态本身均不证明写入没有外部效果。
-
-stdio 持久执行写入在发送后丢结果、isError、incomplete、无效/无法验证结果时，均为 Unknown + AmbiguousExternalOutcome + ReconcileFirst；仅本地验证通过的成功结果进入普通 ToolResult completion。这明确严于当前 HTTP McpRemoteTool::invalid_result 对 malformed complete result 使用 write Applied + Never 的映射。本 RFC 不改变该 HTTP 行为，也不能将它作为共享 helper 无意引入 stdio；现有 HTTP incomplete/isError/transport 路径已经使用 Unknown。
-
-关闭顺序：关准入，尽力有界取消，关 stdin，有限 grace，强终结 containment，确认 tree-empty 与 reap，再 join 所有 IO/dispatcher 工作。报告保留原始失败与真实清理结果。Drop 可以请求清理，不能同步宣称已验证完成。
-
-## 持久化与迁移
-
-session 配置、client、owner、grant、credential、pending continuation 都是临时值，不实现 Serialize/Deserialize 或 JsonSchema。不引入数据库迁移、Core checkpoint 编码、Tool ledger wire 变化或 A2A 字段。已有 durable tool origin event 仍是发送权威。
-
-跨 host crash 存活的 Linux owner 需要受限、版本化 recovery record，绑定 boot/generation 与真实 containment identity；PID 本身不能授权恢复。选定 owner Implementation 时必须冻结原子写入、权限、验证和保留契约。恢复只清理旧 generation，不重新执行其不确定 Tool 调用。
-
-目标执行前必须持久记录可恢复所有权，包含 atomic write/fsync、目录/记录权限；只有确认清理后才删除记录。record 创建、spawn、kill、证明和删除前后的 crash cut 都不能丢失 owner，也不能误授权清理被复用的无关 path/PID。记录本身不会杀掉存活进程树。
+Owner 记录持久化代际身份。应用 Tool 状态走独立账本，本 RFC 无数据库迁移或 journal
+编码变更。更换 owner 二进制前，按原代际匹配流程排空或恢复，并保留未决写入证据。
 
 ## 安全与隐私
 
-清空 child 环境，只设置显式、有界键值。校验 OS 编码长度、NUL、无效 key、平台等价重复 key。默认脱敏 executable 参数、环境值、cwd 数据、stderr 和远端错误原文。仅允许显式批准的标准管道与 owner handles 被继承；owner-control capability 不得交给 server。
+切换到配置的非 root UID/GID 后，用字面 `execve` 启动目标。只传显式的有界环境和规定的
+标准管道，不向目标传递 owner 控制句柄。要求运维审核目标与系统工具路径，固定描述符
+pin，并使用离线 schema 校验。禁止 shell 展开、PATH 查找、继承环境、自动安装与隐式
+profile 回退。
 
-Windows 字面参数 profile 仅支持经过验证、使用声明的 CRT/Rust 参数约定的 native executable；拒绝 .bat/.cmd 和自动 cmd.exe。Unix 直接将 OS 参数传给 exec。显式解释器仍是运维审核的 executable。
+宿主为每个代际绑定一个可信本地安全范围，授权可执行文件、环境数据释放和文件及网络
+访问。进程约束覆盖 owner 所拥有的目标树，还需要 OS 配额与权限防止迁移和干预 owner。
+限制目标访问外部启动服务与凭据存储。委托给目标树之外的工作需要各自的授权和生命周期
+管理。Tool 准入前须核验可执行文件身份及租户授权。
 
-descriptor pin 核对准入的工具描述，不证明 executable 字节或外部效果。containment 部署另行固定 OS 身份、文件/网络访问、CPU/memory/PID 配额。server 不能拥有迁出 containment 或干预 owner 的能力。
+显式填入环境的内容在 exec 时即交付目标，早于 Tool 准入。按安全范围隔离凭据，授权
+到期或撤销时关闭代际。拒绝调用能阻止本次发送，已经被目标复制的环境值无法撤回。
+缺少授权时拒绝相应的启动或调用。错误及默认诊断不得在日志记录可执行参数、凭据、
+Tool 参数、stderr 或远端错误原文。显式返回的 Tool 内容仍是不可信输入。参考限额不
+构成吞吐、崩溃恢复时限或分配器内存承诺。
 
-持久执行 Adapter 使用显式 local-process authorizer，接收不可替换的 Tool/context/input 事实及冻结 process identity，默认拒绝。不改变 HTTP authorizer 的 endpoint 契约，不把 process-lifetime 环境凭据冒充逐 attempt Bearer。可信宿主在 startup 前绑定 process scope，并从自己的记录解析 Run principal/consent；ToolContext 不是外部 principal 的认证证明。不同 tenant/security principal 不共享一个进程。
+## 兼容性与替代方案
 
-环境凭据在进程启动时已释放，早于 Tool 准入与之后逐次检查。宿主拒绝可以阻止 tools/call 发送，却不能撤回已被进程复制的凭据，也不能证明 executable 没做后台副作用。这是对审核 executable 显式授予权力和释放数据的决定。存活 generation 不刷新或重绑凭据。宿主观察到可信撤权/到期后必须调用 begin_shutdown；Module 不能从环境值自动发现凭据到期。此操作关闭准入并退役 generation；重建仅授权新工作，不能重试 Unknown 写入。Debug 脱敏不等于所有 buffer 已清零或 core dump 不含秘密。
+Linux feature 使用 Rust 1.88，以及固定的可选依赖 `nix` 0.31.3 和 `rustix` 1.1.6。
+HTTP 有独立的接口和失败映射，包括已有的交互续接。新增平台、并发、MRTR、凭据重新
+绑定、重启或自动重放之前，需要独立审查对应的 profile。仓库已发布的版本为
+`0.1.0-alpha.1`。此处的 stdio API 与独立的 A2A 时间戳提案均在固定 Git revision 上验收。
 
-没有可信完整结果的可能写入保留 Unknown、AmbiguousExternalOutcome、ReconcileFirst；杀进程不改变该持久事实。
-
-### 平台所有权 profile
-
-Linux 要求运维控制的 cgroup-v2 owner/supervisor：target exec 前进 domain，防迁移，tree-wide kill，观察 populated=0，并 reap owned children。host 控制连接丢失以及 supervisor 自身失败/重启的外层生命周期与恢复路径，必须在 target 执行前建立。kill authority 在被清理的 cgroup 之外；target 不得拥有可破坏该 owner 的迁移、ptrace/signal、控制 IPC 或 namespace/privilege 通道。由独立管理的外层 supervisor 或 kernel-backed lifetime 处理内层 supervisor 的死亡；仅在下次启动扫描旧记录不能承诺及时清理。自身消失会留下 child 的孤立 helper 不合格。最终依赖/部署须证明全部不变量，含并发 fork 与初始 child 提前退出。
-
-Windows 要求非继承 Job Object、kill-on-last-handle-close、禁 breakaway、suspended create → assign 成功 → resume、handle whitelist、Job termination、实际 ActiveProcesses==0 与 initial-child wait。assign 失败不得 resume。handle 生命周期和 crash cleanup 须独立测试。
-
-上述步骤本身不是任意 executable 的完整 containment 配方。选定 token、DACL/handle 和 enclosing-job 策略必须拒绝取得外部进程的 PROCESS_CREATE_PROCESS/PROCESS_DUP_HANDLE 或等效干预能力，含注入、改 DACL、提权；不能直接假定普通同用户无限制 token 已符合此策略。微软文档说明 PROC_THREAD_ATTRIBUTE_PARENT_PROCESS 可继承所选父进程的 Job；仅禁 breakaway 不等于封住 alternate-parent。不能让 target 继承、复制或保留可用 owner Job handle。WMI/其他外部 launch broker 不会自动进入 Job：部署必须禁止这项授权，或明确其工作不在本进程树契约内。接受的 Windows profile 必须精确定义此范围，不能称为任意宿主级隔离。必须测 nested-job compatibility、assign failure、owner kill、last-handle close、alternate-parent 和 handle duplication。
-
-审查过的机制不支持 macOS native 任意 executable containment。选择 native profile 时，在任何 target/helper spawn 或释放环境凭据前失败；不能先执行目标做 probe。sentinel 测试须证明这一点。未来 VM/container profile 必须声明 executable/filesystem/credential 的不同运行域，取得独立证据，不能自动 fallback。
-
-现有 crate 保留 forbid(unsafe_code)。低层 safe owner 依赖或 companion 须显式审阅。任何本地 unsafe 政策例外都必须单独论证并通过 RFC 过程批准，不能靠不继承 workspace lints 偷偷授权。只开 SDK child-process feature 不解决这些要求。
-
-## 可观测性与运维
-
-提供有界、仅本地的 generation/phase/failure-kind counter、queue/output 耗尽、启动/准入拒绝及 cleanup pending/failure。metric label 不含工具参数、远端原文、path 或 credential。readiness 是完整目录已准入且 owner 存活，不是 pipe 打开。pending cleanup 可操作且禁止 generation 复用；运维可检查脱敏 identity 并调用经过认证的 owner recovery 路径。最终原生测量前不承诺 RPO/RTO、吞吐或 SLO。
-
-## 兼容性
-
-保留 Rust1.88、现有 HTTP Interface/wire/MRTR resume 签名及已有无 payload 的共享 Debug 边界。不隐式升级 rmcp 或开启 child-process feature。固定审查基线为 rmcp3.5.0、Tokio1.53.2。target-specific 显式依赖边、feature 和 owner 部署在接受前审阅；传递低层依赖不等于现有直接 Interface。
-
-## 考虑过的替代方案
-
-封装 SDK child transport 更小，但不能建立此处要求的 bounded parser、总预算和完整树/crash oracle。PGID 不能保住改 session/group 的后代；递归 PID 扫描存在 fork/reparent race。parser-only client 会把生命周期正确性分散给每个消费者。任意 transport trait 引入尚无支持的假设 Adapter；真实共享 Seam 是 HTTP 与 stdio 的协议语义。
+单用 SDK 子进程 transport 会把进程树归属和恢复交给每个宿主。进程组可能丢失后代，
+递归扫描 PID 会和进程重新归属竞争。本方案在目标执行前建立约束。未来 Windows owner
+须验证 resume 前的 Job 成员关系、句柄和替代父进程限制、完整回收及崩溃路径。macOS
+原生方案或 VM/container 方案须先定义各自的执行与凭据边界，并独立验证后才能启用。
 
 ## 验证与推出
 
-1. 接受 RFC 前审阅完整 Interface、平台/依赖选型和固定资源策略。可先抽取保持 HTTP 不变的内部协议代码，但不授予 stdio 资格。
-2. 从相同公开 session/client Interface 测 discovery/version/metadata、全目录上限与末页漂移、schema/pin 拒绝、反序并发响应、精确 ID 类型、交错 progress/log、HTTP/stdio 跨绑定拒绝、持有 MRTR reservation、调用者持有结果的范围、MRTR generation、畸形/超大/超深 JSON、无 LF/半帧 EOF、cursor 循环、未知/重复 reply 与全部聚合预算。
-3. 测 permit/write/flush/response deadline、Future drop、partial write、阻塞 writer、stderr 饱和及所有 startup/stop 故障；验证 MayHaveBeenSent 与持久 Unknown，不自动 retry。
-4. 每个支持平台独立观察成功、失败、timeout、cancel、最后 owner drop、runtime teardown、host kill、内层 supervisor kill、外层 owner loss、owner restart 后真实 tree-empty/reaped。核对每个存活 OS member/owner handle 与 crash cut，不能只 wait root 或检查 kill syscall 成功。fixture 包含初始 child 早退、持 pipe、忽略 EOF/TERM、改 session 及有界 fork 竞争；逃逸测试只能在已建立的真实 containment 中运行。
-5. 运行原 HTTP authorization/MRTR/descriptor pin/durable Tool/conformance 及完整 workspace/release 门禁。不支持目标须证明未执行 sentinel server 就拒绝。
-6. 独立外部消费者精确 pin crate/revision，真实执行 discovery/call、区分 isError/运输错误、准入拒绝、取消和可验证清理。双语资格材料保留 binary/source/environment、实际 marker 和默认资源。
+[#240 的 Ubuntu 26.04 原生验收](https://github.com/StateKnot/StateKnot/actions/runs/52459251371)
+在提交 `7c656e2` 上验证了十个 owner 场景与八个独立消费者场景。消费者固定 SDK
+`6468559ecda2420468dfe34af510df6682ff0294`，逐请求检查元数据。收到合法的
+`input_required` 时，会话返回 `Protocol` 和 `MayHaveBeenSent`，关闭准入并回收进程树。
+验收核实了全部 55 个原始进程的退出。后续版本须在实际提交上重跑。
+[Linux 接入指南](../mcp-stdio-linux-owner.zh-CN.md)
 
-Issue140 与 R1 只有在完整 Implementation 和全部适用证据通过后才能关闭。Draft RFC 或含条件资源分支的正向 harness summary 均不代表完成。
+#203 集成候选 `b3e8519` 将独立消费者固定在 SDK
+`2e12060f46b6cbcecfbf6cb2daa59688b7a3035c`。Ubuntu 26.04 上的十个原生 owner 场景覆盖
+准入拒绝、显式停止、控制端丢失、租约到期、manager watchdog、namespace init 终止、
+无效恢复证据、过期 invocation 拒绝、匹配代际的冷恢复，以及托管启动和重复代际拒绝。
+验收独立核验了 31 个原 owner 进程。
+[原生 CI](https://github.com/StateKnot/StateKnot/actions/runs/45927193981) · [已验归档](https://github.com/StateKnot/StateKnot/actions/runs/45927193981/artifacts/15166972267)
 
-stdio 完成不能关闭 R1 其余语义、身份、兼容与资格要求。支持平台矩阵和外部消费者须符合实际约定部署；macOS 拒绝是诚实的能力限制，不证明 macOS 消费者的原生使用场景已可用。
+独立消费者的七个场景覆盖发现和授权调用、握手阻塞、畸形帧和超大帧、协议版本不符、
+响应 ID 不符和取消。成功用例还核对交错通知的进度关联、业务与 JSON-RPC 错误区分及
+可验证关闭。独立核验了 21 个原消费者进程。同一候选的 13 项标准 CI、工作区及 fuzz
+依赖策略全部通过。
+[消费者验收](https://github.com/StateKnot/StateKnot/pull/203) · [标准 CI](https://github.com/StateKnot/StateKnot/actions/runs/45927194040) · [依赖策略](https://github.com/StateKnot/StateKnot/actions/runs/45927193997)
+
+采用前评审限额、授权隔离、固定工具和实际部署方式。审核恢复证据，并覆盖剩余故障切点，
+包括部分写入、owner 或宿主替换、过期代际及最终目标权限策略下的约束。对实际采用的
+固定源码复测 Tool 发送和退役、运行必需 CI，保存不可变的部署和消费者证据。持久
+stdio 适配器须另行验证 Unknown 和对账。支持声明只覆盖已接受且已验证的运行 profile。
 
 ## 未决问题
 
-- 选择并审计精确 Linux 跨 crash owner 部署与 Windows safe Job owner 依赖，证明完整不变量。
-- 冻结其余 hard time/rate/generation ceiling、聚合计数表示，按原默认资源验证，不能扩大限制过关。
-- 冻结可编译的公开配置/错误/cleanup report、外部消费者 revision 和实际首批支持平台矩阵。
-- 冻结 MRTR/已返回值的计数表示、call error phase 包装及 stdio/HTTP invalid-result 显式差别，保留并验证现有共享 Debug 边界，并在最终 Interface 编译。
-- 证明 Windows security/handle/alternate-parent profile 与 Linux 外层 owner 生命周期；当前审查依赖尚未提供这些保证。
+- Linux owner、权限策略、公开接口、限额和恢复行为仍待独立评审及接受。
+- 最终发布集成。[#191](https://github.com/StateKnot/StateKnot/pull/191) 提供实现。
+  [#203](https://github.com/StateKnot/StateKnot/pull/203) 集成独立的
+  [RFC-0026](https://github.com/StateKnot/StateKnot/pull/200)，验证了依赖门禁修正。
+- 其他平台 profile，以及后续并发、交互续接、持久发送或生产容量声明，须独立决策。
 
-这些问题影响公开契约，解决前保持 Draft。下一项验证是在一个具名部署上检查 owner 能力、逃逸尝试和 crash 清理，完成后再发布工具。先选精确依赖/companion revision 并读源码，再以固定限制测试完整 oracle；能力不足必须在执行 sentinel target 前拒绝。可并行抽取保持 HTTP 不变的私有协议代码，但不能算 stdio 验收。
-
-## 审阅来源与状态
-
-本稿不改变源码、依赖、公开 Rust 类型或 unsafe 政策，没有编译或运行。源码观察基于 c7d8768；固定 SDK 仍为 rmcp3.5.0、Tokio1.53.2。所链接的研究记录了固定 SDK 来源；本 RFC 的已审阅要求在实现和平台证据完成前仍是提案。
-
-- [现有 HTTP 类型](../../crates/stateknot-integrations/src/mcp_client.rs)
-- [HTTP 持久结果映射](../../crates/stateknot-integrations/src/mcp.rs)
-- [授权 Interface](../../crates/stateknot-integrations/src/mcp_authorization.rs)
-- [Core 有界 JSON](../../crates/stateknot-core/src/json.rs)
-- [RFC 流程](README.md)
-- [固定 Windows parent-attribute 文档](https://github.com/MicrosoftDocs/sdk-api/blob/d43984d7c322f7d7d35704d6d1ad36dc3539703b/sdk-api-src/content/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute.md)
-- [固定 Windows process-rights 文档](https://github.com/MicrosoftDocs/win32/blob/3aee48ac3f48e187d17bdfd56951741737331749/desktop-src/ProcThread/process-security-and-access-rights.md)
-
-
-## 2026-10-27 私有实现进展
-
-[共享 Tool 结果解码](../qualification/experimental-mcp-tool-outcome-boundary-2026-10-27.zh-CN.md)已由真实 HTTP Adapter 采用，continuation 仍由 HTTP 绑定。本准备片不改公开 Interface，也未实现 owned stdio session。原生 owner 选型、最终限额、外部消费者与平台证据仍是接受条件，状态保持 Draft。
+审查历史和更广泛的设计问题见
+[原 RFC-0024 草稿](https://github.com/StateKnot/StateKnot/blob/d9deb09cdb1aad4bd503757b96f7355a7595b0cc/docs/rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md)。

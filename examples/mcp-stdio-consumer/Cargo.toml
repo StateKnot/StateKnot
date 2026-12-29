@@ -15,7 +15,7 @@ resolver = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 serde_json = "=1.0.157"
 serde_json_canonicalizer = "=0.3.2"
-stateknot-core = { git = "https://github.com/StateKnot/StateKnot.git", rev = "6468559ecda2420468dfe34af510df6682ff0294" }
-stateknot-integrations = { git = "https://github.com/StateKnot/StateKnot.git", rev = "6468559ecda2420468dfe34af510df6682ff0294", features = ["experimental-mcp-stdio-linux-owner"] }
-stateknot-runtime = { git = "https://github.com/StateKnot/StateKnot.git", rev = "6468559ecda2420468dfe34af510df6682ff0294" }
+stateknot-core = { git = "https://github.com/StateKnot/StateKnot.git", rev = "b1fc22ea899881385e843c65a44efe09ee83403b" }
+stateknot-integrations = { git = "https://github.com/StateKnot/StateKnot.git", rev = "b1fc22ea899881385e843c65a44efe09ee83403b", features = ["experimental-mcp-stdio-linux-owner"] }
+stateknot-runtime = { git = "https://github.com/StateKnot/StateKnot.git", rev = "b1fc22ea899881385e843c65a44efe09ee83403b" }
 tokio = { version = "=1.53.3", default-features = false, features = ["macros", "rt"] }

@@ -256,7 +256,7 @@ Interface、目录准入、关联/聚合限额、逐调用发送阶段、取消�
 凭据作用域和不确定外部效果收口为独立提案。当前候选已接入
 [实验性 Linux systemd 会话](mcp-stdio-linux-owner.zh-CN.md)和固定 SDK 提交的独立消费者。
 范围限于单个在途调用与完整 Tool 结果，交互式续接仍由 HTTP 处理。
-[PR #205](https://github.com/StateKnot/StateKnot/pull/205) 的范围调整仍待审阅。
+[PR #205](https://github.com/StateKnot/StateKnot/pull/205) 的限定契约仍为草案，待独立审阅。
 原草案中的并发、交互、Windows owner 和最终资源限额仍开放。原生验收以对应提交的
 实际工作流记录为准，R1 尚未关闭。
 

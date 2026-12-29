@@ -105,7 +105,7 @@ Tool 拒绝业务操作时，调用可返回 `Ok`，完整结果的 `is_error()`
 ### 复现独立 Cargo 消费者
 
 [消费者清单](../examples/mcp-stdio-consumer/Cargo.toml) 将 StateKnot 固定到 Git 提交
-`6468559ecda2420468dfe34af510df6682ff0294`。
+`b1fc22ea899881385e843c65a44efe09ee83403b`。
 独立的[锁文件](../examples/mcp-stdio-consumer/Cargo.lock)固定解析后的依赖。在 Linux 上，
 以普通用户身份从仓库根目录编译测试。
 
