@@ -62,6 +62,12 @@ let store = PostgresStore::connect_config(config).await?;
 `PostgresStore::migrate_database(migration_url, options)` 仍是最明确的部署方式。
 配置对象用于减少应用样板代码，不会合并权限边界。
 
+数据库下线前，停止接收新任务并排空工作进程，结束所有事务，包括导出备份快照的事务。
+对每个独立连接池执行一次
+`store.close().await`，同一 Store 的克隆共享关闭结果。客户端关闭连接后，
+PostgreSQL 后端进程可能仍在退出。继续操作前，从另一个管理数据库查询
+`pg_stat_activity`，确认目标库的剩余会话。
+
 ## 升级到 schema 39 并处理中断
 
 PostgreSQL 16 和 17 的离线演练覆盖已发布的 `v0.1.0-alpha.1`（schema 26）
@@ -83,10 +89,12 @@ SQLx 会重新执行已回滚的迁移，或跳过已提交的迁移。随后 St
 
 <a id="部署用于-run-保留与-artifact-的-schema-45"></a>
 
-## 部署用于 Run 保留与 Artifact 的 schema 46
+<a id="部署用于-run-保留与-artifact-的-schema-46"></a>
+
+## 部署用于 Run 保留与 Artifact 的 schema 47
 
 升级前验证包含实际数据的部署备份，并排空所有写入端。使用独立迁移凭证，通过
-schema 46 provider 的 `PostgresStore::migrate_database` 应用待执行的迁移，包括
+schema 47 provider 的 `PostgresStore::migrate_database` 应用待执行的迁移，包括
 旧库上的 schema 40。应用并审计匹配的运行时角色配置。启用 Run 保留
 操作时，同样应用并审计独立的操作角色。需要登记归档回执时，配置专用的
 [归档回执账号](postgresql-roles.zh-CN.md#run-归档回执账号)。恢复流量前，使用运行时凭证连接数据库，
@@ -104,8 +112,63 @@ schema 44 新增类型化引用回执和反向查询索引。schema 45 增加持
 当时的升级，核对原迁移摘要和已有 Run、Artifact 及归档回执。schema 46 增加到期与退役
 发布代次索引，以及可选的 [发布巡检账号](postgresql-roles.zh-CN.md#artifact-发布巡检账号)。
 在隔离的非空 schema 45 恢复库验证升级，核对巡检能按批次退役过期且未提交的代次，
-以及受管发布端以符合条件的原请求重试时可登记新代次。恢复写入前应用并审计 schema 46 的角色配置。
+以及受管发布端以符合条件的原请求重试时可登记新代次。schema 47 增加精确版本派发和缺失观察记录。在非空 schema 46 备份上核验升级，恢复时保留所有未结案记录。恢复写入前应用并审计 schema 47 的角色配置。
 用新版 Store 验证类型化引用和一份 Artifact 归档证明。将新证明表纳入后续备份。历史记录缺少回执时，覆盖状态未知。
+
+### 租户退场及旧备份恢复
+
+1. 记录获授权的租户、请求和截止点。在部署入口停止该租户的新请求，排空其写入端。
+   无法验证租户隔离时，排空全部写入端。挂起和活动 Run 须保持可恢复。使用
+   [保留操作账号](postgresql-roles.zh-CN.md#run-保留操作账号)记录当前策略修订、法律保留和退役回执。
+   清点保留中的备份、PITR 覆盖范围、共享引用和各存储命名空间的未决派发。证据保存在恢复目标之外。
+2. 授权清理前，审计接收方须核验所需导出文件的租户和资源授权范围、截止点、记录数及摘要，
+   并确认收件。整库备份包含其他租户的数据，只由备份作业保管。Schema 47 尚无租户级审计导出
+   或租户清除命令。所需导出或擦除尚未完成时，保留请求待办。
+3. 按下节步骤，使用同主版本客户端和匹配的 Store，在隔离环境中恢复选定备份。保持流量、
+   Worker、定时任务和存储后端写入断开。核验备份封装、Run 证据及所需 Artifact 版本。
+   重连任何写入端前，依据经过认证的当前记录，逐项核对快照之后的策略修订、法律保留的设置与解除、
+   退役回执、访问撤销和未决派发，使恢复环境符合最新状态。重新核验数据库角色及租户入口封禁。
+   无法确认期间变更时，恢复环境继续隔离。
+4. 核验入口封禁和写入端排空后，可记录访问已关闭。数据擦除单独跟踪。继续保留共享或归属未明的引用、
+   法律保留覆盖的全部原始版本，以及仍处于适用保留期或法律保留中的数据库备份、WAL 和对象版本。
+   确认擦除前，逐份记录保留副本的可验证处置结果。
+   [未决派发核对账号](postgresql-roles.zh-CN.md#artifact-历史未决派发核对账号)可调查历史派发。
+   结果未知的请求保持待核对。原生 S3 的物理清理继续停用，直至后端能证明在途删除可被阻止。
+
+### 验证保留工作负载的数据库增长
+
+开始前记录部署、数据库、图版本、观察窗口、准入笔数和负载大小上限、预计重试次数、保全、
+备份安排、采样间隔及批准的字节预算。负载中覆盖一次终态退役、幂等重试、未决请求和受保全
+Run。将实际发生的笔数、对应回执和采样一并保存，供下次按同一条件复验。
+
+从匹配的源码版本执行下列命令，使用已启用 TLS 身份校验的 libpq 服务连接指定节点。
+在负载前、负载期间和写入排空后采样，为每次采样指定证据目录中的新文件。采样只读取
+schema 47 迁移台账和系统目录，无需读取业务行。采样账号需有数据库的 CONNECT、
+public 和 stateknot schema 的 USAGE，以及 public._sqlx_migrations 表 version 和 success 两列的 SELECT 权限。
+
+```sh
+psql -X -w --dbname="service=$pg_service" --set=deployment_id="$deployment_id" \
+  --file=crates/stateknot-store-postgres/ops/storage-growth.psql > "$sample_file"
+```
+
+按采集顺序传入文件。总量、增长量以及两次采样开始时间的间隔上限（含调度容差）
+均取演练前批准的值。下例演示三个采样点的窗口。
+
+```sh
+python3 scripts/verify-postgres-growth.py --max-database-bytes "$database_limit" \
+  --max-growth-bytes "$growth_limit" --max-gap-seconds "$gap_limit" \
+  "$baseline" "$under_load" "$drained"
+```
+
+退出码 0 表示所有采样点的数据库总量及相对基线的最大增量都在预算内。退出码 1 表示曾经
+超出预算，即使排空后已经回落。退出码 2 表示样本无法比较。另行核对时间戳与计划中的
+开始、负载和排空时点。各节点分别留存序列，恢复、主备切换或部署变化后重新建立基线。
+
+数据库总量包含整个数据库。StateKnot 关系占用已包含索引和 TOAST，也已计入数据库总量。
+另行记录数据、表空间和 WAL 所在卷的最低可用空间、备库空间、保留的 WAL 和备份占用。
+采样可能漏过两次观测之间的峰值。持续写入和无限期保全会持续占用容量。将结论限定在实测
+工作量与窗口内，并结合对象桶数据验收。[Artifact 存储手册](artifact-storage.zh-CN.md) ·
+[PostgreSQL 大小函数](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE)
 
 ## 用退役 Run 验证 PostgreSQL 备份
 
@@ -181,6 +244,16 @@ Schema 迁移台账校验和与保留依据摘要均吻合。保留依据摘要�
 [快照同步](https://www.postgresql.org/docs/16/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)、
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) 和
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 文档。
+
+恢复服务前，选取与退役 Run 同租户的[两个专用演练 Run](child-join-backup-restore-qualification.zh-CN.md)。
+在隔离恢复库对照源快照核对各自的 Checkpoint、中断历史和 Journal head。
+
+- **等待审批的 Run** 须拒绝工作进程领取租约。使用获该 Run 授权的测试身份处理原审批。
+- **已获批、尚无租约的活动 Run** 须保留原审批决定和完整 Journal，并处于可调度状态。不要再次提交审批。
+
+加载各自记录的图版本、摘要以及部署为该版本保留的执行器。若备份还包含同一图的较新版本，
+同时加载两个版本。为每个 Run 领取代次更高的新租约，核对只有原图后继执行一次，
+待提交的 Checkpoint 仍引用原图。若缺少所绑定的图或执行器，或任何核验失败，恢复库继续隔离。
 
 ### 读取备份快照中的 Artifact 注册清单
 

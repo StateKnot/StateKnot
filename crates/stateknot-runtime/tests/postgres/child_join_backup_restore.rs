@@ -1,10 +1,10 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Isolated logical backup/restore drill for a consumed child Join and a retired Run.
+//! Restore a consumed child Join and one tenant's retired, waiting and active Runs.
 
 use super::*;
-use crate::commit_proxy::loopback_target;
+use crate::{commit_proxy::loopback_target, root_driver_recovery::ApprovalRecovery};
 use sqlx_core::{connection::ConnectOptions, query::query, query_scalar::query_scalar};
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use stateknot_core::ChildRunKey;
@@ -330,7 +330,7 @@ pub(super) async fn replay_consumed_join(restored: &PostgresStore, key: &ChildRu
     );
 }
 
-async fn mark_run_retired(admin: &PgPool, tenant: &TenantId, run: RunId) {
+async fn mark_run_retired(admin: &PgPool, tenant: &TenantId, run: RunId, protected: [RunId; 2]) {
     let policy_revision: i64 = query_scalar(
         "SELECT policy.revision FROM stateknot.put_run_retention_policy($1,$2,0,0) policy",
     )
@@ -351,6 +351,20 @@ async fn mark_run_retired(admin: &PgPool, tenant: &TenantId, run: RunId) {
             .await
             .unwrap();
     assert_eq!(recorded_operation, operation);
+    for other in protected {
+        let error = query("SELECT * FROM stateknot.retire_run($1,$2,$3,$4)")
+            .bind(tenant.as_str())
+            .bind(*other.as_uuid())
+            .bind(uuid::Uuid::now_v7())
+            .bind(policy_revision)
+            .execute(admin)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55000")
+        );
+    }
 }
 
 async fn place_late_hold(admin: &PgPool, tenant: &TenantId, run: RunId) {
@@ -468,6 +482,14 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
         "backup-restore-retired-run",
     ))
     .await;
+    let waiting = Box::pin(ApprovalRecovery::park(&source, &tenant_id)).await;
+    assert_ne!(waiting.run_id(), run_id);
+    let mut active = Box::pin(ApprovalRecovery::park(&source, &tenant_id)).await;
+    assert_ne!(active.run_id(), waiting.run_id());
+    assert_ne!(active.run_id(), run_id);
+    Box::pin(active.approve(&source, &tenant_id)).await;
+    let waiting_journal = journal(&source, &tenant_id, waiting.run_id()).await;
+    let active_journal = journal(&source, &tenant_id, active.run_id()).await;
     let original_journal = journal(&source, &tenant_id, run_id).await;
     let maximum_records = NonZeroU32::new(100).unwrap();
     assert!(matches!(
@@ -476,7 +498,13 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
             .await,
         Err(StoreError::RetiredRunBackupUnavailable)
     ));
-    mark_run_retired(&source_admin, &tenant_id, run_id).await;
+    mark_run_retired(
+        &source_admin,
+        &tenant_id,
+        run_id,
+        [waiting.run_id(), active.run_id()],
+    )
+    .await;
     assert!(matches!(
         source
             .begin_retired_run_backup(
@@ -534,6 +562,16 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
         Err(StoreError::RunNotFound)
     ));
     Box::pin(replay_consumed_join(&restored, &key)).await;
+    assert_eq!(
+        journal(&restored, &tenant_id, waiting.run_id()).await,
+        waiting_journal
+    );
+    Box::pin(waiting.resume(&restored, &tenant_id)).await;
+    assert_eq!(
+        journal(&restored, &tenant_id, active.run_id()).await,
+        active_journal
+    );
+    Box::pin(active.resume(&restored, &tenant_id)).await;
     Box::pin(verify_retired_restore(
         &restored,
         &retired_evidence,
@@ -583,6 +621,10 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
             "exported_snapshot_verified": true,
             "later_legal_hold_excluded": true,
             "invalid_evidence_rejected": true,
+            "same_tenant_wait_checkpoint_and_interrupt_restored": true,
+            "same_tenant_wait_driver_resumed": true,
+            "nonterminal_retirement_rejected": true,
+            "same_tenant_active_driver_resumed": true,
             "postgres": version
         })
     );
