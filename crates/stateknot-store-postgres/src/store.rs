@@ -14,7 +14,6 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx_core::{
     from_row::FromRow,
@@ -29,37 +28,45 @@ use sqlx_postgres::{PgPool, PgRow, Postgres};
 use stateknot_core::{
     AgentAdmission, AgentAdmissionAuthority, AgentAdmissionBudgetLayer, AgentAdmissionIntent,
     AgentDescriptor, AgentRequest, AgentResultProvenance, AgentSubmissionKey, ArtifactId,
-    ArtifactIdentity, ArtifactRef, AttemptId, BarrierResultHeads, BoundedJson, BudgetUsage,
-    CanonicalJson, Checkpoint, CheckpointBarrier, CheckpointHead, CheckpointId,
+    ArtifactIdentity, ArtifactParents, ArtifactRef, AttemptId, BarrierResultHeads, BoundedJson,
+    BudgetUsage, CanonicalJson, Checkpoint, CheckpointBarrier, CheckpointHead, CheckpointId,
     CheckpointLineageVerifier, CheckpointState, CheckpointWrite, CompiledGraph, DeliveryFence,
     DeliveryId, DestinationId, Digest, DurableTimer, DurableTimerRecord, DurableWait, EventId,
-    Failure, FencingEpoch, GraphBarrierPlanError, GraphNamespace, GraphReducer, GraphReducerError,
-    GraphReference, GraphSchemaValidationError, GraphSchemaValidator, InterruptId, InterruptRecord,
-    InterruptRequest, InterruptResolution, InterruptResolutionIntent, InvocationId, JournalAppend,
-    JournalChainVerifier, JournalEvent, JournalEventError, JournalEventIntent, JournalEventSource,
-    JournalHead, JournalPayload, JournalSequence, JsonLimits, MAX_OUTBOX_ATTEMPTS, ModelInvocation,
-    ModelInvocationHead, ModelInvocationHistoryVerifier, ModelInvocationIntent,
-    ModelInvocationRevision, ModelInvocationState, ModelInvocationStatus,
-    ModelInvocationTransition, ModelInvocationTransitionKind, NodeActivation, NodeAttempt,
-    NodeAttemptCompletion, NodeAttemptHistoryVerifier, NodeAttemptOutcome, NodeAttemptStart,
-    NodeAttemptStartHead, NodeAttemptStatus, NodeControlKind, NodeId, NodeInvocationBinding,
-    NodeInvocationBindingKind, OutboxAttempt, OutboxAttemptCompletion,
-    OutboxAttemptHistoryVerifier, OutboxAttemptOutcome, OutboxAttemptStart, OutboxDelivery,
-    OutboxDeliveryIntent, OutboxDeliveryStatus, OutboxDestinationRef, PendingNodeResult,
-    PendingNodeResultError, PendingNodeResultHead, PendingNodeResultIntent, QuarantineId,
-    ReadyNodeRecoveryPlan, ReadyNodeRecoveryPlanner, ReadyNodes, RecoveryNodeKind, ResolvedBudget,
-    RetryAdvice, RunFence, RunId, RunInterruptKind, RunLease, RunLeaseValidationError,
-    RunLifecycle, RunRevision, RunStatus, RunTimerKind, RunTransition, RunTransitionKind, RunWaits,
-    SchedulerReservationId, SchedulerShardId, Superstep, TenantId, TimerFiring, TimerFiringIntent,
-    TimerId, Timestamp, ToolInvocation, ToolInvocationHead, ToolInvocationHistoryVerifier,
-    ToolInvocationIntent, ToolInvocationRevision, ToolInvocationStatus, ToolInvocationTransition,
+    Failure, FencingEpoch, GraphBarrierPlanError, GraphFrameEntryPlan, GraphNamespace,
+    GraphReducer, GraphReducerError, GraphReference, GraphSchemaValidationError,
+    GraphSchemaValidator, InterruptId, InterruptRecord, InterruptRequest, InterruptResolution,
+    InterruptResolutionIntent, InvocationId, JournalAppend, JournalChainVerifier, JournalEvent,
+    JournalEventError, JournalEventIntent, JournalEventSource, JournalHead, JournalPayload,
+    JournalSequence, JsonLimits, MAX_OUTBOX_ATTEMPTS, ModelInvocation, ModelInvocationHead,
+    ModelInvocationHistoryVerifier, ModelInvocationIntent, ModelInvocationRevision,
+    ModelInvocationState, ModelInvocationStatus, ModelInvocationTransition,
+    ModelInvocationTransitionKind, NodeActivation, NodeAttempt, NodeAttemptCompletion,
+    NodeAttemptHistoryVerifier, NodeAttemptOutcome, NodeAttemptStart, NodeAttemptStartHead,
+    NodeAttemptStatus, NodeControlKind, NodeId, NodeInvocationBinding, NodeInvocationBindingKind,
+    OutboxAttempt, OutboxAttemptCompletion, OutboxAttemptHistoryVerifier, OutboxAttemptOutcome,
+    OutboxAttemptStart, OutboxDelivery, OutboxDeliveryIntent, OutboxDeliveryStatus,
+    OutboxDestinationRef, PendingNodeResult, PendingNodeResultError, PendingNodeResultHead,
+    PendingNodeResultIntent, QuarantineId, ReadyNodeRecoveryPlan, ReadyNodeRecoveryPlanner,
+    ReadyNodes, RecoveryNodeKind, ResolvedBudget, RetryAdvice, RunFence, RunId, RunInterruptKind,
+    RunLease, RunLeaseValidationError, RunLifecycle, RunRevision, RunStatus, RunTimerKind,
+    RunTransition, RunTransitionKind, RunWaits, SchedulerReservationId, SchedulerShardId,
+    Superstep, TenantId, TimerFiring, TimerFiringIntent, TimerId, Timestamp, ToolInvocation,
+    ToolInvocationHead, ToolInvocationHistoryVerifier, ToolInvocationIntent,
+    ToolInvocationRevision, ToolInvocationStatus, ToolInvocationTransition,
     ToolInvocationTransitionKind, WaitRegistrationIntent,
 };
+use time::OffsetDateTime;
 use uuid::Uuid;
+
+#[path = "node_tool_charges.rs"]
+mod node_tool_charges;
 
 #[path = "child_runs.rs"]
 mod child_runs;
 pub use child_runs::{ChildRunCommitOutcome, ChildRunRecord, ChildRunSettlementOutcome};
+
+#[path = "child_run_scope.rs"]
+mod child_run_scope;
 
 #[path = "child_joins.rs"]
 mod child_joins;
@@ -90,9 +97,47 @@ pub use tool_authorization_receipts::{
 #[path = "skill_activation_windows.rs"]
 mod skill_activation_windows;
 
+#[path = "graph_waits.rs"]
+mod graph_waits;
+
+#[path = "root_graph_barriers.rs"]
+mod root_graph_barriers;
+pub use root_graph_barriers::{
+    RootGraphBarrierCommitOutcome, RootGraphBarrierIntent, StoredRootGraphBarrier,
+};
+
+#[path = "artifact_reference_backfill.rs"]
+mod artifact_reference_backfill;
+pub use artifact_reference_backfill::{
+    ArtifactReferenceBackfillCursor, ArtifactReferenceBackfillPage,
+};
+
+#[path = "retired_run_backup.rs"]
+mod retired_run_backup;
+pub use retired_run_backup::{
+    RetiredRunArtifactInventory, RetiredRunArtifactObject, RetiredRunBackupEvidence,
+    RetiredRunBackupSnapshot, VerifiedRetiredRunArtifactInventory,
+};
+
+#[path = "scoped_checkpoints.rs"]
+mod scoped_checkpoints;
+
+#[path = "frame_recovery.rs"]
+mod frame_recovery;
+#[path = "frame_retry.rs"]
+mod frame_retry;
+#[path = "graph_frames.rs"]
+mod graph_frames;
+pub use graph_frames::{
+    GraphFrameBarrierCommitOutcome, GraphFrameClosureCommitOutcome, GraphFrameClosureCursor,
+    GraphFrameClosurePage, GraphFrameEntryCommitOutcome, GraphFrameReturnCommitOutcome,
+    GraphRecoveryReplayReport, GraphWaitEffect, StoredActiveGraphFrame, StoredGraphFrameBarrier,
+    StoredGraphFrameClosure, StoredGraphFrameEntry, StoredGraphFrameReturn, StoredOpenGraphFrame,
+};
+
 use crate::{
     AdmissionOutcome, AgentAdmissionCommitOutcome, AgentSubmissionCommitOutcome, AppendOutcome,
-    ArtifactRegistration, ArtifactRegistrationOutcome, ArtifactStorageLocator,
+    ArtifactPublication, ArtifactRegistration, ArtifactRegistrationOutcome, ArtifactStorageLocator,
     BarrierCommitOutcome, CheckpointCommitOutcome, CheckpointLineagePage,
     CheckpointLineagePageSize, CheckpointPointer, ConfigurationError, CorruptionQuarantineContext,
     DelayedRetryScheduleOutcome, DueTimerPage, DueTimerPageCursor, ExpiredInterruptPage,
@@ -381,6 +426,173 @@ static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| Migrator {
             )),
             false,
         ),
+        Migration::new(
+            27,
+            Cow::Borrowed("scoped checkpoints"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0027_scoped_checkpoints.sql")),
+            false,
+        ),
+        Migration::new(
+            28,
+            Cow::Borrowed("compound graph frame entries"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0028_graph_frame_entries.sql")),
+            false,
+        ),
+        Migration::new(
+            29,
+            Cow::Borrowed("compound scoped frame barriers"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0029_graph_frame_barriers.sql")),
+            false,
+        ),
+        Migration::new(
+            30,
+            Cow::Borrowed("framework caller bindings"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0030_graph_frame_caller_bindings.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            31,
+            Cow::Borrowed("whole graph frame returns"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0031_graph_frame_returns.sql")),
+            false,
+        ),
+        Migration::new(
+            32,
+            Cow::Borrowed("whole scoped graph waits"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0032_graph_frame_waits.sql")),
+            false,
+        ),
+        Migration::new(
+            33,
+            Cow::Borrowed("whole graph frame closures"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0033_graph_frame_closures.sql")),
+            false,
+        ),
+        Migration::new(
+            34,
+            Cow::Borrowed("whole Root graph dispositions"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0034_root_graph_barriers.sql")),
+            false,
+        ),
+        Migration::new(
+            35,
+            Cow::Borrowed("trusted ordinary Root graph dispositions"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0035_trusted_root_graph_barriers.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            36,
+            Cow::Borrowed("original elapsed graph Wait conditions"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0036_elapsed_graph_waits.sql")),
+            false,
+        ),
+        Migration::new(
+            37,
+            Cow::Borrowed("registered scoped Join owner stops"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0037_registered_join_owner_stops.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            38,
+            Cow::Borrowed("published scoped Join owner stops"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0038_published_join_owner_stops.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            39,
+            Cow::Borrowed("failed node attempt tool charges"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0039_failed_node_tool_charges.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            40,
+            Cow::Borrowed("Run retention"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0040_run_retention.sql")),
+            false,
+        ),
+        Migration::new(
+            41,
+            Cow::Borrowed("Run retirement visibility"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0041_run_retirement_visibility.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            42,
+            Cow::Borrowed("Run archive receipts"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0042_run_archive_receipts.sql")),
+            false,
+        ),
+        Migration::new(
+            43,
+            Cow::Borrowed("Artifact publication reservations"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!("../migrations/0043_artifact_publications.sql")),
+            false,
+        ),
+        Migration::new(
+            44,
+            Cow::Borrowed("Artifact reference receipts"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0044_artifact_reference_receipts.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            45,
+            Cow::Borrowed("Run archive Artifact receipts"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0045_run_archive_artifact_receipts.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            46,
+            Cow::Borrowed("Expired Artifact publications"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0046_expired_artifact_publications.sql"
+            )),
+            false,
+        ),
+        Migration::new(
+            47,
+            Cow::Borrowed("Artifact publication delete dispatches"),
+            MigrationType::Simple,
+            Cow::Borrowed(include_str!(
+                "../migrations/0047_artifact_publication_delete_dispatches.sql"
+            )),
+            false,
+        ),
     ]),
     ignore_missing: false,
     locking: true,
@@ -458,7 +670,7 @@ const SELECT_ARTIFACT_PARENTS: &str = r"
 SELECT parent_artifact_id
 FROM stateknot.artifact_parents
 WHERE tenant_id = $1 AND artifact_id = $2
-ORDER BY parent_artifact_id ASC
+ORDER BY parent_artifact_id ASC LIMIT $3
 ";
 
 const SELECT_GRAPH_DEFINITION: &str = r"
@@ -570,8 +782,205 @@ JOIN stateknot.scheduler_fairness_shards AS shard
 WHERE reservation.reservation_id = $1
 ";
 
-const VERIFY_SCHEMA_OBJECTS: &str = r"
+const VERIFY_SCHEMA_OBJECTS: &str = r#"
 SELECT to_regclass('stateknot.runs') IS NOT NULL
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
+       to_regclass('stateknot.run_retention_policies'),
+       to_regclass('stateknot.run_legal_holds'),
+       to_regclass('stateknot.run_retirements'),
+       to_regclass('stateknot.run_archive_receipts')
+   ))
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_proc
+        WHERE prosecdef AND proconfig = ARRAY['search_path=pg_catalog']
+          AND oid IN (
+       to_regprocedure('stateknot.put_run_retention_policy(text,uuid,bigint,integer)'),
+       to_regprocedure('stateknot.place_run_legal_hold(text,uuid,uuid)'),
+       to_regprocedure('stateknot.release_run_legal_hold(text,uuid,uuid,uuid)'),
+       to_regprocedure('stateknot.retire_run(text,uuid,uuid,bigint)')
+   ))
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.run_is_retired(text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 's' AND NOT proretset
+          AND prorettype = 'pg_catalog.bool'::pg_catalog.regtype
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.record_run_archive(text,uuid,uuid,uuid,bytea,integer,jsonb)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = to_regtype('stateknot.run_archive_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.get_run_archive_receipt(text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 's' AND proretset
+          AND prorettype = to_regtype('stateknot.run_archive_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_trigger
+        WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
+          AND (tgrelid, tgname) IN (
+       (to_regclass('stateknot.run_retention_policies'), 'run_retention_policies_immutable'),
+       (to_regclass('stateknot.run_legal_holds'), 'run_legal_holds_immutable'),
+       (to_regclass('stateknot.run_retirements'), 'run_retirements_immutable'),
+       (to_regclass('stateknot.run_archive_receipts'), 'run_archive_receipts_immutable')
+   ))
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = to_regclass('stateknot.artifact_publications') AND relkind = 'r'
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.reserve_artifact_publication(text,uuid,uuid,uuid,bytea,bytea,text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND proretset
+          AND proconfig = ARRAY['search_path=pg_catalog']
+          AND prorettype = 'pg_catalog.record'::pg_catalog.regtype
+          AND proallargtypes[9:10] = ARRAY['pg_catalog.text'::regtype::oid, 'pg_catalog.bool'::regtype::oid]
+          AND proargmodes[9:10] = ARRAY['t'::"char", 't'::"char"]
+          AND proargnames[9:10] = ARRAY['object_key', 'is_registered']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.lock_artifact_publication_tenant(text)')
+          AND prokind = 'f' AND NOT prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = 'pg_catalog.void'::pg_catalog.regtype
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND to_regclass('stateknot.artifact_publications_current_identity') IS NOT NULL
+   AND to_regclass('stateknot.artifact_publications_current_registration') IS NOT NULL
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+        WHERE NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND t.tgnargs = 0 AND t.tgqual IS NULL
+          AND t.tgconstraint = 0 AND t.tgrelid = to_regclass('stateknot.artifacts')
+          AND p.prokind = 'f' AND p.prosecdef AND p.provolatile = 'v' AND NOT p.proretset
+          AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype
+          AND p.proconfig = ARRAY['search_path=pg_catalog'] AND (t.tgname, t.tgtype, t.tgfoid) IN (
+       ('artifact_publication_before_insert', 7, to_regprocedure('stateknot.guard_artifact_publication_insert()')),
+       ('artifact_publication_after_insert', 5, to_regprocedure('stateknot.commit_artifact_publication_insert()'))
+   ))
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_class WHERE relkind = 'r' AND oid IN (
+       to_regclass('stateknot.artifact_reference_owners'),
+       to_regclass('stateknot.artifact_reference_pins')
+   ))
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_index
+        WHERE indexrelid = to_regclass('stateknot.artifact_reference_pins_target')
+          AND indrelid = to_regclass('stateknot.artifact_reference_pins')
+          AND indisvalid
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.record_artifact_references(text,uuid,text,uuid,text,bytea,text[],uuid[],bytea[])')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = 'pg_catalog.void'::pg_catalog.regtype
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_class
+        WHERE oid = to_regclass('stateknot.run_archive_artifact_receipts') AND relkind = 'r'
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.record_run_archive_artifacts(text,uuid,uuid,jsonb)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 'v' AND NOT proretset
+          AND prorettype = to_regtype('stateknot.run_archive_artifact_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_proc
+        WHERE oid = to_regprocedure('stateknot.get_run_archive_artifact_receipt(text,uuid)')
+          AND prokind = 'f' AND prosecdef AND provolatile = 's' AND proretset
+          AND prorettype = to_regtype('stateknot.run_archive_artifact_receipts')
+          AND proconfig = ARRAY['search_path=pg_catalog']
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid = to_regclass('stateknot.artifact_parents')
+          AND tgname = 'artifact_archive_lineage_before_insert'
+          AND NOT tgisinternal AND tgenabled IN ('O','A') AND tgtype = 7
+          AND tgfoid = to_regprocedure('stateknot.guard_artifact_archive_lineage_write()')
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid = to_regclass('stateknot.run_archive_artifact_receipts')
+          AND tgname = 'run_archive_artifact_receipts_immutable'
+          AND NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgfoid = to_regprocedure('stateknot.reject_run_retention_edit()')
+   )
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_proc p
+        WHERE p.prokind = 'f' AND p.prosecdef AND p.proretset
+          AND p.prorettype = to_regtype('stateknot.artifact_publications')
+          AND p.proconfig = ARRAY['search_path=pg_catalog']
+          AND (p.oid, p.provolatile) IN (
+       (to_regprocedure('stateknot.retire_expired_artifact_publications(text,text,integer)'), 'v'::"char"),
+       (to_regprocedure('stateknot.list_retired_artifact_publications(text,text,timestamptz,uuid,uuid,integer)'), 's'::"char")
+   ))
+   AND NOT EXISTS (
+       SELECT FROM (VALUES
+           ('artifact_publications_expiring',
+            'CREATE INDEX artifact_publications_expiring ON stateknot.artifact_publications USING btree (tenant_id, storage_namespace, expires_at, artifact_id, generation) WHERE ((retired_at IS NULL) AND (committed_at IS NULL))'),
+           ('artifact_publications_retired_scan',
+            'CREATE INDEX artifact_publications_retired_scan ON stateknot.artifact_publications USING btree (tenant_id, storage_namespace, retired_at, artifact_id, generation) WHERE (retired_at IS NOT NULL)'),
+           ('artifact_publications_registration_history',
+            'CREATE INDEX artifact_publications_registration_history ON stateknot.artifact_publications USING btree (tenant_id, registration_key_digest, generation DESC)')
+       ) AS required(name, definition)
+       WHERE NOT EXISTS (
+           SELECT FROM pg_catalog.pg_index i
+           WHERE i.indexrelid = to_regclass('stateknot.' || required.name)
+             AND i.indrelid = to_regclass('stateknot.artifact_publications')
+             AND i.indisvalid AND i.indisready AND i.indislive
+             AND pg_get_indexdef(i.indexrelid) = required.definition
+       )
+   )
+   AND EXISTS (
+       SELECT FROM pg_catalog.pg_class
+       WHERE oid=to_regclass('stateknot.artifact_publication_delete_dispatches') AND relkind='r'
+   )
+   AND (SELECT count(*) = 4 FROM pg_catalog.pg_proc p
+        WHERE p.prokind='f' AND NOT p.proisstrict
+          AND p.pronargdefaults=0 AND p.provariadic=0
+          AND p.prorettype=to_regtype('stateknot.artifact_publication_delete_dispatches')
+          AND p.proconfig=ARRAY['search_path=pg_catalog']
+          AND (p.oid,p.provolatile,p.proretset,p.prosecdef) IN (
+       (to_regprocedure('stateknot.authorize_artifact_publication_delete(text,uuid,uuid,uuid,uuid,bigint,text,text,text,text,text,bigint,bytea)'),'v'::"char",false,false),
+       (to_regprocedure('stateknot.get_artifact_publication_delete(text,uuid)'),'s'::"char",true,true),
+       (to_regprocedure('stateknot.list_pending_artifact_publication_deletes(text,uuid,integer)'),'s'::"char",true,true),
+       (to_regprocedure('stateknot.record_artifact_publication_absence(text,uuid,text,text,text,text,text,text,timestamptz)'),'v'::"char",false,true)
+   ))
+   AND (SELECT count(*) = 2 FROM pg_catalog.pg_proc p
+        WHERE p.prokind='f' AND p.provolatile='v' AND NOT p.proretset
+          AND p.proconfig=ARRAY['search_path=pg_catalog']
+          AND (p.oid,p.prosecdef,p.prorettype) IN (
+       (to_regprocedure('stateknot.guard_artifact_publication_delete_settlement()'),false,'pg_catalog.trigger'::regtype),
+       (to_regprocedure('stateknot.require_new_run_retention_operation(text,uuid)'),false,'pg_catalog.void'::regtype)
+   ))
+   AND (SELECT count(*) FROM pg_catalog.pg_trigger
+        WHERE NOT tgisinternal AND tgenabled IN ('O','A')
+          AND tgconstraint=0 AND tgqual IS NULL AND tgnargs=0
+          AND (tgrelid,tgname,tgtype,tgfoid) IN (
+       (to_regclass('stateknot.artifact_publication_delete_dispatches'),'artifact_publication_delete_dispatches_immutable',
+        42,to_regprocedure('stateknot.reject_run_retention_edit()')),
+       (to_regclass('stateknot.artifact_publication_delete_dispatches'),'artifact_publication_delete_dispatches_settlement',
+        19,to_regprocedure('stateknot.guard_artifact_publication_delete_settlement()'))
+   )) = 2
+   AND EXISTS (
+       SELECT FROM pg_catalog.pg_index i
+       WHERE i.indexrelid=to_regclass('stateknot.artifact_publication_delete_dispatches_pending_operation')
+         AND i.indrelid=to_regclass('stateknot.artifact_publication_delete_dispatches')
+         AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisunique
+         AND i.indnkeyatts=2 AND i.indnatts=2 AND i.indexprs IS NULL
+         AND pg_get_indexdef(i.indexrelid,1,false)='tenant_id'
+         AND pg_get_indexdef(i.indexrelid,2,false)='operation_id'
+         AND pg_get_expr(i.indpred,i.indrelid)='(absence_recorded_at IS NULL)'
+   )
+   AND (SELECT count(*)=1 AND bool_and(i.indisprimary AND i.indisvalid AND i.indisready AND i.indislive
+              AND i.indnkeyatts=2 AND i.indnatts=2 AND i.indpred IS NULL AND i.indexprs IS NULL
+              AND pg_get_indexdef(i.indexrelid,1,false)='tenant_id'
+              AND pg_get_indexdef(i.indexrelid,2,false)='operation_id')
+       FROM pg_catalog.pg_index i
+       WHERE i.indrelid=to_regclass('stateknot.artifact_publication_delete_dispatches') AND i.indisunique)
    AND to_regclass('stateknot.artifacts') IS NOT NULL
    AND to_regclass('stateknot.artifact_parents') IS NOT NULL
    AND to_regclass('stateknot.artifacts_provenance') IS NOT NULL
@@ -600,6 +1009,38 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
    AND to_regclass('stateknot.pending_node_result_consumptions') IS NOT NULL
    AND to_regclass('stateknot.node_attempts') IS NOT NULL
    AND to_regclass('stateknot.node_attempt_completions') IS NOT NULL
+   AND EXISTS (
+       SELECT FROM pg_catalog.pg_index
+       WHERE indexrelid = to_regclass('stateknot.node_attempts_charged_activation')
+         AND indisvalid AND indisready AND indislive
+         AND pg_get_indexdef(indexrelid) =
+             'CREATE INDEX node_attempts_charged_activation ON stateknot.node_attempt_completions USING btree (tenant_id, run_id, activation_digest) WHERE (tool_charges IS NOT NULL)'
+   )
+   AND NOT EXISTS (
+       SELECT FROM (VALUES
+           ('run_events', 'run_events_sequence_projection_unique',
+            'UNIQUE (tenant_id, run_id, sequence, projection_digest)'),
+           ('node_attempt_completions', 'node_attempt_failure_projection_fk',
+            'FOREIGN KEY (tenant_id, run_id, journal_sequence, failure_projection_digest) REFERENCES stateknot.run_events(tenant_id, run_id, sequence, projection_digest) ON DELETE RESTRICT'),
+           ('node_attempt_completions', 'node_attempt_tool_charges_bounded',
+            $definition$CHECK (((tool_charges IS NULL) OR ((status = 'failed'::text) AND ((octet_length(tool_charges) >= 2) AND (octet_length(tool_charges) <= 1048576)))))$definition$)
+       ) AS required(relation, name, definition)
+       WHERE NOT EXISTS (
+           SELECT FROM pg_catalog.pg_constraint c
+           WHERE c.conrelid = to_regclass('stateknot.' || required.relation)
+             AND c.conname = required.name AND c.convalidated AND NOT c.condeferrable
+             AND pg_get_constraintdef(c.oid) = required.definition
+       )
+   )
+   AND EXISTS (
+       SELECT FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_attrdef d
+         ON (a.attrelid, a.attnum) = (d.adrelid, d.adnum)
+       WHERE a.attrelid = to_regclass('stateknot.node_attempt_completions')
+         AND a.attname = 'failure_projection_digest' AND a.attgenerated = 's'
+         AND a.atttypid = 'bytea'::regtype AND NOT a.attisdropped
+         AND trim(regexp_replace(pg_get_expr(d.adbin, d.adrelid), '[[:space:]]+', ' ', 'g')) =
+             $generated$CASE WHEN (status = 'failed'::text) THEN CASE WHEN (tool_charges IS NULL) THEN completion_digest ELSE sha256((('\x73746174656b6e6f742e6e6f64652d6661696c7572652d746f6f6c2d636861726765732e763100'::bytea || completion_digest) || tool_charges)) END ELSE NULL::bytea END$generated$
+   )
    AND to_regclass('stateknot.runs_scheduler_ready') IS NOT NULL
    AND to_regclass('stateknot.outbox_destinations') IS NOT NULL
    AND to_regclass('stateknot.outbox_deliveries') IS NOT NULL
@@ -853,7 +1294,7 @@ SELECT to_regclass('stateknot.runs') IS NOT NULL
          AND convalidated
    )
    AND to_regprocedure('stateknot.is_uuid_v7(uuid)') IS NOT NULL
-";
+"#;
 
 const SELECT_RUN: &str = r"
 SELECT
@@ -962,6 +1403,8 @@ WHERE tenant_id = $1
   AND lifecycle_status IN ('pending', 'active', 'cancellation_requested')
   AND NOT EXISTS (SELECT 1 FROM stateknot.run_failure_closes AS closing
       WHERE closing.tenant_id=stateknot.runs.tenant_id AND closing.run_id=stateknot.runs.run_id)
+  AND NOT EXISTS (SELECT 1 FROM stateknot.graph_frame_closures AS closed
+      WHERE closed.tenant_id=stateknot.runs.tenant_id AND closed.run_id=stateknot.runs.run_id)
   AND (lifecycle_status <> 'active' OR NOT EXISTS (
       SELECT 1 FROM stateknot.child_run_joins AS joined
       WHERE joined.tenant_id = stateknot.runs.tenant_id
@@ -1270,9 +1713,13 @@ SELECT
     state_digest,
     intent_digest,
     checkpoint_digest,
-    checkpoint_bytes
+    checkpoint_bytes,
+    graph_namespace,
+    frame_identity_digest,
+    frame_checkpoint_digest,
+    frame_checkpoint_head_bytes
 FROM stateknot.run_checkpoints
-WHERE tenant_id = $1 AND run_id = $2 AND checkpoint_id = $3
+WHERE tenant_id = $1 AND run_id = $2 AND graph_namespace = '' AND checkpoint_id = $3
 ";
 
 const SELECT_CHECKPOINT_BY_ANCHOR: &str = r"
@@ -1295,9 +1742,13 @@ SELECT
     state_digest,
     intent_digest,
     checkpoint_digest,
-    checkpoint_bytes
+    checkpoint_bytes,
+    graph_namespace,
+    frame_identity_digest,
+    frame_checkpoint_digest,
+    frame_checkpoint_head_bytes
 FROM stateknot.run_checkpoints
-WHERE tenant_id = $1 AND run_id = $2 AND journal_sequence = $3
+WHERE tenant_id = $1 AND run_id = $2 AND graph_namespace = '' AND journal_sequence = $3
 ";
 
 const SELECT_CHECKPOINT_LINEAGE: &str = r"
@@ -1306,6 +1757,7 @@ WITH RECURSIVE checkpoint_lineage AS (
     FROM stateknot.run_checkpoints AS current_checkpoint
     WHERE current_checkpoint.tenant_id = $1
       AND current_checkpoint.run_id = $2
+      AND current_checkpoint.graph_namespace = ''
       AND current_checkpoint.checkpoint_id = $3
 
     UNION ALL
@@ -1315,6 +1767,7 @@ WITH RECURSIVE checkpoint_lineage AS (
     JOIN checkpoint_lineage AS child
       ON parent_checkpoint.tenant_id = child.tenant_id
      AND parent_checkpoint.run_id = child.run_id
+     AND parent_checkpoint.graph_namespace = child.graph_namespace
      AND parent_checkpoint.checkpoint_id = child.parent_checkpoint_id
      AND parent_checkpoint.superstep = child.parent_superstep
      AND parent_checkpoint.checkpoint_digest = child.parent_digest
@@ -1339,7 +1792,11 @@ SELECT
     state_digest,
     intent_digest,
     checkpoint_digest,
-    checkpoint_bytes
+    checkpoint_bytes,
+    graph_namespace,
+    frame_identity_digest,
+    frame_checkpoint_digest,
+    frame_checkpoint_head_bytes
 FROM checkpoint_lineage
 ORDER BY lineage_depth ASC
 ";
@@ -1856,6 +2313,7 @@ WHERE pending.tenant_id = $1
   AND pending.base_checkpoint_id = $3
   AND pending.base_superstep = $4
   AND pending.base_checkpoint_digest = $5
+  AND pending.graph_namespace = $6
   AND NOT EXISTS (
       SELECT 1
       FROM stateknot.pending_node_result_consumptions AS consumed
@@ -1866,7 +2324,7 @@ WHERE pending.tenant_id = $1
         AND consumed.node_id = pending.node_id
   )
 ORDER BY pending.graph_namespace ASC, pending.node_id ASC
-LIMIT $6
+LIMIT $7
 ";
 
 const SELECT_UNCONSUMED_PENDING_NODE_RESULT_HEADS_AFTER: &str = r"
@@ -1893,7 +2351,8 @@ WHERE pending.tenant_id = $1
   AND pending.base_checkpoint_id = $3
   AND pending.base_superstep = $4
   AND pending.base_checkpoint_digest = $5
-  AND (pending.graph_namespace, pending.node_id) > ($6, $7)
+  AND pending.graph_namespace = $6
+  AND pending.node_id > $7
   AND NOT EXISTS (
       SELECT 1
       FROM stateknot.pending_node_result_consumptions AS consumed
@@ -2065,6 +2524,7 @@ WHERE tenant_id = $1
   AND run_id = $2
   AND base_checkpoint_id = $3
 ORDER BY graph_namespace ASC, node_id ASC
+LIMIT 1025
 ";
 
 const SELECT_PENDING_NODE_RESULT_TOOL_BINDINGS: &str = r"
@@ -2493,7 +2953,7 @@ impl ClaimedRunRecovery<'_> {
     /// initial checkpoint exists. A missing, mismatched, or corrupt pinned
     /// definition is quarantined before returning [`StoreError::RunQuarantined`].
     pub async fn load_pinned_graph(&self) -> Result<StoredGraphDefinition, StoreError> {
-        Box::pin(self.read(self.load_pinned_graph_inner())).await
+        Box::pin(self.read(Box::pin(self.load_pinned_graph_inner()))).await
     }
 
     async fn load_pinned_graph_inner(&self) -> Result<StoredGraphDefinition, StoreError> {
@@ -2558,7 +3018,10 @@ impl ClaimedRunRecovery<'_> {
         V: GraphSchemaValidator + ?Sized,
         R: GraphReducer + ?Sized,
     {
-        Box::pin(self.read(self.validate_noninitial_replay_inner(schemas, reducer, limits))).await
+        Box::pin(self.read(Box::pin(
+            self.validate_noninitial_replay_inner(schemas, reducer, limits),
+        )))
+        .await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2648,6 +3111,23 @@ impl ClaimedRunRecovery<'_> {
                         return Err(StoreError::corrupt(
                             "noninitial graph replay successor mismatch",
                         ));
+                    }
+                    if let Some(record) = &inputs.root_record {
+                        if record.barrier() != plan.barrier()
+                            || record.disposition() != plan.disposition()
+                        {
+                            return Err(StoreError::corrupt("Root historical complete graph plan"));
+                        }
+                    } else if !matches!(
+                        plan.disposition(),
+                        stateknot_core::GraphBarrierDisposition::Continue
+                    ) || inputs.event_projection
+                        != Some(barrier_projection_digest(
+                            &RunProjection::unchanged(),
+                            plan.barrier().intent_digest(),
+                        )?)
+                    {
+                        return Err(StoreError::GraphReplayHistoricalDispositionUnavailable);
                     }
                     barriers_replayed = barriers_replayed
                         .checked_add(1)
@@ -2747,7 +3227,7 @@ impl ClaimedRunRecovery<'_> {
     /// checkpoint/result/attempt contradiction is converted to payload-redacted
     /// corruption and fenced quarantine before return.
     pub async fn plan_ready_nodes(&self) -> Result<ReadyNodeRecoveryPlan, StoreError> {
-        Box::pin(self.read(self.plan_ready_nodes_inner())).await
+        Box::pin(self.read(Box::pin(self.plan_ready_nodes_inner()))).await
     }
 
     async fn load_ready_node_checkpoint(
@@ -2802,60 +3282,7 @@ impl ClaimedRunRecovery<'_> {
         let base = checkpoint.head();
         let mut planner = ReadyNodeRecoveryPlanner::new(checkpoint, self.fence.clone())
             .map_err(|_| StoreError::corrupt("ready node recovery activation"))?;
-        let result_page_size = PendingNodeResultPageSize::new(PendingNodeResultPageSize::MAX)?;
-        let mut result_cursor = None;
-        loop {
-            let page = self
-                .store
-                .load_unconsumed_pending_node_result_page(
-                    &base,
-                    result_cursor.as_ref(),
-                    result_page_size,
-                )
-                .await?;
-            if self.context.expectation().head() != Some(page.snapshot_journal_head()) {
-                return Err(StoreError::StaleClaimedRunRecoveryObservation);
-            }
-            for result in page.records() {
-                planner
-                    .observe_result(result)
-                    .map_err(|_| StoreError::corrupt("ready node recovery result set"))?;
-            }
-            if !page.has_more() {
-                break;
-            }
-            result_cursor = Some(
-                page.next_cursor()
-                    .ok_or_else(|| StoreError::corrupt("ready node recovery result cursor"))?,
-            );
-        }
-
-        let attempt_page_size = NodeAttemptHistoryPageSize::new(NodeAttemptHistoryPageSize::MAX)?;
-        for activation in planner.activations() {
-            let mut attempt_cursor = None;
-            loop {
-                let page = self
-                    .store
-                    .load_node_attempt_history_page(
-                        &activation,
-                        attempt_cursor.as_ref(),
-                        attempt_page_size,
-                    )
-                    .await?;
-                for attempt in page.records() {
-                    planner
-                        .observe_attempt(attempt)
-                        .map_err(|_| StoreError::corrupt("ready node recovery attempt history"))?;
-                }
-                if !page.has_more() {
-                    break;
-                }
-                attempt_cursor =
-                    Some(page.next_cursor().ok_or_else(|| {
-                        StoreError::corrupt("ready node recovery attempt cursor")
-                    })?);
-            }
-        }
+        Box::pin(self.observe_ready_node_history(&mut planner, &base, None)).await?;
 
         let observation = self
             .store
@@ -2888,12 +3315,12 @@ impl ClaimedRunRecovery<'_> {
         from: Option<&CheckpointHead>,
         page_size: CheckpointLineagePageSize,
     ) -> Result<CheckpointLineagePage, StoreError> {
-        self.read(self.store.load_checkpoint_lineage_page(
+        self.read(Box::pin(self.store.load_checkpoint_lineage_page(
             self.fence.tenant_id(),
             self.fence.run_id(),
             from,
             page_size,
-        ))
+        )))
         .await
     }
 
@@ -2908,12 +3335,12 @@ impl ClaimedRunRecovery<'_> {
         after: Option<&JournalHead>,
         page_size: JournalPageSize,
     ) -> Result<JournalPage, StoreError> {
-        self.read(self.store.load_journal_page(
+        self.read(Box::pin(self.store.load_journal_page(
             self.fence.tenant_id(),
             self.fence.run_id(),
             after,
             page_size,
-        ))
+        )))
         .await
     }
 
@@ -2929,13 +3356,15 @@ impl ClaimedRunRecovery<'_> {
         after: Option<&ToolInvocation>,
         page_size: ToolInvocationHistoryPageSize,
     ) -> Result<ToolInvocationHistoryPage, StoreError> {
-        Box::pin(self.read(self.store.load_tool_invocation_history_page(
-            self.fence.tenant_id(),
-            self.fence.run_id(),
-            invocation_id,
-            after,
-            page_size,
-        )))
+        Box::pin(
+            self.read(Box::pin(self.store.load_tool_invocation_history_page(
+                self.fence.tenant_id(),
+                self.fence.run_id(),
+                invocation_id,
+                after,
+                page_size,
+            ))),
+        )
         .await
     }
 
@@ -2951,13 +3380,15 @@ impl ClaimedRunRecovery<'_> {
         after: Option<&ModelInvocation>,
         page_size: ModelInvocationHistoryPageSize,
     ) -> Result<ModelInvocationHistoryPage, StoreError> {
-        Box::pin(self.read(self.store.load_model_invocation_history_page(
-            self.fence.tenant_id(),
-            self.fence.run_id(),
-            invocation_id,
-            after,
-            page_size,
-        )))
+        Box::pin(
+            self.read(Box::pin(self.store.load_model_invocation_history_page(
+                self.fence.tenant_id(),
+                self.fence.run_id(),
+                invocation_id,
+                after,
+                page_size,
+            ))),
+        )
         .await
     }
 
@@ -2976,10 +3407,10 @@ impl ClaimedRunRecovery<'_> {
     ) -> Result<NodeAttemptHistoryPage, StoreError> {
         self.validate_activation_scope(activation)?;
         Box::pin(
-            self.read(
+            self.read(Box::pin(
                 self.store
                     .load_node_attempt_history_page(activation, cursor, page_size),
-            ),
+            )),
         )
         .await
     }
@@ -2999,21 +3430,25 @@ impl ClaimedRunRecovery<'_> {
     ) -> Result<PendingNodeResultPage, StoreError> {
         self.validate_checkpoint_scope(base)?;
         Box::pin(
-            self.read(
+            self.read(Box::pin(
                 self.store
                     .load_unconsumed_pending_node_result_page(base, cursor, page_size),
-            ),
+            )),
         )
         .await
     }
 
-    async fn read<T, F>(&self, recovery_read: F) -> Result<T, StoreError>
-    where
-        F: Future<Output = Result<T, StoreError>>,
-    {
-        self.store
-            .with_corruption_quarantine(self.context.clone(), recovery_read)
-            .await
+    // Erase the proof future before the quarantine wrapper. Keeping a generic
+    // F here recursively expands every SQL/ancestry Send obligation into the
+    // Runtime drive future and exceeded the pinned compiler's autosolver depth.
+    fn read<'a, T: Send + 'a>(
+        &'a self,
+        recovery_read: stateknot_core::BoxFuture<'a, Result<T, StoreError>>,
+    ) -> stateknot_core::BoxFuture<'a, Result<T, StoreError>> {
+        Box::pin(
+            self.store
+                .with_corruption_quarantine(self.context.clone(), recovery_read),
+        )
     }
 
     fn validate_checkpoint_scope(&self, checkpoint: &CheckpointHead) -> Result<(), StoreError> {
@@ -3033,6 +3468,8 @@ impl ClaimedRunRecovery<'_> {
 struct HistoricalGraphBarrierResults {
     results: Vec<PendingNodeResult>,
     compact_bytes: usize,
+    root_record: Option<StoredRootGraphBarrier>,
+    event_projection: Option<Digest>,
 }
 
 #[derive(Default)]
@@ -3250,6 +3687,10 @@ impl PostgresStore {
         child_joins::verify_schema(&self.pool).await?;
         agent_deadlines::verify_schema(&self.pool).await?;
         failure_closes::verify_schema(&self.pool).await?;
+        scoped_checkpoints::verify_schema(&self.pool).await?;
+        graph_frames::verify_schema(&self.pool).await?;
+        root_graph_barriers::verify_schema(&self.pool).await?;
+        graph_waits::verify_schema(&self.pool).await?;
         Ok(())
     }
 
@@ -3308,16 +3749,90 @@ impl PostgresStore {
     /// Returns [`StoreError`] when the database is unavailable or its timestamp
     /// cannot be represented by the protocol-neutral clock type.
     pub async fn observe_database_clock(&self) -> Result<Timestamp, StoreError> {
-        let observed_at = query_scalar::<_, DateTime<Utc>>("SELECT clock_timestamp()")
+        let observed_at = query_scalar::<_, OffsetDateTime>("SELECT clock_timestamp()")
             .fetch_one(&self.pool)
             .await
             .map_err(|source| StoreError::database("database clock observation", source))?;
         from_database_time(observed_at)
     }
 
-    /// Gracefully closes the shared connection pool.
+    /// Gracefully closes the shared connection pool, waiting for its connections
+    /// to finish returning. Finish outstanding transactions before awaiting this.
     pub async fn close(&self) {
         self.pool.close().await;
+        // SQLx 0.8.6 can finish its idle drain while a connection is still
+        // in its return ping. That connection can rejoin the closed pool.
+        // Let pending returns progress between drains until the pool is empty.
+        while self.pool.size() != 0 {
+            sqlx_core::rt::sleep(Duration::from_millis(10)).await;
+            self.pool.close().await;
+        }
+    }
+
+    /// Reserves the final managed object key before publication I/O.
+    ///
+    /// An exact pending retry returns the same key within its one-hour database
+    /// deadline. A retry after expiry gets a new key and retires the previous
+    /// generation. An exact committed retry returns the existing registration.
+    /// The caller verifies the object before committing via [`Self::register_artifact`].
+    /// # Errors
+    /// Returns a validation, registration conflict, or database error if `PostgreSQL`
+    /// cannot establish current publication authority for this exact reference.
+    pub async fn reserve_artifact_publication(
+        &self,
+        registration_key: Digest,
+        artifact: &ArtifactRef,
+        storage_namespace: &str,
+    ) -> Result<ArtifactPublication, StoreError> {
+        const OPERATION: &str = "reserve Artifact publication";
+        let _ = ArtifactStorageLocator::new(storage_namespace, "stateknot/validation", None, None)?;
+        let reference_digest = Digest::sha256(&encode_artifact_ref(artifact)?);
+        let identity = artifact.identity();
+        let provenance = artifact.provenance();
+        let mut transaction = self.begin_mutation(OPERATION).await?;
+        let (object_key, is_registered) = query_as::<_, (String, bool)>(
+            "SELECT object_key, is_registered FROM stateknot.reserve_artifact_publication($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(identity.tenant_id().as_str())
+        .bind(*identity.artifact_id().as_uuid())
+        .bind(*provenance.run_id().as_uuid())
+        .bind(*provenance.event_id().as_uuid())
+        .bind(registration_key.as_bytes())
+        .bind(reference_digest.as_bytes())
+        .bind(storage_namespace)
+        .bind(Uuid::now_v7())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(|source| {
+            if has_database_error_code(&source, "23505") {
+                StoreError::ArtifactRegistrationConflict
+            } else if has_database_constraint(&source, "artifact_publications_provenance_fk") {
+                StoreError::ArtifactProvenanceNotFound
+            } else if has_database_error_code(&source, "55000") {
+                StoreError::ArtifactPublicationUnavailable
+            } else {
+                StoreError::database(OPERATION, source)
+            }
+        })?;
+        let result = if is_registered {
+            let existing = load_artifact_record(&mut transaction, identity)
+                .await?
+                .filter(|record| {
+                    record.artifact() == artifact
+                        && record.registration().registration_key() == registration_key
+                        && record.locator().storage_namespace() == storage_namespace
+                        && record.locator().object_key() == object_key
+                })
+                .ok_or_else(|| StoreError::corrupt("registered Artifact publication outcome"))?;
+            ArtifactPublication::Registered(Box::new(existing))
+        } else {
+            ArtifactPublication::Reserved(object_key)
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database(OPERATION, source))?;
+        Ok(result)
     }
 
     /// Idempotently registers one immutable artifact and its private object locator.
@@ -3754,7 +4269,7 @@ ON CONFLICT (shard_id) DO NOTHING
         let mut transaction = self
             .begin_mutation("scheduler fairness reservation retention")
             .await?;
-        let (observed_at, cutoff) = query_as::<_, (DateTime<Utc>, DateTime<Utc>)>(
+        let (observed_at, cutoff) = query_as::<_, (OffsetDateTime, OffsetDateTime)>(
             r"
 WITH observed AS MATERIALIZED (
     SELECT clock_timestamp() AS observed_at
@@ -3925,6 +4440,56 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
     where
         V: GraphSchemaValidator + ?Sized,
     {
+        Box::pin(self.admit_agent_run_inner(
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Owning,
+        ))
+        .await
+    }
+
+    /// Admits an Agent run for a consumer-facing caller.
+    ///
+    /// An already retired Run returns [`StoreError::RunNotFound`] before its
+    /// durable admission can be compared or returned. Authorization is the
+    /// caller's responsibility. Other prerequisites match [`Self::admit_agent_run`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the admission errors and [`StoreError::RunNotFound`] above.
+    pub async fn admit_visible_agent_run<V>(
+        &self,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+    ) -> Result<AgentAdmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
+        Box::pin(self.admit_agent_run_inner(
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Consumer,
+        ))
+        .await
+    }
+
+    async fn admit_agent_run_inner<V>(
+        &self,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+        visibility: AgentRunVisibility,
+    ) -> Result<AgentAdmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
         validate_agent_admission_commit_input(&intent, &append, &checkpoint_write)?;
         let tenant_id = intent.provenance().tenant_id().clone();
         let run_id = intent.provenance().run_id();
@@ -3935,7 +4500,9 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         let mut probe = self
             .begin_mutation("agent admission idempotency probe")
             .await?;
-        if let Some(stored) = load_locked_agent_admission(&mut probe, &tenant_id, run_id).await? {
+        if let Some(stored) =
+            load_locked_agent_admission(&mut probe, &tenant_id, run_id, visibility).await?
+        {
             validate_agent_admission_retry(&stored, &intent, &append, &checkpoint_write)?;
             probe.commit().await.map_err(|source| {
                 StoreError::database("agent admission idempotency probe commit", source)
@@ -3953,7 +4520,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
 
         let mut transaction = self.begin_mutation("atomic agent admission").await?;
         if let Some(stored) =
-            load_locked_agent_admission(&mut transaction, &tenant_id, run_id).await?
+            load_locked_agent_admission(&mut transaction, &tenant_id, run_id, visibility).await?
         {
             validate_agent_admission_retry(&stored, &intent, &append, &checkpoint_write)?;
             transaction.commit().await.map_err(|source| {
@@ -3967,6 +4534,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             intent,
             append,
             checkpoint_write,
+            visibility,
         ))
         .await?;
         transaction
@@ -4015,6 +4583,60 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
     where
         V: GraphSchemaValidator + ?Sized,
     {
+        Box::pin(self.submit_agent_run_inner(
+            key,
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Owning,
+        ))
+        .await
+    }
+
+    /// Submits an Agent run through an ingress key for a consumer-facing caller.
+    ///
+    /// If the key or candidate Run refers to retired data, the retained mapping
+    /// stays in place and [`StoreError::RunNotFound`] is returned before comparing
+    /// fingerprints or writing a mapping. Authorization is the caller's responsibility.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::submit_agent_run`] and [`StoreError::RunNotFound`].
+    pub async fn submit_visible_agent_run<V>(
+        &self,
+        key: &AgentSubmissionKey,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+    ) -> Result<AgentSubmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
+        Box::pin(self.submit_agent_run_inner(
+            key,
+            intent,
+            append,
+            checkpoint_write,
+            schemas,
+            AgentRunVisibility::Consumer,
+        ))
+        .await
+    }
+
+    async fn submit_agent_run_inner<V>(
+        &self,
+        key: &AgentSubmissionKey,
+        intent: AgentAdmissionIntent,
+        append: JournalAppend,
+        checkpoint_write: CheckpointWrite,
+        schemas: &V,
+        visibility: AgentRunVisibility,
+    ) -> Result<AgentSubmissionCommitOutcome, StoreError>
+    where
+        V: GraphSchemaValidator + ?Sized,
+    {
         validate_agent_admission_commit_input(&intent, &append, &checkpoint_write)?;
         let tenant_id = intent.provenance().tenant_id().clone();
         let run_id = intent.provenance().run_id();
@@ -4030,7 +4652,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             .begin_mutation("agent submission idempotency probe")
             .await?;
         if let Some(stored) =
-            load_locked_agent_submission(&mut probe, &tenant_id, key_digest).await?
+            load_locked_agent_submission(&mut probe, &tenant_id, key_digest, visibility).await?
         {
             if stored.submission_digest() != submission_digest {
                 return Err(StoreError::AgentSubmissionConflict);
@@ -4051,7 +4673,8 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
 
         let mut transaction = self.begin_mutation("atomic agent submission").await?;
         if let Some(stored) =
-            load_locked_agent_submission(&mut transaction, &tenant_id, key_digest).await?
+            load_locked_agent_submission(&mut transaction, &tenant_id, key_digest, visibility)
+                .await?
         {
             if stored.submission_digest() != submission_digest {
                 return Err(StoreError::AgentSubmissionConflict);
@@ -4063,7 +4686,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         }
 
         let admission = if let Some(stored) =
-            load_locked_agent_admission(&mut transaction, &tenant_id, run_id).await?
+            load_locked_agent_admission(&mut transaction, &tenant_id, run_id, visibility).await?
         {
             validate_agent_admission_retry(&stored, &intent, &append, &checkpoint_write)?;
             stored
@@ -4073,6 +4696,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
                 intent,
                 append,
                 checkpoint_write,
+                visibility,
             ))
             .await?
             {
@@ -4108,6 +4732,33 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         tenant_id: &TenantId,
         key: &AgentSubmissionKey,
     ) -> Result<StoredAgentSubmission, StoreError> {
+        Box::pin(self.load_agent_submission_inner(tenant_id, key, AgentRunVisibility::Owning)).await
+    }
+
+    /// Loads a consumer-facing submission mapping and verifies its Run.
+    ///
+    /// Retirement and the mapping are observed in the same repeatable-read
+    /// transaction. The caller authorizes the lookup before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::load_agent_submission`] and
+    /// [`StoreError::RunNotFound`] for a retired Run.
+    pub async fn load_visible_agent_submission(
+        &self,
+        tenant_id: &TenantId,
+        key: &AgentSubmissionKey,
+    ) -> Result<StoredAgentSubmission, StoreError> {
+        Box::pin(self.load_agent_submission_inner(tenant_id, key, AgentRunVisibility::Consumer))
+            .await
+    }
+
+    async fn load_agent_submission_inner(
+        &self,
+        tenant_id: &TenantId,
+        key: &AgentSubmissionKey,
+        visibility: AgentRunVisibility,
+    ) -> Result<StoredAgentSubmission, StoreError> {
         let key_digest = key.digest_for(tenant_id);
         let mut transaction = self.begin_repeatable_read("agent submission load").await?;
         let row = load_agent_submission_row(&mut transaction, tenant_id, key_digest)
@@ -4115,6 +4766,9 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             .ok_or(StoreError::AgentSubmissionNotFound)?;
         let run_id = RunId::from_uuid(row.run_id)
             .map_err(|_| StoreError::corrupt("agent submission run identity"))?;
+        visibility
+            .verify(&mut transaction, tenant_id, run_id)
+            .await?;
         let run_row = query_as::<_, RunRow>(SELECT_RUN)
             .bind(tenant_id.as_str())
             .bind(*run_id.as_uuid())
@@ -4124,6 +4778,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             .ok_or_else(|| StoreError::corrupt("agent submission run reference"))?;
         let run = decode_run(run_row)?;
         verify_current_wait_set(&mut transaction, &run).await?;
+        Box::pin(root_graph_barriers::verify_run(&mut transaction, &run)).await?;
         let admission_row = load_agent_admission_row(&mut transaction, tenant_id, run_id)
             .await?
             .ok_or_else(|| StoreError::corrupt("agent submission admission reference"))?;
@@ -4152,25 +4807,112 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         tenant_id: &TenantId,
         run_id: RunId,
     ) -> Result<StoredAgentAdmission, StoreError> {
-        let mut transaction = self.begin_repeatable_read("agent admission load").await?;
-        let run_row = query_as::<_, RunRow>(SELECT_RUN)
-            .bind(tenant_id.as_str())
-            .bind(*run_id.as_uuid())
-            .fetch_optional(&mut *transaction)
+        Box::pin(self.load_agent_admission_inner(tenant_id, run_id, AgentRunVisibility::Owning))
             .await
-            .map_err(|source| StoreError::database("agent admission run load", source))?
-            .ok_or(StoreError::AgentAdmissionNotFound)?;
-        let run = decode_run(run_row)?;
-        verify_current_wait_set(&mut transaction, &run).await?;
-        let admission_row = load_agent_admission_row(&mut transaction, tenant_id, run_id)
-            .await?
-            .ok_or(StoreError::AgentAdmissionNotFound)?;
-        let stored = verify_stored_agent_admission(&mut transaction, run, admission_row).await?;
+    }
+
+    /// Loads a consumer-facing Agent admission and its current Run.
+    ///
+    /// Retirement is checked in the same snapshot as the admission. The caller
+    /// authorizes access before calling this method.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::load_agent_admission`] and
+    /// [`StoreError::RunNotFound`] for a retired Run.
+    pub async fn load_visible_agent_admission(
+        &self,
+        tenant_id: &TenantId,
+        run_id: RunId,
+    ) -> Result<StoredAgentAdmission, StoreError> {
+        Box::pin(self.load_agent_admission_inner(tenant_id, run_id, AgentRunVisibility::Consumer))
+            .await
+    }
+
+    async fn load_agent_admission_inner(
+        &self,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        visibility: AgentRunVisibility,
+    ) -> Result<StoredAgentAdmission, StoreError> {
+        let mut transaction = self.begin_repeatable_read("agent admission load").await?;
+        let stored = Box::pin(Self::read_agent_admission(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            visibility,
+        ))
+        .await?;
         transaction
             .commit()
             .await
             .map_err(|source| StoreError::database("agent admission load commit", source))?;
         Ok(stored)
+    }
+
+    async fn read_agent_admission(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        visibility: AgentRunVisibility,
+    ) -> Result<StoredAgentAdmission, StoreError> {
+        visibility.verify(transaction, tenant_id, run_id).await?;
+        let run_row = query_as::<_, RunRow>(SELECT_RUN)
+            .bind(tenant_id.as_str())
+            .bind(*run_id.as_uuid())
+            .fetch_optional(&mut **transaction)
+            .await
+            .map_err(|source| StoreError::database("agent admission run load", source))?
+            .ok_or(StoreError::AgentAdmissionNotFound)?;
+        let run = decode_run(run_row)?;
+        verify_current_wait_set(transaction, &run).await?;
+        Box::pin(root_graph_barriers::verify_run(transaction, &run)).await?;
+        let admission_row = load_agent_admission_row(transaction, tenant_id, run_id)
+            .await?
+            .ok_or(StoreError::AgentAdmissionNotFound)?;
+        verify_stored_agent_admission(transaction, run, admission_row).await
+    }
+
+    /// Loads a consumer-facing Agent admission and bounded journal page.
+    ///
+    /// The caller authorizes the request first. One repeatable-read transaction
+    /// verifies visibility, admission, exact cursor and journal suffix against
+    /// the same current Run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::load_visible_agent_admission`] and
+    /// [`Self::load_journal_page`].
+    pub async fn load_visible_agent_activity(
+        &self,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        after: Option<&JournalHead>,
+        page_size: JournalPageSize,
+    ) -> Result<(StoredAgentAdmission, JournalPage), StoreError> {
+        let mut transaction = self.begin_repeatable_read("agent activity load").await?;
+        let stored = Box::pin(Self::read_agent_admission(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            AgentRunVisibility::Consumer,
+        ))
+        .await?;
+        validate_journal_cursor_scope(tenant_id, run_id, after)?;
+        let page = Box::pin(Self::read_journal_page(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            stored.run(),
+            after,
+            page_size,
+        ))
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("agent activity load commit", source))?;
+        Ok((stored, page))
     }
 
     /// Loads and validates one tenant-scoped run snapshot.
@@ -4184,10 +4926,23 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         run_id: RunId,
     ) -> Result<StoredRun, StoreError> {
         let mut transaction = self.begin_repeatable_read("run load").await?;
+        let stored = Box::pin(Self::read_run(&mut transaction, tenant_id, run_id)).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("run load commit", source))?;
+        Ok(stored)
+    }
+
+    async fn read_run(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+    ) -> Result<StoredRun, StoreError> {
         let row = query_as::<_, RunRow>(SELECT_RUN)
             .bind(tenant_id.as_str())
             .bind(*run_id.as_uuid())
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(&mut **transaction)
             .await
             .map_err(|source| StoreError::database("run load", source))?
             .ok_or(StoreError::RunNotFound)?;
@@ -4197,11 +4952,8 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
         {
             return Err(StoreError::corrupt("run scope"));
         }
-        verify_current_wait_set(&mut transaction, &stored).await?;
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("run load commit", source))?;
+        verify_current_wait_set(transaction, &stored).await?;
+        Box::pin(root_graph_barriers::verify_run(transaction, &stored)).await?;
         Ok(stored)
     }
 
@@ -4407,6 +5159,7 @@ ON CONFLICT (tenant_id, run_id) DO NOTHING
             return Err(StoreError::corrupt("claimed run recovery scope"));
         }
         verify_current_wait_set(&mut transaction, &stored).await?;
+        Box::pin(root_graph_barriers::verify_run(&mut transaction, &stored)).await?;
         validate_runnable(&stored)?;
         if !journal_expectation_matches_stored(&stored, context.expectation()) {
             return Err(StoreError::StaleClaimedRunRecoveryObservation);
@@ -5105,7 +5858,7 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             .await
     }
 
-    /// Loads and verifies one immutable tenant/run-scoped checkpoint by ID.
+    /// Loads and verifies one immutable root checkpoint by tenant, run and ID.
     ///
     /// This does not require the checkpoint to remain the run's current head;
     /// it is suitable for audit and exact lost-acknowledgement recovery.
@@ -5234,13 +5987,34 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             .map_err(|source| StoreError::database("checkpoint lineage run snapshot", source))?
             .ok_or(StoreError::RunNotFound)?;
         let run = decode_run(row)?;
+        let page = Box::pin(Self::read_checkpoint_lineage_page(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            &run,
+            from,
+            page_size,
+        ))
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("checkpoint lineage commit", source))?;
+        Ok(page)
+    }
+
+    async fn read_checkpoint_lineage_page(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        run: &StoredRun,
+        from: Option<&CheckpointHead>,
+        page_size: CheckpointLineagePageSize,
+    ) -> Result<CheckpointLineagePage, StoreError> {
         let Some(pointer) = run.checkpoint() else {
             if from.is_some() {
                 return Err(StoreError::InvalidCheckpointCursor);
             }
-            transaction.commit().await.map_err(|source| {
-                StoreError::database("empty checkpoint lineage commit", source)
-            })?;
             return Ok(CheckpointLineagePage {
                 checkpoints: Vec::new(),
                 next_cursor: None,
@@ -5263,7 +6037,7 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             .bind(*run_id.as_uuid())
             .bind(*start_id.as_uuid())
             .bind(query_limit)
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut **transaction)
             .await
             .map_err(|source| StoreError::database("checkpoint lineage load", source))?;
         if rows.is_empty() {
@@ -5306,13 +6080,9 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             (Some(expected), Some(parent)) if parent.head() == *expected => {}
             _ => return Err(StoreError::corrupt("checkpoint lineage parent")),
         }
-        verify_checkpoint_anchors(&mut transaction, &checkpoints).await?;
+        verify_checkpoint_anchors(transaction, &checkpoints).await?;
 
         let next_cursor = verifier.expected().cloned();
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("checkpoint lineage commit", source))?;
         Ok(CheckpointLineagePage {
             checkpoints,
             next_cursor,
@@ -5389,71 +6159,9 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
         revision: ToolInvocationRevision,
     ) -> Result<(JournalEvent, ToolInvocation), StoreError> {
         let mut transaction = self.begin_repeatable_read("exact tool revision").await?;
-        let row = query_as::<_, ToolInvocationRow>(SELECT_TOOL_INVOCATION)
-            .bind(tenant_id.as_str())
-            .bind(*run_id.as_uuid())
-            .bind(*invocation_id.as_uuid())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|source| StoreError::database("exact tool intent", source))?
-            .ok_or(StoreError::ToolInvocationNotFound)?;
-        let intent = decode_tool_invocation_intent(&row)?;
-        if intent.tenant_id() != tenant_id
-            || intent.run_id() != run_id
-            || intent.invocation_id() != invocation_id
-        {
-            return Err(StoreError::corrupt("exact tool invocation scope"));
-        }
-        let current = nonnegative_tool_invocation_revision(row.current_revision)?;
-        if revision > current {
-            return Err(StoreError::ToolInvocationNotFound);
-        }
-        verify_tool_invocation_base_checkpoint(&mut transaction, &intent).await?;
-        let stored = load_tool_invocation_revision_row(
-            &mut transaction,
-            tenant_id,
-            run_id,
-            invocation_id,
-            revision,
-        )
-        .await
-        .map_err(|error| match error {
-            StoreError::ToolInvocationNotFound => {
-                StoreError::corrupt("missing exact tool revision")
-            }
-            other => other,
-        })?;
-        let invocation = decode_tool_invocation_revision(stored, &intent)?;
-        if revision == current {
-            validate_tool_invocation_current_projection(&row, &invocation)?;
-        }
-        let mut verifier = if revision.get() == 0 {
-            ToolInvocationHistoryVerifier::new()
-        } else {
-            let previous = ToolInvocationRevision::new(revision.get() - 1)
-                .map_err(|_| StoreError::corrupt("exact tool predecessor"))?;
-            let stored = load_tool_invocation_revision_row(
-                &mut transaction,
-                tenant_id,
-                run_id,
-                invocation_id,
-                previous,
-            )
-            .await
-            .map_err(|error| match error {
-                StoreError::ToolInvocationNotFound => {
-                    StoreError::corrupt("missing exact tool predecessor")
-                }
-                other => other,
-            })?;
-            let previous = decode_tool_invocation_revision(stored, &intent)?;
-            verify_tool_invocation_anchor(&mut transaction, &previous).await?;
-            ToolInvocationHistoryVerifier::after(previous)
-        };
-        verifier
-            .verify_next(&invocation)
-            .map_err(|_| StoreError::corrupt("exact tool transition"))?;
-        let event = verify_tool_invocation_anchor(&mut transaction, &invocation).await?;
+        let (event, invocation) =
+            verified_tool_revision(&mut transaction, tenant_id, run_id, invocation_id, revision)
+                .await?;
         transaction
             .commit()
             .await
@@ -5776,7 +6484,15 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
         let attempt = load_node_attempt_record(&mut transaction, tenant_id, run_id, attempt_id)
             .await?
             .ok_or(StoreError::NodeAttemptNotFound)?;
-        verify_node_attempt(&mut transaction, &attempt).await?;
+        let (start_event, ordinary_base) =
+            verify_node_attempt_start_with_base(&mut transaction, attempt.start()).await?;
+        Box::pin(verify_node_attempt_after_start(
+            &mut transaction,
+            &attempt,
+            start_event,
+            ordinary_base,
+        ))
+        .await?;
         transaction
             .commit()
             .await
@@ -5849,6 +6565,7 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             NodeAttemptHistoryVerifier::new,
             NodeAttemptHistoryVerifier::after,
         );
+        let mut tool_charges = BTreeMap::new();
         let mut records = Vec::with_capacity(rows.len());
         for row in rows {
             let start = decode_node_attempt_start(&row)?;
@@ -5865,22 +6582,34 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             let completion = completion_row
                 .map(|row| decode_node_attempt_completion(&row, &start))
                 .transpose()?;
+            let closed =
+                Box::pin(graph_frames::closed_completion(&mut transaction, &start)).await?;
+            if completion.is_some() && closed.is_some() {
+                return Err(StoreError::corrupt(
+                    "node attempt history double completion",
+                ));
+            }
+            let completion = completion.or(closed);
             let attempt = NodeAttempt::restore(start, completion)
                 .map_err(|_| StoreError::corrupt("node attempt history join"))?;
             verifier
                 .verify_next(&attempt)
                 .map_err(|_| StoreError::corrupt("node attempt history"))?;
-            verify_node_attempt(&mut transaction, &attempt).await?;
+            let (_, receipt) = verify_node_attempt_with_charges(&mut transaction, &attempt).await?;
+            if let Some(charges) = receipt {
+                tool_charges.insert(attempt.start().attempt_id(), charges);
+            }
             records.push(attempt);
-        }
-        if has_more && records.is_empty() {
-            return Err(StoreError::corrupt("node attempt history look-ahead"));
         }
         transaction
             .commit()
             .await
             .map_err(|source| StoreError::database("node attempt history commit", source))?;
-        Ok(NodeAttemptHistoryPage { records, has_more })
+        Ok(NodeAttemptHistoryPage {
+            records,
+            has_more,
+            tool_charges,
+        })
     }
 
     /// Loads and fully verifies one immutable pending node result.
@@ -5953,12 +6682,29 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
         verify_barrier_consumptions(&mut transaction, &barrier, child)
             .await
             .map_err(map_graph_replay_consumption_error)?;
+        let root_record = Box::pin(root_graph_barriers::authenticated_edge(
+            &mut transaction,
+            parent,
+            child,
+            &results,
+        ))
+        .await?;
+        let (_, event_projection) = child_runs::anchored_event(
+            &mut transaction,
+            parent.tenant_id(),
+            parent.run_id(),
+            i64::try_from(child.journal_head().sequence().get())
+                .map_err(|_| StoreError::corrupt("Root historical sequence"))?,
+        )
+        .await?;
         transaction.commit().await.map_err(|source| {
             StoreError::database("historical graph barrier replay commit", source)
         })?;
         Ok(HistoricalGraphBarrierResults {
             results,
             compact_bytes,
+            root_record,
+            event_projection,
         })
     }
 
@@ -5983,7 +6729,22 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
         cursor: Option<&PendingNodeResultPageCursor>,
         page_size: PendingNodeResultPageSize,
     ) -> Result<PendingNodeResultPage, StoreError> {
-        if cursor.is_some_and(|cursor| !pending_result_cursor_matches_base(cursor, base)) {
+        Box::pin(self.load_pending_node_result_page_inner(base, None, cursor, page_size)).await
+    }
+
+    async fn load_pending_node_result_page_inner(
+        &self,
+        base: &CheckpointHead,
+        frame: Option<&stateknot_core::GraphFrameCheckpointHead>,
+        cursor: Option<&PendingNodeResultPageCursor>,
+        page_size: PendingNodeResultPageSize,
+    ) -> Result<PendingNodeResultPage, StoreError> {
+        let namespace = frame.map_or_else(GraphNamespace::root, |head| {
+            head.frame().namespace().clone()
+        });
+        if cursor
+            .is_some_and(|cursor| !pending_result_cursor_matches_base(cursor, base, &namespace))
+        {
             return Err(StoreError::InvalidPendingNodeResultCursor);
         }
 
@@ -6000,12 +6761,26 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             .map_err(|source| StoreError::database("pending result page run snapshot", source))?
             .ok_or(StoreError::RunNotFound)?;
         let stored = decode_run(run_row)?;
-        let checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if checkpoint.head() != *base {
-            return Err(StoreError::StaleCheckpointHead);
+        if let Some(expected) = frame {
+            let active = Box::pin(graph_frames::verified_active_snapshot(
+                &mut transaction,
+                tenant_id,
+                run_id,
+                stored.clone(),
+            ))
+            .await?
+            .ok_or(StoreError::StaleCheckpointHead)?;
+            if active.checkpoint().head() != *expected {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+        } else {
+            let checkpoint =
+                load_locked_current_checkpoint(&mut transaction, &stored, tenant_id, run_id)
+                    .await?
+                    .ok_or(StoreError::StaleCheckpointHead)?;
+            if checkpoint.head() != *base {
+                return Err(StoreError::StaleCheckpointHead);
+            }
         }
         let snapshot_journal_head = stored
             .journal_head()
@@ -6015,6 +6790,16 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
             return Err(StoreError::StalePendingNodeResultSnapshot);
         }
 
+        // Authenticate namespace projections before reloading the cursor row:
+        // relabeling that row must remain corruption within the same snapshot.
+        let rows = frame_recovery::load_pending_node_result_head_page(
+            &mut transaction,
+            base,
+            &namespace,
+            cursor,
+            page_size,
+        )
+        .await?;
         if let Some(cursor) = cursor {
             let row = load_pending_node_result_head_row(&mut transaction, cursor.after()).await?;
             let durable = decode_pending_node_result_head(row, base)?;
@@ -6022,41 +6807,6 @@ ON CONFLICT (tenant_id, destination_id, snapshot_digest) DO NOTHING
                 return Err(StoreError::InvalidPendingNodeResultCursor);
             }
         }
-
-        let base_superstep = i64::try_from(base.superstep().get())
-            .map_err(|_| StoreError::InvalidPendingNodeResultCursor)?;
-        let query_limit = i64::from(page_size.get()) + 1;
-        let rows = if let Some(cursor) = cursor {
-            query_as::<_, PendingNodeResultHeadRow>(
-                SELECT_UNCONSUMED_PENDING_NODE_RESULT_HEADS_AFTER,
-            )
-            .bind(tenant_id.as_str())
-            .bind(*run_id.as_uuid())
-            .bind(*base.checkpoint_id().as_uuid())
-            .bind(base_superstep)
-            .bind(base.digest().as_bytes())
-            .bind(cursor.after().activation().graph_namespace().as_str())
-            .bind(cursor.after().activation().node_id().as_str())
-            .bind(query_limit)
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(|source| {
-                StoreError::database("unconsumed pending result continuation", source)
-            })?
-        } else {
-            query_as::<_, PendingNodeResultHeadRow>(SELECT_UNCONSUMED_PENDING_NODE_RESULT_HEADS)
-                .bind(tenant_id.as_str())
-                .bind(*run_id.as_uuid())
-                .bind(*base.checkpoint_id().as_uuid())
-                .bind(base_superstep)
-                .bind(base.digest().as_bytes())
-                .bind(query_limit)
-                .fetch_all(&mut *transaction)
-                .await
-                .map_err(|source| {
-                    StoreError::database("unconsumed pending result first page", source)
-                })?
-        };
         let has_more = rows.len() > usize::from(page_size.get());
         let retained = rows.into_iter().take(usize::from(page_size.get()));
         let mut records = Vec::with_capacity(usize::from(page_size.get()));
@@ -6633,30 +7383,40 @@ WHERE tenant_id = $1
         &self,
         fence: &RunFence,
     ) -> Result<LiveLeaseObservation, StoreError> {
-        let mut transaction = self.begin_repeatable_read("live lease observation").await?;
-        let row = query_as::<_, RunRow>(SELECT_RUN)
-            .bind(fence.tenant_id().as_str())
-            .bind(*fence.run_id().as_uuid())
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|source| StoreError::database("live lease observation load", source))?
-            .ok_or(StoreError::RunNotFound)?;
-        let stored = decode_run(row)?;
-        if stored.lifecycle().provenance().tenant_id() != fence.tenant_id()
-            || stored.lifecycle().provenance().run_id() != fence.run_id()
-        {
-            return Err(StoreError::corrupt("live lease observation scope"));
-        }
-        verify_current_wait_set(&mut transaction, &stored).await?;
-        validate_runnable(&stored)?;
-        let observed_at = database_now(&mut transaction, "live lease observation clock").await?;
-        authorize_worker(&stored, fence, observed_at)?;
-        let lease = stored.lease().cloned().ok_or(StoreError::NoActiveLease)?;
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("live lease observation commit", source))?;
-        Ok(LiveLeaseObservation { lease, observed_at })
+        self.observe_live_lease_inner(fence).await
+    }
+
+    fn observe_live_lease_inner<'a>(
+        &'a self,
+        fence: &'a RunFence,
+    ) -> stateknot_core::BoxFuture<'a, Result<LiveLeaseObservation, StoreError>> {
+        Box::pin(async move {
+            let mut transaction = self.begin_repeatable_read("live lease observation").await?;
+            let row = query_as::<_, RunRow>(SELECT_RUN)
+                .bind(fence.tenant_id().as_str())
+                .bind(*fence.run_id().as_uuid())
+                .fetch_optional(&mut *transaction)
+                .await
+                .map_err(|source| StoreError::database("live lease observation load", source))?
+                .ok_or(StoreError::RunNotFound)?;
+            let stored = decode_run(row)?;
+            if stored.lifecycle().provenance().tenant_id() != fence.tenant_id()
+                || stored.lifecycle().provenance().run_id() != fence.run_id()
+            {
+                return Err(StoreError::corrupt("live lease observation scope"));
+            }
+            verify_current_wait_set(&mut transaction, &stored).await?;
+            validate_runnable(&stored)?;
+            let observed_at =
+                database_now(&mut transaction, "live lease observation clock").await?;
+            authorize_worker(&stored, fence, observed_at)?;
+            let lease = stored.lease().cloned().ok_or(StoreError::NoActiveLease)?;
+            transaction
+                .commit()
+                .await
+                .map_err(|source| StoreError::database("live lease observation commit", source))?;
+            Ok(LiveLeaseObservation { lease, observed_at })
+        })
     }
 
     /// Releases an active lease under its exact fence, retaining the issued epoch.
@@ -6822,6 +7582,7 @@ WHERE tenant_id = $1
                 .map(|bytes| decode_digest(bytes, "tool invocation projection digest"))
                 .transpose()?;
             let event = decode_event(row)?;
+            Box::pin(root_graph_barriers::verify_event(&mut transaction, &event)).await?;
             if !event.matches_intent(append.intent()) {
                 return Err(StoreError::EventIdConflict);
             }
@@ -6892,15 +7653,29 @@ WHERE tenant_id = $1
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *intent.activation().base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !tool_invocation_activation_is_ready(&current_checkpoint, &intent) {
-            return Err(StoreError::InvalidToolInvocationActivation);
+        if intent.activation().graph_namespace().is_root() {
+            let current_checkpoint =
+                load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
+                    .await?
+                    .ok_or(StoreError::StaleCheckpointHead)?;
+            if current_checkpoint.head() != *intent.activation().base_checkpoint() {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+            if !tool_invocation_activation_is_ready(&current_checkpoint, &intent) {
+                return Err(StoreError::InvalidToolInvocationActivation);
+            }
+        } else {
+            if stored.checkpoint().is_some_and(|root| {
+                root.checkpoint_id() == intent.activation().base_checkpoint().checkpoint_id()
+            }) {
+                return Err(StoreError::InvalidToolInvocationActivation);
+            }
+            Box::pin(verify_scoped_invocation_activation(
+                &mut transaction,
+                intent.activation(),
+                true,
+            ))
+            .await?;
         }
 
         let observed_at = database_now(&mut transaction, "tool invocation prepare clock").await?;
@@ -6917,6 +7692,14 @@ WHERE tenant_id = $1
         insert_tool_invocation_intent(&mut transaction, &invocation, &fence).await?;
         insert_initial_tool_invocation_revision(&mut transaction, &invocation, &fence).await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if !invocation.intent().activation().graph_namespace().is_root() {
+            Box::pin(graph_frames::revalidate_scoped_worker_after_components(
+                &mut transaction,
+                &fence,
+                true,
+            ))
+            .await?;
+        }
         transaction
             .commit()
             .await
@@ -7091,15 +7874,29 @@ WHERE tenant_id = $1
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *intent.activation().base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !tool_invocation_activation_is_ready(&current_checkpoint, &intent) {
-            return Err(StoreError::corrupt("tool invocation activation"));
+        if intent.activation().graph_namespace().is_root() {
+            let current_checkpoint =
+                load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
+                    .await?
+                    .ok_or(StoreError::StaleCheckpointHead)?;
+            if current_checkpoint.head() != *intent.activation().base_checkpoint() {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+            if !tool_invocation_activation_is_ready(&current_checkpoint, &intent) {
+                return Err(StoreError::corrupt("tool invocation activation"));
+            }
+        } else {
+            if stored.checkpoint().is_some_and(|root| {
+                root.checkpoint_id() == intent.activation().base_checkpoint().checkpoint_id()
+            }) {
+                return Err(StoreError::corrupt("tool invocation activation"));
+            }
+            Box::pin(verify_scoped_invocation_activation(
+                &mut transaction,
+                intent.activation(),
+                true,
+            ))
+            .await?;
         }
 
         let observed_at = database_now(&mut transaction, "tool invocation advance clock").await?;
@@ -7118,6 +7915,7 @@ WHERE tenant_id = $1
             .map_or(observed_at, |head| observed_at.max(head.recorded_at()));
         let event = JournalEvent::commit(append, recorded_at)
             .map_err(|error| map_event_commit_error(&error))?;
+        let starts_execution = matches!(&transition, ToolInvocationTransition::StartAttempt { .. });
         let invocation = current
             .advance(transition, event.head())
             .map_err(|_| StoreError::InvalidToolInvocationTransition)?;
@@ -7127,6 +7925,14 @@ WHERE tenant_id = $1
             .await?;
         update_tool_invocation_current(&mut transaction, &invocation, expected, &fence).await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if !invocation.intent().activation().graph_namespace().is_root() {
+            Box::pin(graph_frames::revalidate_scoped_worker_after_components(
+                &mut transaction,
+                &fence,
+                starts_execution,
+            ))
+            .await?;
+        }
         transaction
             .commit()
             .await
@@ -7258,15 +8064,29 @@ WHERE tenant_id = $1
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *intent.activation().base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !model_invocation_activation_is_ready(&current_checkpoint, &intent) {
-            return Err(StoreError::InvalidModelInvocationActivation);
+        if intent.activation().graph_namespace().is_root() {
+            let current_checkpoint =
+                load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
+                    .await?
+                    .ok_or(StoreError::StaleCheckpointHead)?;
+            if current_checkpoint.head() != *intent.activation().base_checkpoint() {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+            if !model_invocation_activation_is_ready(&current_checkpoint, &intent) {
+                return Err(StoreError::InvalidModelInvocationActivation);
+            }
+        } else {
+            if stored.checkpoint().is_some_and(|root| {
+                root.checkpoint_id() == intent.activation().base_checkpoint().checkpoint_id()
+            }) {
+                return Err(StoreError::InvalidModelInvocationActivation);
+            }
+            Box::pin(verify_scoped_invocation_activation(
+                &mut transaction,
+                intent.activation(),
+                true,
+            ))
+            .await?;
         }
 
         let observed_at = database_now(&mut transaction, "model invocation prepare clock").await?;
@@ -7283,6 +8103,14 @@ WHERE tenant_id = $1
         insert_model_invocation_intent(&mut transaction, &invocation, &fence).await?;
         insert_initial_model_invocation_revision(&mut transaction, &invocation, &fence).await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if !invocation.intent().activation().graph_namespace().is_root() {
+            Box::pin(graph_frames::revalidate_scoped_worker_after_components(
+                &mut transaction,
+                &fence,
+                true,
+            ))
+            .await?;
+        }
         transaction
             .commit()
             .await
@@ -7456,15 +8284,29 @@ WHERE tenant_id = $1
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *intent.activation().base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !model_invocation_activation_is_ready(&current_checkpoint, &intent) {
-            return Err(StoreError::corrupt("model invocation activation"));
+        if intent.activation().graph_namespace().is_root() {
+            let current_checkpoint =
+                load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
+                    .await?
+                    .ok_or(StoreError::StaleCheckpointHead)?;
+            if current_checkpoint.head() != *intent.activation().base_checkpoint() {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+            if !model_invocation_activation_is_ready(&current_checkpoint, &intent) {
+                return Err(StoreError::corrupt("model invocation activation"));
+            }
+        } else {
+            if stored.checkpoint().is_some_and(|root| {
+                root.checkpoint_id() == intent.activation().base_checkpoint().checkpoint_id()
+            }) {
+                return Err(StoreError::corrupt("model invocation activation"));
+            }
+            Box::pin(verify_scoped_invocation_activation(
+                &mut transaction,
+                intent.activation(),
+                true,
+            ))
+            .await?;
         }
 
         let observed_at = database_now(&mut transaction, "model invocation advance clock").await?;
@@ -7483,6 +8325,8 @@ WHERE tenant_id = $1
             .map_or(observed_at, |head| observed_at.max(head.recorded_at()));
         let event = JournalEvent::commit(append, recorded_at)
             .map_err(|error| map_event_commit_error(&error))?;
+        let starts_execution =
+            matches!(&transition, ModelInvocationTransition::StartAttempt { .. });
         let invocation = current
             .advance(transition, event.head())
             .map_err(|_| StoreError::InvalidModelInvocationTransition)?;
@@ -7492,6 +8336,14 @@ WHERE tenant_id = $1
             .await?;
         update_model_invocation_current(&mut transaction, &invocation, expected, &fence).await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if !invocation.intent().activation().graph_namespace().is_root() {
+            Box::pin(graph_frames::revalidate_scoped_worker_after_components(
+                &mut transaction,
+                &fence,
+                starts_execution,
+            ))
+            .await?;
+        }
         transaction
             .commit()
             .await
@@ -7522,7 +8374,7 @@ WHERE tenant_id = $1
         activation: NodeActivation,
         attempt_id: AttemptId,
     ) -> Result<NodeAttemptCommitOutcome, StoreError> {
-        Box::pin(self.start_node_attempt_inner(append, activation, attempt_id)).await
+        Box::pin(self.start_node_attempt_inner(append, activation, attempt_id, None)).await
     }
 
     /// Durably starts one node selected by a verified recovery plan.
@@ -7562,6 +8414,9 @@ WHERE tenant_id = $1
         node_id: &NodeId,
         attempt_id: AttemptId,
     ) -> Result<NodeAttemptCommitOutcome, StoreError> {
+        if plan.frame().is_some() {
+            return Err(StoreError::InvalidReadyNodeDispatchPlan);
+        }
         let fence = append
             .worker_fence()
             .ok_or(StoreError::InvalidReadyNodeDispatchPlan)?;
@@ -7595,21 +8450,83 @@ WHERE tenant_id = $1
             .await
     }
 
+    /// Experimental RFC-0022 handoff for an authenticated active frame node.
+    ///
+    /// The pure scoped plan does not grant launch authority. This transaction
+    /// reloads its whole immutable admission and active frame head, then reuses
+    /// the ordinary bounded history, retry timing, claim and live-fence checks.
+    /// Only a fresh committed start grants launch; an idempotent start remains
+    /// in flight. The caller must enforce the original Run's complete shared
+    /// budget before proposing work; this API allocates no frame budget.
+    ///
+    /// # Errors
+    /// Rejects Root/crossed plans, inactive frames, replaced checkpoints,
+    /// non-dispatchable nodes, stale history, fencing or journal state.
+    pub async fn start_recovered_graph_frame_node_attempt(
+        &self,
+        append: JournalAppend,
+        plan: &ReadyNodeRecoveryPlan,
+        node_id: &NodeId,
+        attempt_id: AttemptId,
+    ) -> Result<NodeAttemptCommitOutcome, StoreError> {
+        let frame = plan
+            .frame()
+            .ok_or(StoreError::InvalidReadyNodeDispatchPlan)?;
+        let fence = append
+            .worker_fence()
+            .ok_or(StoreError::InvalidReadyNodeDispatchPlan)?;
+        let head = append
+            .expectation()
+            .head()
+            .ok_or(StoreError::InvalidReadyNodeDispatchPlan)?;
+        if frame.namespace().is_root()
+            || fence != plan.fence()
+            || head.tenant_id() != fence.tenant_id()
+            || head.run_id() != fence.run_id()
+            || head.sequence() < plan.journal_head().sequence()
+            || head.recorded_at() < plan.journal_head().recorded_at()
+        {
+            return Err(StoreError::InvalidReadyNodeDispatchPlan);
+        }
+        let decision = plan
+            .nodes()
+            .iter()
+            .find(|node| node.activation().node_id() == node_id)
+            .ok_or(StoreError::ReadyNodeNotDispatchable)?;
+        if decision.dispatch_reason().is_none()
+            || decision.activation().base_checkpoint() != &plan.checkpoint().head()
+        {
+            return Err(StoreError::ReadyNodeNotDispatchable);
+        }
+        Box::pin(self.start_node_attempt_inner(
+            append,
+            decision.activation().clone(),
+            attempt_id,
+            Some(frame),
+        ))
+        .await
+    }
+
     /// Durably suppresses scheduler claims until a recovery plan's next retry.
     ///
     /// The plan must contain at least one deferred node and no dispatchable,
     /// in-flight, failed, or exhausted node. Completed siblings are permitted
     /// because their immutable results remain pending while the delayed sibling
-    /// waits. The transaction revalidates the exact checkpoint, journal head,
-    /// live worker fence, lifecycle, and database clock, then preserves queue
-    /// age, records the inclusive retry gate, and releases the lease atomically.
+    /// waits. Under the Run lock, the transaction authenticates the actual
+    /// Root and absent active leaf, then independently reloads complete bounded
+    /// results and physical attempts to reproduce every decision with the
+    /// original Core policy. Caller decisions differing from valid history are
+    /// invalid input; contradictory durable history is corruption. The exact
+    /// journal, actual live worker, lifecycle and final database clock guard
+    /// lease release, while queue age and Root projection remain unchanged.
     ///
     /// Retrying after a lost acknowledgement returns
     /// [`DelayedRetryScheduleOutcome::Idempotent`] only while the same fencing
     /// epoch, checkpoint, journal head, and retry boundary still own the run. If
     /// database time reaches the boundary before the update, `Due` leaves the
     /// lease in place so the caller can rebuild the plan without release/reclaim
-    /// churn.
+    /// churn. Released-gate ACK is read-only and grants no launch; it cannot
+    /// prove the erased original worker attempt or complete original plan.
     ///
     /// # Errors
     ///
@@ -7617,146 +8534,14 @@ WHERE tenant_id = $1
     /// immediately actionable plan, and otherwise returns explicit stale
     /// checkpoint, journal, lifecycle, fencing, clock, corruption, or database
     /// failures.
-    #[allow(clippy::too_many_lines)]
     pub async fn schedule_delayed_retry_wakeup(
         &self,
         plan: &ReadyNodeRecoveryPlan,
     ) -> Result<DelayedRetryScheduleOutcome, StoreError> {
-        let not_before = plan
-            .earliest_deferred_at()
-            .ok_or(StoreError::InvalidDelayedRetryPlan)?;
-        if plan.nodes().is_empty()
-            || plan.nodes().iter().any(|node| {
-                !matches!(
-                    node.kind(),
-                    RecoveryNodeKind::Completed | RecoveryNodeKind::Deferred
-                )
-            })
-            || not_before <= plan.observed_at()
-            || plan.checkpoint().tenant_id() != plan.fence().tenant_id()
-            || plan.checkpoint().run_id() != plan.fence().run_id()
-            || plan.journal_head().tenant_id() != plan.fence().tenant_id()
-            || plan.journal_head().run_id() != plan.fence().run_id()
-        {
+        if plan.frame().is_some() {
             return Err(StoreError::InvalidDelayedRetryPlan);
         }
-
-        let fence = plan.fence();
-        let mut transaction = self.begin_mutation("delayed retry wakeup").await?;
-        let row = fetch_locked_run_row(&mut transaction, fence.tenant_id(), fence.run_id()).await?;
-        let stored = decode_run(row)?;
-        validate_runnable(&stored)?;
-        if stored.lifecycle().status() != RunStatus::Active {
-            return Err(StoreError::RunNotRunnable);
-        }
-        let current_checkpoint = load_locked_current_checkpoint(
-            &mut transaction,
-            &stored,
-            fence.tenant_id(),
-            fence.run_id(),
-        )
-        .await?
-        .ok_or(StoreError::ReadyNodeRecoveryCheckpointMissing)?;
-        if current_checkpoint != *plan.checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if stored.journal_head() != Some(plan.journal_head()) {
-            return Err(StoreError::StaleJournalHead);
-        }
-
-        if stored.lease().is_none()
-            && stored.last_fencing_epoch() == Some(fence.epoch())
-            && stored.scheduler_not_before() == Some(not_before)
-        {
-            transaction.commit().await.map_err(|source| {
-                StoreError::database("idempotent delayed retry wakeup commit", source)
-            })?;
-            return Ok(DelayedRetryScheduleOutcome::Idempotent { not_before });
-        }
-
-        let observed_at = database_now(&mut transaction, "delayed retry wakeup clock").await?;
-        if observed_at < plan.observed_at() {
-            return Err(StoreError::DatabaseClockRegression);
-        }
-        authorize_worker(&stored, fence, observed_at)?;
-        if observed_at >= not_before {
-            transaction.commit().await.map_err(|source| {
-                StoreError::database("due delayed retry wakeup commit", source)
-            })?;
-            return Ok(DelayedRetryScheduleOutcome::Due { not_before });
-        }
-
-        let epoch = i64::try_from(fence.epoch().get()).map_err(|_| StoreError::StaleFence)?;
-        let journal_sequence = i64::try_from(plan.journal_head().sequence().get())
-            .map_err(|_| StoreError::JournalSequenceExhausted)?;
-        let checkpoint_superstep = i64::try_from(plan.checkpoint().superstep().get())
-            .map_err(|_| StoreError::StaleCheckpointHead)?;
-        let scheduled_at = query_scalar::<_, DateTime<Utc>>(
-            r"
-WITH observation AS MATERIALIZED (
-    SELECT clock_timestamp() AS observed_at
-)
-UPDATE stateknot.runs
-SET lease_attempt_id = NULL,
-    lease_acquired_at = NULL,
-    lease_renewed_at = NULL,
-    lease_expires_at = NULL,
-    scheduler_not_before = $5,
-    updated_at = observation.observed_at
-FROM observation
-WHERE tenant_id = $1
-  AND run_id = $2
-  AND lease_attempt_id = $3
-  AND fencing_epoch = $4
-  AND lease_expires_at > observation.observed_at
-  AND observation.observed_at < $5
-  AND journal_sequence = $6
-  AND journal_event_id = $7
-  AND journal_recorded_at = $8
-  AND journal_digest = $9
-  AND checkpoint_id = $10
-  AND checkpoint_superstep = $11
-  AND checkpoint_digest = $12
-  AND lifecycle_status = 'active'
-  AND quarantined_at IS NULL
-RETURNING observation.observed_at
-",
-        )
-        .bind(fence.tenant_id().as_str())
-        .bind(*fence.run_id().as_uuid())
-        .bind(*fence.attempt_id().as_uuid())
-        .bind(epoch)
-        .bind(to_database_time(not_before)?)
-        .bind(journal_sequence)
-        .bind(*plan.journal_head().event_id().as_uuid())
-        .bind(to_database_time(plan.journal_head().recorded_at())?)
-        .bind(plan.journal_head().digest().as_bytes())
-        .bind(*plan.checkpoint().checkpoint_id().as_uuid())
-        .bind(checkpoint_superstep)
-        .bind(plan.checkpoint().digest().as_bytes())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|source| StoreError::database("delayed retry wakeup update", source))?;
-        if scheduled_at.is_none() {
-            let final_observed_at =
-                database_now(&mut transaction, "delayed retry wakeup final clock").await?;
-            if final_observed_at < observed_at {
-                return Err(StoreError::DatabaseClockRegression);
-            }
-            authorize_worker(&stored, fence, final_observed_at)?;
-            if final_observed_at >= not_before {
-                transaction.commit().await.map_err(|source| {
-                    StoreError::database("due delayed retry wakeup commit", source)
-                })?;
-                return Ok(DelayedRetryScheduleOutcome::Due { not_before });
-            }
-            return Err(StoreError::corrupt("delayed retry wakeup row count"));
-        }
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("delayed retry wakeup commit", source))?;
-        Ok(DelayedRetryScheduleOutcome::Scheduled { not_before })
+        Box::pin(frame_retry::schedule(self, plan)).await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -7765,7 +8550,11 @@ RETURNING observation.observed_at
         append: JournalAppend,
         activation: NodeActivation,
         attempt_id: AttemptId,
+        frame: Option<&stateknot_core::GraphFrameIdentity>,
     ) -> Result<NodeAttemptCommitOutcome, StoreError> {
+        if activation.graph_namespace().is_root() != frame.is_none() {
+            return Err(StoreError::InvalidNodeAttemptActivation);
+        }
         let fence = append
             .worker_fence()
             .cloned()
@@ -7838,15 +8627,44 @@ RETURNING observation.observed_at
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *activation.base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !node_attempt_activation_is_ready(&current_checkpoint, &activation) {
-            return Err(StoreError::InvalidNodeAttemptActivation);
+        if let Some(frame) = frame {
+            let checkpoint = Box::pin(graph_frames::bound_checkpoint(
+                &mut transaction,
+                &tenant_id,
+                run_id,
+                frame.namespace(),
+                activation.base_checkpoint(),
+                true,
+            ))
+            .await?;
+            if checkpoint.frame() != frame
+                || checkpoint.checkpoint().head() != *activation.base_checkpoint()
+            {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+            graph_frames::reject_framework_call(
+                &mut transaction,
+                &checkpoint,
+                activation.node_id(),
+            )
+            .await?;
+            if !checkpoint
+                .activation(activation.node_id().clone())
+                .is_ok_and(|expected| expected == activation)
+            {
+                return Err(StoreError::InvalidNodeAttemptActivation);
+            }
+        } else {
+            let current_checkpoint =
+                load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
+                    .await?
+                    .ok_or(StoreError::StaleCheckpointHead)?;
+            if current_checkpoint.head() != *activation.base_checkpoint() {
+                return Err(StoreError::StaleCheckpointHead);
+            }
+            if !node_attempt_activation_is_ready(&current_checkpoint, &activation) {
+                return Err(StoreError::InvalidNodeAttemptActivation);
+            }
         }
 
         let attempt_count = count_node_attempts(&mut transaction, &activation).await?;
@@ -7884,6 +8702,10 @@ RETURNING observation.observed_at
         insert_node_attempt_claim(&mut transaction, &start).await?;
         insert_node_attempt_start(&mut transaction, &start).await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if frame.is_some() {
+            graph_frames::revalidate_worker_after_components(&mut transaction, start.fence())
+                .await?;
+        }
         transaction
             .commit()
             .await
@@ -7911,7 +8733,26 @@ RETURNING observation.observed_at
         failure: Failure,
         usage: BudgetUsage,
     ) -> Result<NodeAttemptCommitOutcome, StoreError> {
-        Box::pin(self.fail_node_attempt_inner(append, expected, failure, usage)).await
+        Box::pin(self.fail_node_attempt_inner(append, expected, failure, usage, None)).await
+    }
+
+    /// Atomically records a failed attempt and every priced terminal Tool charge in its usage.
+    /// An empty receipt identifies a fully attributed zero-usage failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Self::fail_node_attempt`] and rejects incomplete,
+    /// conflicting, duplicated or unverifiable Tool evidence.
+    pub async fn fail_node_attempt_with_tool_charges(
+        &self,
+        append: JournalAppend,
+        expected: &NodeAttemptStartHead,
+        failure: Failure,
+        usage: BudgetUsage,
+        charges: &[(NodeInvocationBinding, BudgetUsage)],
+    ) -> Result<NodeAttemptCommitOutcome, StoreError> {
+        Box::pin(self.fail_node_attempt_inner(append, expected, failure, usage, Some(charges)))
+            .await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -7921,6 +8762,7 @@ RETURNING observation.observed_at
         expected: &NodeAttemptStartHead,
         failure: Failure,
         usage: BudgetUsage,
+        charges: Option<&[(NodeInvocationBinding, BudgetUsage)]>,
     ) -> Result<NodeAttemptCommitOutcome, StoreError> {
         let fence = append
             .worker_fence()
@@ -7938,6 +8780,8 @@ RETURNING observation.observed_at
             return Err(StoreError::StaleFence);
         }
 
+        let receipt = charges.map(node_tool_charges::Receipt::new).transpose()?;
+        let charge_bytes = receipt.as_ref().map(|receipt| receipt.bytes.as_slice());
         let mut transaction = self.begin_mutation("node attempt failure").await?;
         let run_row = fetch_locked_run_row(&mut transaction, &tenant_id, run_id).await?;
         let stored = decode_run(run_row)?;
@@ -7979,7 +8823,11 @@ RETURNING observation.observed_at
             let completion = attempt
                 .completion()
                 .ok_or(StoreError::NodeAttemptCommitConflict)?;
-            if projection_digest != Some(expected_completion.digest())
+            if projection_digest
+                != Some(node_tool_charges::projection(
+                    &expected_completion,
+                    charge_bytes,
+                ))
                 || encode_node_attempt_completion(completion)?
                     != encode_node_attempt_completion(&expected_completion)?
             {
@@ -8010,7 +8858,11 @@ RETURNING observation.observed_at
             {
                 return Err(StoreError::InvalidNodeAttemptTransition);
             }
-            let event = verify_node_attempt(&mut transaction, &attempt).await?;
+            let (event, prior) =
+                verify_node_attempt_with_charges(&mut transaction, &attempt).await?;
+            if prior.as_deref() != receipt.as_ref().map(|receipt| receipt.entries.as_slice()) {
+                return Err(StoreError::InvalidNodeAttemptTransition);
+            }
             transaction
                 .commit()
                 .await
@@ -8030,16 +8882,7 @@ RETURNING observation.observed_at
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *expected.activation().base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !node_attempt_activation_is_ready(&current_checkpoint, expected.activation()) {
-            return Err(StoreError::InvalidNodeAttemptActivation);
-        }
+        verify_node_completion_base(&mut transaction, &stored, attempt.start()).await?;
 
         let observed_at = database_now(&mut transaction, "node attempt failure clock").await?;
         authorize_worker(&stored, &fence, observed_at)?;
@@ -8053,9 +8896,33 @@ RETURNING observation.observed_at
         let completed = NodeAttempt::restore(attempt.start().clone(), Some(completion.clone()))
             .map_err(|_| StoreError::InvalidNodeAttemptTransition)?;
 
-        insert_event(&mut transaction, &event, completion.digest()).await?;
-        insert_node_attempt_completion(&mut transaction, attempt.start(), &completion).await?;
+        if let Some(receipt) = &receipt {
+            receipt.verify(&mut transaction, &completion).await?;
+            receipt
+                .reject_previously_charged(&mut transaction, attempt.start())
+                .await?;
+        }
+        insert_event(
+            &mut transaction,
+            &event,
+            node_tool_charges::projection(&completion, charge_bytes),
+        )
+        .await?;
+        insert_node_attempt_completion(
+            &mut transaction,
+            attempt.start(),
+            &completion,
+            charge_bytes,
+        )
+        .await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if !attempt.start().activation().graph_namespace().is_root() {
+            graph_frames::revalidate_worker_after_components(
+                &mut transaction,
+                attempt.start().fence(),
+            )
+            .await?;
+        }
         transaction
             .commit()
             .await
@@ -8216,16 +9083,7 @@ RETURNING observation.observed_at
         if append.expectation().head() != stored.journal_head() {
             return Err(StoreError::StaleJournalHead);
         }
-        let current_checkpoint =
-            load_locked_current_checkpoint(&mut transaction, &stored, &tenant_id, run_id)
-                .await?
-                .ok_or(StoreError::StaleCheckpointHead)?;
-        if current_checkpoint.head() != *expected.activation().base_checkpoint() {
-            return Err(StoreError::StaleCheckpointHead);
-        }
-        if !node_attempt_activation_is_ready(&current_checkpoint, expected.activation()) {
-            return Err(StoreError::InvalidNodeAttemptActivation);
-        }
+        verify_node_completion_base(&mut transaction, &stored, attempt.start()).await?;
 
         let observed_at = database_now(&mut transaction, "node attempt success clock").await?;
         authorize_worker(&stored, &fence, observed_at)?;
@@ -8245,8 +9103,16 @@ RETURNING observation.observed_at
         insert_pending_node_result(&mut transaction, &result, expected.attempt_id(), &fence)
             .await?;
         insert_pending_node_result_bindings(&mut transaction, &result, &fence).await?;
-        insert_node_attempt_completion(&mut transaction, attempt.start(), &completion).await?;
+        insert_node_attempt_completion(&mut transaction, attempt.start(), &completion, None)
+            .await?;
         update_run_head(&mut transaction, &event, None).await?;
+        if !attempt.start().activation().graph_namespace().is_root() {
+            graph_frames::revalidate_worker_after_components(
+                &mut transaction,
+                attempt.start().fence(),
+            )
+            .await?;
+        }
         transaction
             .commit()
             .await
@@ -8616,11 +9482,7 @@ RETURNING observation.observed_at
         after: Option<&JournalHead>,
         page_size: JournalPageSize,
     ) -> Result<JournalPage, StoreError> {
-        if let Some(head) = after {
-            if head.tenant_id() != tenant_id || head.run_id() != run_id {
-                return Err(StoreError::InvalidJournalCursor);
-            }
-        }
+        validate_journal_cursor_scope(tenant_id, run_id, after)?;
 
         let mut transaction = self.begin_repeatable_read("journal page").await?;
         let row = query_as::<_, RunRow>(SELECT_RUN)
@@ -8632,6 +9494,30 @@ RETURNING observation.observed_at
             .ok_or(StoreError::RunNotFound)?;
         let run = decode_run(row)?;
 
+        let page = Box::pin(Self::read_journal_page(
+            &mut transaction,
+            tenant_id,
+            run_id,
+            &run,
+            after,
+            page_size,
+        ))
+        .await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|source| StoreError::database("journal page commit", source))?;
+        Ok(page)
+    }
+
+    async fn read_journal_page(
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+        run: &StoredRun,
+        after: Option<&JournalHead>,
+        page_size: JournalPageSize,
+    ) -> Result<JournalPage, StoreError> {
         let mut verifier = if let Some(head) = after {
             let cursor_row = query_as::<_, EventRow>(SELECT_EVENT_BY_SEQUENCE)
                 .bind(tenant_id.as_str())
@@ -8640,11 +9526,12 @@ RETURNING observation.observed_at
                     i64::try_from(head.sequence().get())
                         .map_err(|_| StoreError::InvalidJournalCursor)?,
                 )
-                .fetch_optional(&mut *transaction)
+                .fetch_optional(&mut **transaction)
                 .await
                 .map_err(|source| StoreError::database("journal cursor load", source))?
                 .ok_or(StoreError::InvalidJournalCursor)?;
             let cursor = decode_event(cursor_row)?;
+            Box::pin(root_graph_barriers::verify_event(transaction, &cursor)).await?;
             if cursor.head() != *head {
                 return Err(StoreError::InvalidJournalCursor);
             }
@@ -8662,7 +9549,7 @@ RETURNING observation.observed_at
             .bind(*run_id.as_uuid())
             .bind(after_sequence)
             .bind(query_limit)
-            .fetch_all(&mut *transaction)
+            .fetch_all(&mut **transaction)
             .await
             .map_err(|source| StoreError::database("journal page load", source))?;
 
@@ -8681,10 +9568,6 @@ RETURNING observation.observed_at
             return Err(StoreError::corrupt("run journal head"));
         }
 
-        transaction
-            .commit()
-            .await
-            .map_err(|source| StoreError::database("journal page commit", source))?;
         Ok(JournalPage { events, has_more })
     }
 
@@ -9474,7 +10357,14 @@ RETURNING observation.observed_at
             insert_wait_registration(&mut transaction, wait).await?;
         }
         update_checkpoint_pointer(&mut transaction, &checkpoint, event.source()).await?;
-        update_run_head(&mut transaction, &event, Some(&prepared_projection)).await?;
+        update_initial_checkpoint_run_head(
+            &mut transaction,
+            &event,
+            Some(&prepared_projection),
+            &checkpoint,
+            projection_digest,
+        )
+        .await?;
         transaction
             .commit()
             .await
@@ -9605,7 +10495,14 @@ RETURNING observation.observed_at
         insert_event(&mut transaction, &event, projection_digest).await?;
         insert_checkpoint(&mut transaction, &checkpoint, event.source()).await?;
         update_checkpoint_pointer(&mut transaction, &checkpoint, event.source()).await?;
-        update_run_head(&mut transaction, &event, prepared_projection.as_ref()).await?;
+        update_initial_checkpoint_run_head(
+            &mut transaction,
+            &event,
+            prepared_projection.as_ref(),
+            &checkpoint,
+            projection_digest,
+        )
+        .await?;
 
         transaction
             .commit()
@@ -9778,7 +10675,7 @@ RETURNING observation.observed_at
             return Err(StoreError::CheckpointBarrierResultConflict);
         }
         let durable_heads = load_locked_barrier_result_heads(&mut transaction, base).await?;
-        validate_complete_barrier_result_heads(&durable_heads, barrier.result_heads())?;
+        validate_complete_barrier_result_heads(&durable_heads, barrier.result_heads().as_slice())?;
         let current_journal = stored
             .journal_head()
             .ok_or_else(|| StoreError::corrupt("wait barrier run journal head"))?;
@@ -9955,7 +10852,7 @@ RETURNING observation.observed_at
             return Err(StoreError::CheckpointBarrierResultConflict);
         }
         let durable_heads = load_locked_barrier_result_heads(&mut transaction, base).await?;
-        validate_complete_barrier_result_heads(&durable_heads, barrier.result_heads())?;
+        validate_complete_barrier_result_heads(&durable_heads, barrier.result_heads().as_slice())?;
         let current_journal = stored
             .journal_head()
             .ok_or_else(|| StoreError::corrupt("checkpoint barrier run journal head"))?;
@@ -10055,6 +10952,45 @@ impl fmt::Debug for PostgresStore {
     }
 }
 
+fn validate_journal_cursor_scope(
+    tenant_id: &TenantId,
+    run_id: RunId,
+    after: Option<&JournalHead>,
+) -> Result<(), StoreError> {
+    if after.is_some_and(|head| head.tenant_id() != tenant_id || head.run_id() != run_id) {
+        return Err(StoreError::InvalidJournalCursor);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum AgentRunVisibility {
+    Owning,
+    Consumer,
+}
+
+impl AgentRunVisibility {
+    /// Use the calling transaction's snapshot or exact Run lock.
+    async fn verify(
+        self,
+        transaction: &mut Transaction<'_, Postgres>,
+        tenant_id: &TenantId,
+        run_id: RunId,
+    ) -> Result<(), StoreError> {
+        if matches!(self, Self::Consumer)
+            && query_scalar::<_, bool>("SELECT stateknot.run_is_retired($1, $2)")
+                .bind(tenant_id.as_str())
+                .bind(*run_id.as_uuid())
+                .fetch_one(&mut **transaction)
+                .await
+                .map_err(|source| StoreError::database("Run retirement visibility", source))?
+        {
+            return Err(StoreError::RunNotFound);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum AppendAuthority {
     ControlPlane,
@@ -10091,7 +11027,7 @@ struct GraphDefinitionRow {
     graph_version: String,
     definition_digest: Vec<u8>,
     definition_bytes: Vec<u8>,
-    registered_at: DateTime<Utc>,
+    registered_at: OffsetDateTime,
 }
 
 struct ArtifactRow {
@@ -10108,7 +11044,7 @@ struct ArtifactRow {
     object_key: String,
     object_version: Option<String>,
     object_etag: Option<String>,
-    registered_at: DateTime<Utc>,
+    registered_at: OffsetDateTime,
 }
 
 struct AgentAdmissionRow {
@@ -10130,16 +11066,16 @@ struct AgentAdmissionRow {
     policy_digest: Vec<u8>,
     intent_digest: Vec<u8>,
     admission_digest: Vec<u8>,
-    admitted_at: DateTime<Utc>,
+    admitted_at: OffsetDateTime,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     checkpoint_id: Uuid,
     checkpoint_superstep: i64,
     checkpoint_digest: Vec<u8>,
     admission_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct AgentSubmissionRow {
@@ -10148,7 +11084,7 @@ struct AgentSubmissionRow {
     submission_digest: Vec<u8>,
     run_id: Uuid,
     admission_digest: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 #[derive(Clone)]
@@ -10159,9 +11095,9 @@ struct SchedulerFairnessShardRow {
     cycle_length: i32,
     next_slot: i32,
     next_sequence: i64,
-    registered_at: DateTime<Utc>,
+    registered_at: OffsetDateTime,
     #[allow(dead_code)]
-    updated_at: DateTime<Utc>,
+    updated_at: OffsetDateTime,
 }
 
 struct SchedulerFairnessReservationRow {
@@ -10170,7 +11106,7 @@ struct SchedulerFairnessReservationRow {
     policy_digest: Vec<u8>,
     sequence: i64,
     slot: i32,
-    reserved_at: DateTime<Utc>,
+    reserved_at: OffsetDateTime,
     shard_policy_digest: Vec<u8>,
     cycle_length: i32,
 }
@@ -10180,13 +11116,13 @@ struct RunQuarantineTargetRow {
     run_id: Uuid,
     journal_sequence: Option<i64>,
     journal_event_id: Option<Uuid>,
-    journal_recorded_at: Option<DateTime<Utc>>,
+    journal_recorded_at: Option<OffsetDateTime>,
     journal_digest: Option<Vec<u8>>,
     lease_attempt_id: Option<Uuid>,
     fencing_epoch: i64,
-    lease_renewed_at: Option<DateTime<Utc>>,
-    lease_expires_at: Option<DateTime<Utc>>,
-    quarantined_at: Option<DateTime<Utc>>,
+    lease_renewed_at: Option<OffsetDateTime>,
+    lease_expires_at: Option<OffsetDateTime>,
+    quarantined_at: Option<OffsetDateTime>,
     quarantine_reason: Option<String>,
 }
 
@@ -10194,27 +11130,27 @@ struct RunQuarantineRow {
     tenant_id: String,
     run_id: Uuid,
     quarantine_id: Uuid,
-    quarantined_at: DateTime<Utc>,
+    quarantined_at: OffsetDateTime,
     cause_kind: String,
     component: String,
     evidence_digest: Vec<u8>,
     expected_journal_sequence: Option<i64>,
     expected_journal_event_id: Option<Uuid>,
-    expected_journal_recorded_at: Option<DateTime<Utc>>,
+    expected_journal_recorded_at: Option<OffsetDateTime>,
     expected_journal_digest: Option<Vec<u8>>,
     expected_fence_attempt_id: Option<Uuid>,
     expected_fence_epoch: Option<i64>,
     record_digest: Vec<u8>,
-    created_at: DateTime<Utc>,
-    run_quarantined_at: Option<DateTime<Utc>>,
+    created_at: OffsetDateTime,
+    run_quarantined_at: Option<OffsetDateTime>,
     run_quarantine_reason: Option<String>,
     run_lease_attempt_id: Option<Uuid>,
-    run_lease_acquired_at: Option<DateTime<Utc>>,
-    run_lease_renewed_at: Option<DateTime<Utc>>,
-    run_lease_expires_at: Option<DateTime<Utc>>,
+    run_lease_acquired_at: Option<OffsetDateTime>,
+    run_lease_renewed_at: Option<OffsetDateTime>,
+    run_lease_expires_at: Option<OffsetDateTime>,
     run_fencing_epoch: i64,
-    run_scheduler_ready_at: Option<DateTime<Utc>>,
-    run_updated_at: DateTime<Utc>,
+    run_scheduler_ready_at: Option<OffsetDateTime>,
+    run_updated_at: OffsetDateTime,
 }
 
 struct RunRow {
@@ -10225,27 +11161,27 @@ struct RunRow {
     lifecycle_bytes: Vec<u8>,
     lifecycle_revision: String,
     lifecycle_status: String,
-    admitted_at: DateTime<Utc>,
-    changed_at: DateTime<Utc>,
+    admitted_at: OffsetDateTime,
+    changed_at: OffsetDateTime,
     journal_sequence: Option<i64>,
     journal_event_id: Option<Uuid>,
-    journal_recorded_at: Option<DateTime<Utc>>,
+    journal_recorded_at: Option<OffsetDateTime>,
     journal_digest: Option<Vec<u8>>,
     checkpoint_id: Option<Uuid>,
     checkpoint_superstep: Option<i64>,
     checkpoint_digest: Option<Vec<u8>>,
     fencing_epoch: i64,
     lease_attempt_id: Option<Uuid>,
-    lease_acquired_at: Option<DateTime<Utc>>,
-    lease_renewed_at: Option<DateTime<Utc>>,
-    lease_expires_at: Option<DateTime<Utc>>,
-    scheduler_ready_at: Option<DateTime<Utc>>,
-    scheduler_not_before: Option<DateTime<Utc>>,
+    lease_acquired_at: Option<OffsetDateTime>,
+    lease_renewed_at: Option<OffsetDateTime>,
+    lease_expires_at: Option<OffsetDateTime>,
+    scheduler_ready_at: Option<OffsetDateTime>,
+    scheduler_not_before: Option<OffsetDateTime>,
     wait_set_digest: Option<Vec<u8>>,
     unresolved_wait_count: i16,
-    next_timer_due_at: Option<DateTime<Utc>>,
-    next_interrupt_expiry_at: Option<DateTime<Utc>>,
-    quarantined_at: Option<DateTime<Utc>>,
+    next_timer_due_at: Option<OffsetDateTime>,
+    next_interrupt_expiry_at: Option<OffsetDateTime>,
+    quarantined_at: Option<OffsetDateTime>,
 }
 
 struct EventRow {
@@ -10253,7 +11189,7 @@ struct EventRow {
     run_id: Uuid,
     sequence: i64,
     event_id: Uuid,
-    recorded_at: DateTime<Utc>,
+    recorded_at: OffsetDateTime,
     source_kind: String,
     worker_attempt_id: Option<Uuid>,
     worker_epoch: Option<i64>,
@@ -10276,9 +11212,9 @@ struct WaitRegistrationRow {
     wait_kind: String,
     interrupt_kind: Option<String>,
     timer_kind: Option<String>,
-    registered_at: DateTime<Utc>,
-    due_at: Option<DateTime<Utc>>,
-    expires_at: Option<DateTime<Utc>>,
+    registered_at: OffsetDateTime,
+    due_at: Option<OffsetDateTime>,
+    expires_at: Option<OffsetDateTime>,
     action_digest: Option<Vec<u8>>,
     registration_sequence: i64,
     registration_event_id: Uuid,
@@ -10289,13 +11225,13 @@ struct WaitRegistrationRow {
     status: String,
     terminal_sequence: Option<i64>,
     terminal_event_id: Option<Uuid>,
-    terminal_recorded_at: Option<DateTime<Utc>>,
+    terminal_recorded_at: Option<OffsetDateTime>,
     terminal_event_digest: Option<Vec<u8>>,
     resolution_digest: Option<Vec<u8>>,
     firing_digest: Option<Vec<u8>>,
     abandonment_digest: Option<Vec<u8>>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
 }
 
 struct InterruptResolutionRow {
@@ -10305,12 +11241,12 @@ struct InterruptResolutionRow {
     request_digest: Vec<u8>,
     resolution_sequence: i64,
     resolution_event_id: Uuid,
-    resolved_at: DateTime<Utc>,
+    resolved_at: OffsetDateTime,
     resolution_event_digest: Vec<u8>,
     intent_digest: Vec<u8>,
     resolution_digest: Vec<u8>,
     resolution_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct TimerFiringRow {
@@ -10320,12 +11256,12 @@ struct TimerFiringRow {
     timer_digest: Vec<u8>,
     firing_sequence: i64,
     firing_event_id: Uuid,
-    fired_at: DateTime<Utc>,
+    fired_at: OffsetDateTime,
     firing_event_digest: Vec<u8>,
     intent_digest: Vec<u8>,
     firing_digest: Vec<u8>,
     firing_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct WaitAbandonmentRow {
@@ -10337,10 +11273,10 @@ struct WaitAbandonmentRow {
     reason_kind: String,
     abandonment_sequence: i64,
     abandonment_event_id: Uuid,
-    abandoned_at: DateTime<Utc>,
+    abandoned_at: OffsetDateTime,
     abandonment_event_digest: Vec<u8>,
     abandonment_digest: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct CheckpointRow {
@@ -10353,7 +11289,7 @@ struct CheckpointRow {
     parent_digest: Option<Vec<u8>>,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     graph_definition_digest: Vec<u8>,
     state_schema_id: String,
@@ -10363,6 +11299,10 @@ struct CheckpointRow {
     intent_digest: Vec<u8>,
     checkpoint_digest: Vec<u8>,
     checkpoint_bytes: Vec<u8>,
+    graph_namespace: String,
+    frame_identity_digest: Option<Vec<u8>>,
+    frame_checkpoint_digest: Option<Vec<u8>>,
+    frame_checkpoint_head_bytes: Option<Vec<u8>>,
 }
 
 struct ToolInvocationRow {
@@ -10381,8 +11321,8 @@ struct ToolInvocationRow {
     current_status: String,
     current_attempt_id: Option<Uuid>,
     current_record_digest: Vec<u8>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
 }
 
 struct ToolInvocationRevisionRow {
@@ -10394,7 +11334,7 @@ struct ToolInvocationRevisionRow {
     previous_digest: Option<Vec<u8>>,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     status: String,
     attempt_id: Option<Uuid>,
@@ -10403,7 +11343,7 @@ struct ToolInvocationRevisionRow {
     transition_digest: Option<Vec<u8>>,
     record_digest: Vec<u8>,
     record_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct ModelInvocationRow {
@@ -10422,8 +11362,8 @@ struct ModelInvocationRow {
     current_status: String,
     current_attempt_id: Option<Uuid>,
     current_record_digest: Vec<u8>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
 }
 
 struct ModelInvocationRevisionRow {
@@ -10435,7 +11375,7 @@ struct ModelInvocationRevisionRow {
     previous_digest: Option<Vec<u8>>,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     status: String,
     attempt_id: Option<Uuid>,
@@ -10444,7 +11384,7 @@ struct ModelInvocationRevisionRow {
     transition_digest: Option<Vec<u8>>,
     record_digest: Vec<u8>,
     record_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct NodeAttemptStartRow {
@@ -10455,7 +11395,7 @@ struct NodeAttemptStartRow {
     base_checkpoint_digest: Vec<u8>,
     base_journal_sequence: i64,
     base_journal_event_id: Uuid,
-    base_journal_recorded_at: DateTime<Utc>,
+    base_journal_recorded_at: OffsetDateTime,
     base_journal_digest: Vec<u8>,
     graph_namespace: String,
     node_id: String,
@@ -10466,11 +11406,11 @@ struct NodeAttemptStartRow {
     fence_epoch: i64,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     start_digest: Vec<u8>,
     start_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct NodeAttemptCompletionRow {
@@ -10488,22 +11428,22 @@ struct NodeAttemptCompletionRow {
     fence_epoch: i64,
     start_journal_sequence: i64,
     start_journal_event_id: Uuid,
-    start_journal_recorded_at: DateTime<Utc>,
+    start_journal_recorded_at: OffsetDateTime,
     start_journal_digest: Vec<u8>,
     start_digest: Vec<u8>,
     status: String,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     result_intent_digest: Option<Vec<u8>>,
     result_record_digest: Option<Vec<u8>>,
     failure_id: Option<Uuid>,
     retry_kind: Option<String>,
-    retry_not_before: Option<DateTime<Utc>>,
+    retry_not_before: Option<OffsetDateTime>,
     completion_digest: Vec<u8>,
     completion_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct PendingNodeResultRow {
@@ -10514,7 +11454,7 @@ struct PendingNodeResultRow {
     base_checkpoint_digest: Vec<u8>,
     base_journal_sequence: i64,
     base_journal_event_id: Uuid,
-    base_journal_recorded_at: DateTime<Utc>,
+    base_journal_recorded_at: OffsetDateTime,
     base_journal_digest: Vec<u8>,
     graph_namespace: String,
     node_id: String,
@@ -10526,11 +11466,11 @@ struct PendingNodeResultRow {
     fence_epoch: i64,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     record_digest: Vec<u8>,
     result_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct PendingNodeResultHeadRow {
@@ -10547,7 +11487,7 @@ struct PendingNodeResultHeadRow {
     fence_epoch: i64,
     journal_sequence: i64,
     journal_event_id: Uuid,
-    journal_recorded_at: DateTime<Utc>,
+    journal_recorded_at: OffsetDateTime,
     journal_digest: Vec<u8>,
     record_digest: Vec<u8>,
 }
@@ -10566,9 +11506,9 @@ struct PendingNodeResultConsumptionRow {
     successor_checkpoint_digest: Vec<u8>,
     successor_journal_sequence: i64,
     successor_journal_event_id: Uuid,
-    successor_journal_recorded_at: DateTime<Utc>,
+    successor_journal_recorded_at: OffsetDateTime,
     successor_journal_digest: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct PendingNodeResultBindingRow {
@@ -10582,14 +11522,14 @@ struct PendingNodeResultBindingRow {
     activation_input_digest: Vec<u8>,
     result_record_digest: Vec<u8>,
     result_journal_sequence: i64,
-    result_journal_recorded_at: DateTime<Utc>,
+    result_journal_recorded_at: OffsetDateTime,
     result_journal_digest: Vec<u8>,
     invocation_id: Uuid,
     invocation_revision: i64,
     invocation_record_digest: Vec<u8>,
     invocation_status: String,
     invocation_journal_sequence: i64,
-    invocation_journal_recorded_at: DateTime<Utc>,
+    invocation_journal_recorded_at: OffsetDateTime,
     invocation_journal_digest: Vec<u8>,
 }
 
@@ -10602,7 +11542,7 @@ struct OutboxDestinationRow {
     schema_version: String,
     schema_digest: Vec<u8>,
     config_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct OutboxDeliveryRow {
@@ -10611,40 +11551,40 @@ struct OutboxDeliveryRow {
     delivery_id: Uuid,
     origin_sequence: i64,
     origin_event_id: Uuid,
-    origin_recorded_at: DateTime<Utc>,
+    origin_recorded_at: OffsetDateTime,
     origin_digest: Vec<u8>,
     destination_id: Uuid,
     destination_snapshot_digest: Vec<u8>,
     intent_digest: Vec<u8>,
-    expires_at: DateTime<Utc>,
+    expires_at: OffsetDateTime,
     delivery_digest: Vec<u8>,
     delivery_bytes: Vec<u8>,
     status: String,
     attempt_count: i64,
     current_attempt_id: Option<Uuid>,
     current_epoch: Option<i64>,
-    current_attempt_started_at: Option<DateTime<Utc>>,
-    current_attempt_expires_at: Option<DateTime<Utc>>,
-    next_attempt_at: Option<DateTime<Utc>>,
+    current_attempt_started_at: Option<OffsetDateTime>,
+    current_attempt_expires_at: Option<OffsetDateTime>,
+    next_attempt_at: Option<OffsetDateTime>,
     last_completion_digest: Option<Vec<u8>>,
-    terminal_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    terminal_at: Option<OffsetDateTime>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
 }
 
 struct OutboxAttemptStartRow {
     tenant_id: String,
     run_id: Uuid,
     delivery_id: Uuid,
-    delivery_expires_at: DateTime<Utc>,
+    delivery_expires_at: OffsetDateTime,
     delivery_digest: Vec<u8>,
     epoch: i64,
     attempt_id: Uuid,
-    started_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    started_at: OffsetDateTime,
+    expires_at: OffsetDateTime,
     start_digest: Vec<u8>,
     start_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 struct OutboxAttemptCompletionRow {
@@ -10653,16 +11593,16 @@ struct OutboxAttemptCompletionRow {
     delivery_id: Uuid,
     epoch: i64,
     attempt_id: Uuid,
-    started_at: DateTime<Utc>,
-    attempt_expires_at: DateTime<Utc>,
+    started_at: OffsetDateTime,
+    attempt_expires_at: OffsetDateTime,
     start_digest: Vec<u8>,
     outcome_kind: String,
     retry_advice_kind: Option<String>,
     retry_delay_millis: Option<i64>,
-    completed_at: DateTime<Utc>,
+    completed_at: OffsetDateTime,
     completion_digest: Vec<u8>,
     completion_bytes: Vec<u8>,
-    created_at: DateTime<Utc>,
+    created_at: OffsetDateTime,
 }
 
 impl<'row> FromRow<'row, PgRow> for GraphDefinitionRow {
@@ -11001,6 +11941,10 @@ impl<'row> FromRow<'row, PgRow> for CheckpointRow {
             intent_digest: row.try_get("intent_digest")?,
             checkpoint_digest: row.try_get("checkpoint_digest")?,
             checkpoint_bytes: row.try_get("checkpoint_bytes")?,
+            graph_namespace: row.try_get("graph_namespace")?,
+            frame_identity_digest: row.try_get("frame_identity_digest")?,
+            frame_checkpoint_digest: row.try_get("frame_checkpoint_digest")?,
+            frame_checkpoint_head_bytes: row.try_get("frame_checkpoint_head_bytes")?,
         })
     }
 }
@@ -11365,11 +12309,11 @@ struct PreparedProjection {
     lifecycle_bytes: Vec<u8>,
     revision: String,
     status: &'static str,
-    changed_at: DateTime<Utc>,
+    changed_at: OffsetDateTime,
     wait_set_digest: Option<Digest>,
     unresolved_wait_count: i16,
-    next_timer_due_at: Option<DateTime<Utc>>,
-    next_interrupt_expiry_at: Option<DateTime<Utc>>,
+    next_timer_due_at: Option<OffsetDateTime>,
+    next_interrupt_expiry_at: Option<OffsetDateTime>,
 }
 
 struct WaitSetProjection {
@@ -11517,7 +12461,7 @@ async fn database_now(
     transaction: &mut Transaction<'_, Postgres>,
     operation: &'static str,
 ) -> Result<Timestamp, StoreError> {
-    let value = query_scalar::<_, DateTime<Utc>>("SELECT clock_timestamp()")
+    let value = query_scalar::<_, OffsetDateTime>("SELECT clock_timestamp()")
         .fetch_one(&mut **transaction)
         .await
         .map_err(|source| StoreError::database(operation, source))?;
@@ -11528,7 +12472,7 @@ async fn database_scheduler_times(
     transaction: &mut Transaction<'_, Postgres>,
     operation: &'static str,
 ) -> Result<(Timestamp, Timestamp), StoreError> {
-    let (transaction_started_at, observed_at) = query_as::<_, (DateTime<Utc>, DateTime<Utc>)>(
+    let (transaction_started_at, observed_at) = query_as::<_, (OffsetDateTime, OffsetDateTime)>(
         "SELECT transaction_timestamp(), clock_timestamp()",
     )
     .fetch_one(&mut **transaction)
@@ -11982,6 +12926,10 @@ async fn verify_wait_registration_event(
     if wait.journal() != &event.head() {
         return Err(StoreError::corrupt("wait registration event anchor"));
     }
+    Box::pin(root_graph_barriers::verify_event(transaction, &event)).await?;
+    if event.payload().kind().as_str() == "graph-frame-barrier-committed" {
+        graph_frames::verify_wait_anchor(transaction, wait, &event).await?;
+    }
     Ok(())
 }
 
@@ -12007,10 +12955,18 @@ async fn verify_current_wait_set(
         return Err(StoreError::corrupt("current durable wait set"));
     }
     let mut durable = BTreeMap::new();
+    let mut verified_origins: BTreeMap<i64, JournalHead> = BTreeMap::new();
     for row in rows {
         let sequence = row.registration_sequence;
         let wait = decode_wait_registration(&row)?;
-        verify_wait_registration_event(transaction, &wait, sequence).await?;
+        if let Some(origin) = verified_origins.get(&sequence) {
+            if wait.journal() != origin {
+                return Err(StoreError::corrupt("current durable wait origin"));
+            }
+        } else {
+            verify_wait_registration_event(transaction, &wait, sequence).await?;
+            verified_origins.insert(sequence, wait.journal().clone());
+        }
         let marker = wait.marker();
         if durable.insert(run_wait_identity(&marker), marker).is_some() {
             return Err(StoreError::corrupt("current durable wait set"));
@@ -12080,6 +13036,14 @@ async fn load_interrupt_record_from_row(
         registration.registration_sequence,
     )
     .await?;
+    verify_interrupt_record_components(transaction, registration, request).await
+}
+
+async fn verify_interrupt_record_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    registration: &WaitRegistrationRow,
+    request: Box<InterruptRequest>,
+) -> Result<InterruptRecord, StoreError> {
     let row = query_as::<_, InterruptResolutionRow>(SELECT_INTERRUPT_RESOLUTION)
         .bind(request.intent().tenant_id().as_str())
         .bind(*request.intent().run_id().as_uuid())
@@ -12131,6 +13095,14 @@ async fn load_timer_record_from_row(
         registration.registration_sequence,
     )
     .await?;
+    verify_timer_record_components(transaction, registration, timer).await
+}
+
+async fn verify_timer_record_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    registration: &WaitRegistrationRow,
+    timer: Box<DurableTimer>,
+) -> Result<DurableTimerRecord, StoreError> {
     let row = query_as::<_, TimerFiringRow>(SELECT_TIMER_FIRING)
         .bind(timer.intent().tenant_id().as_str())
         .bind(*timer.intent().run_id().as_uuid())
@@ -12222,21 +13194,11 @@ async fn verify_checkpoint_anchor(
     transaction: &mut Transaction<'_, Postgres>,
     checkpoint: &Checkpoint,
 ) -> Result<(), StoreError> {
-    let sequence = i64::try_from(checkpoint.journal_head().sequence().get())
-        .map_err(|_| StoreError::corrupt("checkpoint journal sequence"))?;
-    let row = query_as::<_, EventRow>(SELECT_EVENT_BY_SEQUENCE)
-        .bind(checkpoint.tenant_id().as_str())
-        .bind(*checkpoint.run_id().as_uuid())
-        .bind(sequence)
-        .fetch_optional(&mut **transaction)
-        .await
-        .map_err(|source| StoreError::database("checkpoint anchor verification", source))?
-        .ok_or_else(|| StoreError::corrupt("checkpoint journal anchor"))?;
-    let event = decode_event(row)?;
-    if event.head() != *checkpoint.journal_head() {
-        return Err(StoreError::corrupt("checkpoint journal anchor"));
-    }
-    Ok(())
+    Box::pin(root_graph_barriers::verify_checkpoint(
+        transaction,
+        checkpoint,
+    ))
+    .await
 }
 
 fn decode_checkpoint_lineage(
@@ -12302,6 +13264,11 @@ async fn verify_checkpoint_anchors(
         if event.head() != *checkpoint.journal_head() {
             return Err(StoreError::corrupt("checkpoint lineage anchor"));
         }
+        Box::pin(root_graph_barriers::verify_checkpoint(
+            transaction,
+            checkpoint,
+        ))
+        .await?;
     }
     Ok(())
 }
@@ -12485,8 +13452,8 @@ fn wait_set_projection(lifecycle: &RunLifecycle) -> Result<WaitSetProjection, ()
 }
 
 fn decode_scheduler_readiness(
-    scheduler_ready_at: Option<DateTime<Utc>>,
-    scheduler_not_before: Option<DateTime<Utc>>,
+    scheduler_ready_at: Option<OffsetDateTime>,
+    scheduler_not_before: Option<OffsetDateTime>,
     lifecycle: &RunLifecycle,
 ) -> Result<(Option<Timestamp>, Option<Timestamp>), StoreError> {
     let scheduler_ready_at = scheduler_ready_at.map(from_database_time).transpose()?;
@@ -12872,8 +13839,21 @@ fn encode_checkpoint(checkpoint: &Checkpoint) -> Result<Vec<u8>, StoreError> {
     Ok(bytes)
 }
 
-#[allow(clippy::too_many_lines)]
 fn decode_checkpoint(row: CheckpointRow) -> Result<Checkpoint, StoreError> {
+    if !row.graph_namespace.is_empty()
+        || row.frame_identity_digest.is_some()
+        || row.frame_checkpoint_digest.is_some()
+        || row.frame_checkpoint_head_bytes.is_some()
+    {
+        return Err(StoreError::corrupt("root checkpoint namespace binding"));
+    }
+    decode_checkpoint_components(row)
+}
+
+// Shared byte/projection checks are scope-neutral. Each caller validates its
+// complete root or frame envelope before reaching this private decoder.
+#[allow(clippy::too_many_lines)]
+fn decode_checkpoint_components(row: CheckpointRow) -> Result<Checkpoint, StoreError> {
     if row.checkpoint_bytes.is_empty() || row.checkpoint_bytes.len() > MAX_CHECKPOINT_BYTES {
         return Err(StoreError::corrupt("checkpoint byte length"));
     }
@@ -13159,10 +14139,155 @@ async fn load_tool_invocation_revision_row(
         .ok_or(StoreError::ToolInvocationNotFound)
 }
 
+// Canonical scoped activation is derived from the authenticated whole frame,
+// never from a Root checkpoint or a caller-supplied namespace alone.
+async fn verify_scoped_invocation_activation(
+    tx: &mut Transaction<'_, Postgres>,
+    activation: &NodeActivation,
+    require_active: bool,
+) -> Result<(), StoreError> {
+    let checkpoint = Box::pin(graph_frames::bound_checkpoint(
+        tx,
+        activation.tenant_id(),
+        activation.run_id(),
+        activation.graph_namespace(),
+        activation.base_checkpoint(),
+        require_active,
+    ))
+    .await?;
+    if !checkpoint
+        .activation(activation.node_id().clone())
+        .is_ok_and(|actual| actual == *activation)
+    {
+        return Err(if require_active {
+            StoreError::GraphFrameRejected
+        } else {
+            StoreError::corrupt("scoped invocation activation")
+        });
+    }
+    if require_active {
+        Box::pin(graph_frames::reject_framework_call(
+            tx,
+            &checkpoint,
+            activation.node_id(),
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ToolRevisionCheckpointVerification {
+    FullLineage,
+    DirectAnchors,
+}
+
+async fn verified_tool_revision(
+    transaction: &mut Transaction<'_, Postgres>,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    invocation_id: InvocationId,
+    revision: ToolInvocationRevision,
+) -> Result<(JournalEvent, ToolInvocation), StoreError> {
+    verified_tool_revision_with_scope(
+        transaction,
+        tenant_id,
+        run_id,
+        invocation_id,
+        revision,
+        ToolRevisionCheckpointVerification::FullLineage,
+    )
+    .await
+}
+
+async fn verified_tool_revision_with_scope(
+    transaction: &mut Transaction<'_, Postgres>,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    invocation_id: InvocationId,
+    revision: ToolInvocationRevision,
+    checkpoint_verification: ToolRevisionCheckpointVerification,
+) -> Result<(JournalEvent, ToolInvocation), StoreError> {
+    let row = query_as::<_, ToolInvocationRow>(SELECT_TOOL_INVOCATION)
+        .bind(tenant_id.as_str())
+        .bind(*run_id.as_uuid())
+        .bind(*invocation_id.as_uuid())
+        .fetch_optional(&mut **transaction)
+        .await
+        .map_err(|source| StoreError::database("exact tool intent", source))?
+        .ok_or(StoreError::ToolInvocationNotFound)?;
+    let intent = decode_tool_invocation_intent(&row)?;
+    if intent.tenant_id() != tenant_id
+        || intent.run_id() != run_id
+        || intent.invocation_id() != invocation_id
+    {
+        return Err(StoreError::corrupt("exact tool invocation scope"));
+    }
+    let current = nonnegative_tool_invocation_revision(row.current_revision)?;
+    if revision > current {
+        return Err(StoreError::ToolInvocationNotFound);
+    }
+    if matches!(
+        checkpoint_verification,
+        ToolRevisionCheckpointVerification::FullLineage
+    ) {
+        verify_tool_invocation_base_checkpoint(transaction, &intent).await?;
+    }
+    let stored =
+        load_tool_invocation_revision_row(transaction, tenant_id, run_id, invocation_id, revision)
+            .await
+            .map_err(|error| match error {
+                StoreError::ToolInvocationNotFound => {
+                    StoreError::corrupt("missing exact tool revision")
+                }
+                other => other,
+            })?;
+    let invocation = decode_tool_invocation_revision(stored, &intent)?;
+    if revision == current {
+        validate_tool_invocation_current_projection(&row, &invocation)?;
+    }
+    let mut verifier = if revision.get() == 0 {
+        ToolInvocationHistoryVerifier::new()
+    } else {
+        let previous = ToolInvocationRevision::new(revision.get() - 1)
+            .map_err(|_| StoreError::corrupt("exact tool predecessor"))?;
+        let stored = load_tool_invocation_revision_row(
+            transaction,
+            tenant_id,
+            run_id,
+            invocation_id,
+            previous,
+        )
+        .await
+        .map_err(|error| match error {
+            StoreError::ToolInvocationNotFound => {
+                StoreError::corrupt("missing exact tool predecessor")
+            }
+            other => other,
+        })?;
+        let previous = decode_tool_invocation_revision(stored, &intent)?;
+        verify_tool_invocation_anchor(transaction, &previous).await?;
+        ToolInvocationHistoryVerifier::after(previous)
+    };
+    verifier
+        .verify_next(&invocation)
+        .map_err(|_| StoreError::corrupt("exact tool transition"))?;
+    let event = verify_tool_invocation_anchor(transaction, &invocation).await?;
+    Ok((event, invocation))
+}
+
 async fn verify_tool_invocation_base_checkpoint(
     transaction: &mut Transaction<'_, Postgres>,
     intent: &ToolInvocationIntent,
 ) -> Result<(), StoreError> {
+    if !intent.activation().graph_namespace().is_root() {
+        return Box::pin(verify_scoped_invocation_activation(
+            transaction,
+            intent.activation(),
+            false,
+        ))
+        .await;
+    }
     let head = intent.activation().base_checkpoint();
     let row = query_as::<_, CheckpointRow>(SELECT_CHECKPOINT_BY_ID)
         .bind(intent.tenant_id().as_str())
@@ -13483,6 +14608,14 @@ async fn verify_model_invocation_base_checkpoint(
     transaction: &mut Transaction<'_, Postgres>,
     intent: &ModelInvocationIntent,
 ) -> Result<(), StoreError> {
+    if !intent.activation().graph_namespace().is_root() {
+        return Box::pin(verify_scoped_invocation_activation(
+            transaction,
+            intent.activation(),
+            false,
+        ))
+        .await;
+    }
     let head = intent.activation().base_checkpoint();
     let row = query_as::<_, CheckpointRow>(SELECT_CHECKPOINT_BY_ID)
         .bind(intent.tenant_id().as_str())
@@ -13563,7 +14696,7 @@ fn encode_graph_definition(graph: &CompiledGraph) -> Result<Vec<u8>, StoreError>
     Ok(bytes)
 }
 
-fn encode_artifact_ref(artifact: &ArtifactRef) -> Result<Vec<u8>, StoreError> {
+pub(crate) fn encode_artifact_ref(artifact: &ArtifactRef) -> Result<Vec<u8>, StoreError> {
     let bytes = serde_json_canonicalizer::to_vec(artifact)
         .map_err(|_| StoreError::encoding("artifact reference"))?;
     if !(2..=MAX_ARTIFACT_REF_BYTES).contains(&bytes.len()) {
@@ -13593,6 +14726,7 @@ async fn load_artifact_record(
     let parent_rows = query_scalar::<_, Uuid>(SELECT_ARTIFACT_PARENTS)
         .bind(identity.tenant_id().as_str())
         .bind(*identity.artifact_id().as_uuid())
+        .bind(i64::try_from(ArtifactParents::MAX_LEN).expect("parent limit fits i64") + 1)
         .fetch_all(&mut **transaction)
         .await
         .map_err(|source| StoreError::database("artifact parent load", source))?;
@@ -13663,6 +14797,8 @@ fn decode_artifact_row(row: ArtifactRow) -> Result<StoredArtifact, StoreError> {
 fn map_artifact_insert_error(source: sqlx_core::Error) -> StoreError {
     if has_database_constraint(&source, "artifacts_provenance_event_fk") {
         StoreError::ArtifactProvenanceNotFound
+    } else if has_database_error_code(&source, "55000") {
+        StoreError::ArtifactPublicationUnavailable
     } else {
         StoreError::database("artifact insert", source)
     }
@@ -13987,6 +15123,7 @@ async fn load_locked_agent_admission(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: &TenantId,
     run_id: RunId,
+    visibility: AgentRunVisibility,
 ) -> Result<Option<StoredAgentAdmission>, StoreError> {
     lock_agent_admission_key(transaction, tenant_id, run_id).await?;
     let run_row = query_as::<_, RunRow>(SELECT_RUN_FOR_UPDATE)
@@ -13998,6 +15135,7 @@ async fn load_locked_agent_admission(
     let Some(run_row) = run_row else {
         return Ok(None);
     };
+    visibility.verify(transaction, tenant_id, run_id).await?;
     let run = decode_run(run_row)?;
     verify_current_wait_set(transaction, &run).await?;
     let admission_row = load_agent_admission_row(transaction, tenant_id, run_id)
@@ -14120,6 +15258,7 @@ async fn load_locked_agent_submission(
     transaction: &mut Transaction<'_, Postgres>,
     tenant_id: &TenantId,
     key_digest: Digest,
+    visibility: AgentRunVisibility,
 ) -> Result<Option<StoredAgentSubmission>, StoreError> {
     lock_agent_submission_key(transaction, tenant_id, key_digest).await?;
     // The transaction-scoped key advisory lock serializes every mapping writer.
@@ -14136,7 +15275,7 @@ async fn load_locked_agent_submission(
     };
     let run_id = RunId::from_uuid(row.run_id)
         .map_err(|_| StoreError::corrupt("agent submission run identity"))?;
-    let admission = load_locked_agent_admission(transaction, tenant_id, run_id)
+    let admission = load_locked_agent_admission(transaction, tenant_id, run_id, visibility)
         .await?
         .ok_or_else(|| StoreError::corrupt("agent submission admission reference"))?;
     verify_agent_submission(&row, key_digest, admission).map(Some)
@@ -14335,7 +15474,7 @@ VALUES (
     if inserted != 1 {
         return Err(StoreError::corrupt("agent admission insert row count"));
     }
-    Ok(())
+    crate::artifact_references::record_agent_admission(transaction, admission).await
 }
 
 enum NewAgentAdmissionOutcome {
@@ -14348,6 +15487,7 @@ async fn commit_new_agent_admission(
     intent: AgentAdmissionIntent,
     append: JournalAppend,
     checkpoint_write: CheckpointWrite,
+    visibility: AgentRunVisibility,
 ) -> Result<NewAgentAdmissionOutcome, StoreError> {
     let tenant_id = intent.provenance().tenant_id().clone();
     let run_id = intent.provenance().run_id();
@@ -14363,7 +15503,7 @@ async fn commit_new_agent_admission(
         .map_err(|_| StoreError::InvalidAgentAdmissionCommit)?;
 
     if !insert_agent_pending_run(transaction, &pending).await? {
-        let stored = load_locked_agent_admission(transaction, &tenant_id, run_id)
+        let stored = load_locked_agent_admission(transaction, &tenant_id, run_id, visibility)
             .await?
             .ok_or(StoreError::AgentAdmissionConflict)?;
         validate_agent_admission_retry(&stored, admission.intent(), &append, &checkpoint_write)?;
@@ -15291,7 +16431,7 @@ fn node_attempt_status_text(status: NodeAttemptStatus) -> Result<&'static str, S
 
 fn node_attempt_retry_projection(
     completion: &NodeAttemptCompletion,
-) -> Result<(Option<&'static str>, Option<DateTime<Utc>>), StoreError> {
+) -> Result<(Option<&'static str>, Option<OffsetDateTime>), StoreError> {
     let Some(failure) = completion.outcome().failure() else {
         return Ok((None, None));
     };
@@ -15437,7 +16577,19 @@ async fn load_node_attempt_record(
         .map(Some)
 }
 
-async fn load_node_attempt_from_start_row(
+// Completion restoration participates in bounded ancestor replay. Keep both
+// completion witnesses and their full checks off every caller's inline Future.
+fn load_node_attempt_from_start_row<'a>(
+    transaction: &'a mut Transaction<'_, Postgres>,
+    start_row: NodeAttemptStartRow,
+) -> stateknot_core::BoxFuture<'a, Result<NodeAttempt, StoreError>> {
+    Box::pin(load_node_attempt_from_start_row_inner(
+        transaction,
+        start_row,
+    ))
+}
+
+async fn load_node_attempt_from_start_row_inner(
     transaction: &mut Transaction<'_, Postgres>,
     start_row: NodeAttemptStartRow,
 ) -> Result<NodeAttempt, StoreError> {
@@ -15452,6 +16604,11 @@ async fn load_node_attempt_from_start_row(
     let completion = completion_row
         .map(|row| decode_node_attempt_completion(&row, &start))
         .transpose()?;
+    let closed = Box::pin(graph_frames::closed_completion(transaction, &start)).await?;
+    if completion.is_some() && closed.is_some() {
+        return Err(StoreError::corrupt("node attempt double completion"));
+    }
+    let completion = completion.or(closed);
     NodeAttempt::restore(start, completion).map_err(|_| StoreError::corrupt("node attempt join"))
 }
 
@@ -15559,12 +16716,80 @@ async fn verify_node_attempt_anchor(
     Ok(event)
 }
 
+// Ordinary success/failure cannot finish a framework-owned graph call; only
+// its future whole return/closure transaction may release the suspended caller.
+async fn verify_node_completion_base(
+    tx: &mut Transaction<'_, Postgres>,
+    stored: &StoredRun,
+    start: &NodeAttemptStart,
+) -> Result<(), StoreError> {
+    let event = Box::pin(verify_node_attempt_start(tx, start)).await?;
+    if event.payload().kind().as_str() == root_graph_barriers::EVENT_KIND {
+        return Err(StoreError::RootGraphBarrierCompoundRequired);
+    }
+    if graph_frames::is_framework_kind(event.payload().kind().as_str()) {
+        return Err(StoreError::GraphFrameCompoundRequired);
+    }
+    let activation = start.activation();
+    if activation.graph_namespace().is_root() {
+        let checkpoint =
+            load_locked_current_checkpoint(tx, stored, activation.tenant_id(), activation.run_id())
+                .await?
+                .ok_or(StoreError::StaleCheckpointHead)?;
+        if checkpoint.head() != *activation.base_checkpoint() {
+            return Err(StoreError::StaleCheckpointHead);
+        }
+        if !node_attempt_activation_is_ready(&checkpoint, activation) {
+            return Err(StoreError::InvalidNodeAttemptActivation);
+        }
+    } else {
+        let checkpoint = Box::pin(graph_frames::bound_checkpoint(
+            tx,
+            activation.tenant_id(),
+            activation.run_id(),
+            activation.graph_namespace(),
+            activation.base_checkpoint(),
+            true,
+        ))
+        .await?;
+        if checkpoint.checkpoint().head() != *activation.base_checkpoint() {
+            return Err(StoreError::StaleCheckpointHead);
+        }
+        if !checkpoint
+            .activation(activation.node_id().clone())
+            .is_ok_and(|expected| expected == *activation)
+        {
+            return Err(StoreError::InvalidNodeAttemptActivation);
+        }
+    }
+    Ok(())
+}
+
 async fn verify_node_attempt_base_checkpoint(
     transaction: &mut Transaction<'_, Postgres>,
     start: &NodeAttemptStart,
 ) -> Result<(), StoreError> {
     let activation = start.activation();
     let base = activation.base_checkpoint();
+    if !activation.graph_namespace().is_root() {
+        let checkpoint = Box::pin(graph_frames::bound_checkpoint(
+            transaction,
+            activation.tenant_id(),
+            activation.run_id(),
+            activation.graph_namespace(),
+            activation.base_checkpoint(),
+            false,
+        ))
+        .await?;
+        if checkpoint.checkpoint().head() != *base
+            || !checkpoint
+                .activation(activation.node_id().clone())
+                .is_ok_and(|expected| expected == *activation)
+        {
+            return Err(StoreError::corrupt("scoped node attempt base"));
+        }
+        return Ok(());
+    }
     let row = query_as::<_, CheckpointRow>(SELECT_CHECKPOINT_BY_ID)
         .bind(activation.tenant_id().as_str())
         .bind(*activation.run_id().as_uuid())
@@ -15584,17 +16809,58 @@ async fn verify_node_attempt(
     transaction: &mut Transaction<'_, Postgres>,
     attempt: &NodeAttempt,
 ) -> Result<JournalEvent, StoreError> {
-    let start = attempt.start();
-    let start_event = verify_node_attempt_start(transaction, start).await?;
+    verify_node_attempt_with_charges(transaction, attempt)
+        .await
+        .map(|(event, _)| event)
+}
 
+async fn verify_node_attempt_with_charges(
+    transaction: &mut Transaction<'_, Postgres>,
+    attempt: &NodeAttempt,
+) -> Result<VerifiedNodeAttempt, StoreError> {
+    let start_event = verify_node_attempt_start(transaction, attempt.start()).await?;
+    Box::pin(verify_node_attempt_after_start(
+        transaction,
+        attempt,
+        start_event,
+        None,
+    ))
+    .await
+}
+
+// A full ordinary scoped-base authentication owned by the immediately enclosing read.
+// It is private, non-Clone and never retained across a write or transaction.
+struct VerifiedOrdinaryNodeAttemptBase<'start> {
+    activation: &'start NodeActivation,
+}
+
+type VerifiedNodeAttempt = (
+    JournalEvent,
+    Option<Vec<(NodeInvocationBinding, BudgetUsage)>>,
+);
+
+async fn verify_node_attempt_after_start(
+    transaction: &mut Transaction<'_, Postgres>,
+    attempt: &NodeAttempt,
+    start_event: JournalEvent,
+    ordinary_base: Option<VerifiedOrdinaryNodeAttemptBase<'_>>,
+) -> Result<VerifiedNodeAttempt, StoreError> {
+    let start = attempt.start();
     let Some(completion) = attempt.completion() else {
-        return Ok(start_event);
+        return Ok((start_event, None));
     };
+    if graph_frames::is_framework_kind(start_event.payload().kind().as_str()) {
+        return Box::pin(graph_frames::recognize_completion(transaction, attempt))
+            .await
+            .map(|event| (event, None));
+    }
+    let (projection, charges) =
+        node_tool_charges::verified_projection(transaction, completion).await?;
     let event = verify_node_attempt_anchor(
         transaction,
         completion.journal_head(),
         start.fence(),
-        completion.digest(),
+        projection,
         "node attempt completion anchor",
     )
     .await?;
@@ -15610,10 +16876,23 @@ async fn verify_node_attempt(
         if durable_result.head() != **result {
             return Err(StoreError::corrupt("node attempt successful result"));
         }
-        verify_pending_node_result_base_checkpoint(transaction, &durable_result).await?;
+        if let Some(base) = ordinary_base {
+            // The complete durable result must name the exact activation whose
+            // full base and start anchor were authenticated in this read-only
+            // repeatable-read snapshot. Recognized framework starts never issue
+            // this proof; mutation and post-guard readers always pass None.
+            if base.activation != start.activation()
+                || durable_result.intent().activation() != start.activation()
+                || durable_result.intent().activation() != base.activation
+            {
+                return Err(StoreError::corrupt("node attempt verified result base"));
+            }
+        } else {
+            verify_pending_node_result_base_checkpoint(transaction, &durable_result).await?;
+        }
         verify_pending_node_result_bindings(transaction, &durable_result).await?;
     }
-    Ok(event)
+    Ok((event, charges))
 }
 
 // Ownership points to an immutable start, never to a result that may itself
@@ -15623,15 +16902,44 @@ async fn verify_node_attempt_start(
     transaction: &mut Transaction<'_, Postgres>,
     start: &NodeAttemptStart,
 ) -> Result<JournalEvent, StoreError> {
-    verify_node_attempt_base_checkpoint(transaction, start).await?;
-    verify_node_attempt_anchor(
-        transaction,
-        start.journal_head(),
-        start.fence(),
-        start.digest(),
-        "node attempt start anchor",
-    )
-    .await
+    verify_node_attempt_start_with_base(transaction, start)
+        .await
+        .map(|(event, _)| event)
+}
+
+fn verify_node_attempt_start_with_base<'a, 'start: 'a>(
+    transaction: &'a mut Transaction<'_, Postgres>,
+    start: &'start NodeAttemptStart,
+) -> stateknot_core::BoxFuture<
+    'a,
+    Result<
+        (
+            JournalEvent,
+            Option<VerifiedOrdinaryNodeAttemptBase<'start>>,
+        ),
+        StoreError,
+    >,
+> {
+    Box::pin(async move {
+        if let Some(event) = Box::pin(graph_frames::recognize_start(transaction, start)).await? {
+            return Ok((event, None));
+        }
+        verify_node_attempt_base_checkpoint(transaction, start).await?;
+        let event = verify_node_attempt_anchor(
+            transaction,
+            start.journal_head(),
+            start.fence(),
+            start.digest(),
+            "node attempt start anchor",
+        )
+        .await?;
+        let ordinary_base = (!start.activation().graph_namespace().is_root()).then_some(
+            VerifiedOrdinaryNodeAttemptBase {
+                activation: start.activation(),
+            },
+        );
+        Ok((event, ordinary_base))
+    })
 }
 
 fn encode_pending_node_result(result: &PendingNodeResult) -> Result<Vec<u8>, StoreError> {
@@ -15826,9 +17134,9 @@ async fn load_locked_barrier_result_heads(
 
 fn validate_complete_barrier_result_heads(
     durable: &[PendingNodeResultHead],
-    expected: &BarrierResultHeads,
+    expected: &[PendingNodeResultHead],
 ) -> Result<(), StoreError> {
-    if durable == expected.as_slice() {
+    if durable == expected {
         return Ok(());
     }
     if durable.len() < expected.len()
@@ -15859,12 +17167,26 @@ async fn verify_barrier_consumptions(
     barrier: &CheckpointBarrier,
     successor: &Checkpoint,
 ) -> Result<(), StoreError> {
-    let base = barrier.base_checkpoint();
+    verify_barrier_consumption_parts(
+        transaction,
+        barrier.base_checkpoint(),
+        barrier.result_heads().as_slice(),
+        successor,
+    )
+    .await
+}
+
+async fn verify_barrier_consumption_parts(
+    transaction: &mut Transaction<'_, Postgres>,
+    base: &CheckpointHead,
+    heads: &[PendingNodeResultHead],
+    successor: &Checkpoint,
+) -> Result<(), StoreError> {
     let rows = load_barrier_consumption_rows(transaction, base).await?;
-    if rows.len() != barrier.result_heads().len() {
+    if rows.len() != heads.len() {
         return Err(StoreError::CheckpointBarrierCommitConflict);
     }
-    for (row, result) in rows.iter().zip(barrier.result_heads().iter()) {
+    for (row, result) in rows.iter().zip(heads.iter()) {
         let activation = result.activation();
         if row.tenant_id != base.tenant_id().as_str()
             || row.run_id != *base.run_id().as_uuid()
@@ -15906,6 +17228,7 @@ async fn verify_barrier_consumptions(
 fn pending_result_cursor_matches_base(
     cursor: &PendingNodeResultPageCursor,
     base: &CheckpointHead,
+    namespace: &GraphNamespace,
 ) -> bool {
     let snapshot = cursor.snapshot_journal_head();
     let after = cursor.after();
@@ -15915,7 +17238,7 @@ fn pending_result_cursor_matches_base(
         && snapshot.sequence() >= after.journal_head().sequence()
         && snapshot.recorded_at() >= after.journal_head().recorded_at()
         && after.activation().base_checkpoint() == base
-        && after.activation().graph_namespace().is_root()
+        && after.activation().graph_namespace() == namespace
 }
 
 fn pending_node_result_activation_is_ready(
@@ -15990,6 +17313,25 @@ async fn verify_pending_node_result_base_checkpoint(
 ) -> Result<(), StoreError> {
     let activation = result.intent().activation();
     let base = activation.base_checkpoint();
+    if !activation.graph_namespace().is_root() {
+        let checkpoint = Box::pin(graph_frames::bound_checkpoint(
+            transaction,
+            activation.tenant_id(),
+            activation.run_id(),
+            activation.graph_namespace(),
+            activation.base_checkpoint(),
+            false,
+        ))
+        .await?;
+        if checkpoint.checkpoint().head() != *base
+            || !checkpoint
+                .activation(activation.node_id().clone())
+                .is_ok_and(|expected| expected == *activation)
+        {
+            return Err(StoreError::corrupt("scoped pending result base"));
+        }
+        return Ok(());
+    }
     let row = query_as::<_, CheckpointRow>(SELECT_CHECKPOINT_BY_ID)
         .bind(activation.tenant_id().as_str())
         .bind(*activation.run_id().as_uuid())
@@ -16041,6 +17383,31 @@ async fn verify_pending_node_result(
     result: &PendingNodeResult,
 ) -> Result<JournalEvent, StoreError> {
     verify_pending_node_result_base_checkpoint(transaction, result).await?;
+    verify_pending_node_result_components(transaction, result).await
+}
+
+// The caller authenticates the complete checkpoint and exact activation first.
+// Matching the owner activation makes a second base reload unnecessary.
+async fn verify_pending_node_result_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    result: &PendingNodeResult,
+) -> Result<JournalEvent, StoreError> {
+    if let Some(event) = Box::pin(graph_frames::recognize_result(transaction, result)).await? {
+        return Ok(event);
+    }
+    Box::pin(verify_ordinary_pending_node_result_components(
+        transaction,
+        result,
+    ))
+    .await
+}
+
+// The scoped replay module independently verifies framework return owners. Its
+// normal result path must not create a fresh ancestry Replay for every edge.
+async fn verify_ordinary_pending_node_result_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    result: &PendingNodeResult,
+) -> Result<JournalEvent, StoreError> {
     let row = load_pending_node_result_row(transaction, result.intent().activation())
         .await?
         .ok_or_else(|| StoreError::corrupt("pending node result owner row"))?;
@@ -16063,13 +17430,14 @@ async fn verify_pending_node_result(
             .completion()
             .ok_or_else(|| StoreError::corrupt("pending node result attempt completion"))?;
         if attempt.start().attempt_id() != attempt_id
+            || attempt.start().activation() != result.intent().activation()
+            || attempt.start().fence() != result.fence()
             || completion.outcome().result() != Some(&result.head())
         {
             return Err(StoreError::corrupt(
                 "pending node result attempt completion",
             ));
         }
-        verify_node_attempt_base_checkpoint(transaction, attempt.start()).await?;
         verify_node_attempt_anchor(
             transaction,
             attempt.start().journal_head(),
@@ -17455,6 +18823,21 @@ async fn insert_event(
     event: &JournalEvent,
     projection_digest: Digest,
 ) -> Result<(), StoreError> {
+    // Entry binds multiple immutable components and requires its dedicated
+    // compound transaction; none of the legacy single-projection APIs may
+    // insert this reserved kind with an ordinary component projection.
+    if graph_frames::is_framework_kind(event.payload().kind().as_str()) {
+        return Err(StoreError::GraphFrameCompoundRequired);
+    }
+    insert_event_components(transaction, event, projection_digest).await
+}
+
+// Called only by the ordinary kind guard or a fully verified framework bundle.
+async fn insert_event_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    event: &JournalEvent,
+    projection_digest: Digest,
+) -> Result<(), StoreError> {
     let (source_kind, worker_attempt_id, worker_epoch, worker_write) = match event.source() {
         JournalEventSource::ControlPlane => ("control_plane", None, None, false),
         JournalEventSource::Worker { fence } => (
@@ -18051,6 +19434,20 @@ async fn load_wait_abandonment_by_id(
     let wait = decode_wait_registration(&registration)?;
     verify_wait_registration_event(transaction, &wait, registration.registration_sequence).await?;
 
+    verify_wait_abandonment_components(transaction, &registration, wait).await
+}
+
+async fn verify_wait_abandonment_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    registration: &WaitRegistrationRow,
+    wait: DurableWait,
+) -> Result<WaitAbandonment, StoreError> {
+    let tenant_id = wait.tenant_id().clone();
+    let run_id = wait.run_id();
+    let wait_id = match &wait {
+        DurableWait::Interrupt { request } => *request.marker().interrupt_id().as_uuid(),
+        DurableWait::Timer { timer } => *timer.marker().timer_id().as_uuid(),
+    };
     let row = query_as::<_, WaitAbandonmentRow>(SELECT_WAIT_ABANDONMENT_BY_ID.as_str())
         .bind(tenant_id.as_str())
         .bind(*run_id.as_uuid())
@@ -18115,9 +19512,16 @@ SELECT
 FROM stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
-  AND current_run.checkpoint_id = $4
-  AND current_run.checkpoint_superstep = $5
-  AND current_run.checkpoint_digest = $6
+  AND (
+      ($7='' AND current_run.checkpoint_id=$4 AND current_run.checkpoint_superstep=$5 AND current_run.checkpoint_digest=$6)
+      OR ($7<>'' AND EXISTS (
+          SELECT 1 FROM stateknot.graph_frame_stacks s JOIN stateknot.graph_frame_heads h USING(tenant_id,run_id)
+          WHERE s.tenant_id=current_run.tenant_id AND s.run_id=current_run.run_id
+            AND s.active_namespace=$7 AND h.graph_namespace=s.active_namespace
+            AND s.active_frame_identity_digest=h.frame_identity_digest
+            AND h.checkpoint_id=$4 AND h.superstep=$5 AND h.checkpoint_digest=$6
+      ))
+  )
   AND current_run.lease_attempt_id = $17
   AND current_run.fencing_epoch = $18
   AND current_run.lease_expires_at > clock_timestamp()
@@ -18298,6 +19702,7 @@ WHERE current_run.tenant_id = $1
     Ok(())
 }
 
+#[allow(clippy::too_many_lines)]
 async fn insert_node_attempt_start(
     transaction: &mut Transaction<'_, Postgres>,
     start: &NodeAttemptStart,
@@ -18349,9 +19754,27 @@ SELECT
 FROM stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
-  AND current_run.checkpoint_id = $3
-  AND current_run.checkpoint_superstep = $4
-  AND current_run.checkpoint_digest = $5
+  AND (
+    ($10 = '' AND current_run.checkpoint_id = $3
+      AND current_run.checkpoint_superstep = $4 AND current_run.checkpoint_digest = $5)
+    OR ($10 <> '' AND EXISTS (
+      SELECT 1 FROM stateknot.graph_frame_heads h
+      JOIN stateknot.graph_frame_stacks s USING (tenant_id,run_id)
+      WHERE h.tenant_id=$1 AND h.run_id=$2 AND h.graph_namespace=$10
+        AND s.active_namespace=$10 AND s.active_frame_identity_digest=h.frame_identity_digest
+        AND h.checkpoint_id=$3 AND h.superstep=$4 AND h.checkpoint_digest=$5
+    ))
+    OR EXISTS (
+      SELECT 1 FROM stateknot.graph_frame_caller_bindings b
+      JOIN stateknot.graph_frame_entries e USING (tenant_id,run_id,graph_namespace)
+      JOIN stateknot.graph_frame_stacks s USING (tenant_id,run_id)
+      WHERE b.tenant_id=$1 AND b.run_id=$2 AND b.caller_attempt_id=$14
+        AND b.caller_start_digest=$21 AND b.journal_sequence=$17
+        AND b.journal_event_id=$18 AND b.journal_digest=$20
+        AND e.parent_namespace=$10 AND e.parent_checkpoint_id=$3
+        AND s.active_namespace=b.graph_namespace AND s.active_frame_identity_digest=b.frame_identity_digest
+    )
+  )
   AND current_run.lease_attempt_id = $15
   AND current_run.fencing_epoch = $16
   AND current_run.lease_expires_at > clock_timestamp()
@@ -18403,6 +19826,7 @@ async fn insert_node_attempt_completion(
     transaction: &mut Transaction<'_, Postgres>,
     durable_start: &NodeAttemptStart,
     completion: &NodeAttemptCompletion,
+    charge_bytes: Option<&[u8]>,
 ) -> Result<(), StoreError> {
     let start = completion.start();
     if start != &durable_start.head() {
@@ -18464,12 +19888,13 @@ INSERT INTO stateknot.node_attempt_completions (
     retry_not_before,
     completion_digest,
     completion_bytes,
-    created_at
+    created_at,
+    tool_charges
 )
 SELECT
     $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
     $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-    $25, $26, $27, $28, $29, $30
+    $25, $26, $27, $28, $29, $30, $31
 FROM stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
@@ -18508,6 +19933,7 @@ WHERE current_run.tenant_id = $1
     .bind(completion.digest().as_bytes())
     .bind(completion_bytes)
     .bind(created_at)
+    .bind(charge_bytes)
     .execute(&mut **transaction)
     .await;
     let inserted = match result {
@@ -18705,7 +20131,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    Ok(())
+    crate::artifact_references::record_tool_result(transaction, invocation).await
 }
 
 async fn update_tool_invocation_current(
@@ -18803,9 +20229,16 @@ SELECT
 FROM stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
-  AND current_run.checkpoint_id = $4
-  AND current_run.checkpoint_superstep = $5
-  AND current_run.checkpoint_digest = $6
+  AND (
+      ($7='' AND current_run.checkpoint_id=$4 AND current_run.checkpoint_superstep=$5 AND current_run.checkpoint_digest=$6)
+      OR ($7<>'' AND EXISTS (
+          SELECT 1 FROM stateknot.graph_frame_stacks s JOIN stateknot.graph_frame_heads h USING(tenant_id,run_id)
+          WHERE s.tenant_id=current_run.tenant_id AND s.run_id=current_run.run_id
+            AND s.active_namespace=$7 AND h.graph_namespace=s.active_namespace
+            AND s.active_frame_identity_digest=h.frame_identity_digest
+            AND h.checkpoint_id=$4 AND h.superstep=$5 AND h.checkpoint_digest=$6
+      ))
+  )
   AND current_run.lease_attempt_id = $17
   AND current_run.fencing_epoch = $18
   AND current_run.lease_expires_at > clock_timestamp()
@@ -18836,7 +20269,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    Ok(())
+    crate::artifact_references::record_model_intent(transaction, intent).await
 }
 
 async fn insert_initial_model_invocation_revision(
@@ -19013,7 +20446,7 @@ WHERE current_run.tenant_id = $1
     if inserted != 1 {
         return Err(StoreError::LeaseExpired);
     }
-    Ok(())
+    crate::artifact_references::record_model_result(transaction, invocation).await
 }
 
 async fn update_model_invocation_current(
@@ -19125,9 +20558,16 @@ SELECT
 FROM stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
-  AND current_run.checkpoint_id = $3
-  AND current_run.checkpoint_superstep = $4
-  AND current_run.checkpoint_digest = $5
+  AND (
+    ($10='' AND current_run.checkpoint_id=$3 AND current_run.checkpoint_superstep=$4 AND current_run.checkpoint_digest=$5)
+    OR ($10<>'' AND EXISTS (
+      SELECT 1 FROM stateknot.graph_frame_heads AS frame
+      JOIN stateknot.graph_frame_stacks AS stack ON stack.tenant_id=frame.tenant_id AND stack.run_id=frame.run_id
+      WHERE frame.tenant_id=$1 AND frame.run_id=$2 AND frame.graph_namespace=$10
+        AND frame.checkpoint_id=$3 AND frame.superstep=$4 AND frame.checkpoint_digest=$5
+        AND stack.active_namespace=frame.graph_namespace AND stack.active_frame_identity_digest=frame.frame_identity_digest
+    ))
+  )
   AND current_run.lease_attempt_id = $16
   AND current_run.fencing_epoch = $17
   AND current_run.lease_expires_at > clock_timestamp()
@@ -19196,7 +20636,7 @@ struct PendingBindingValues {
     record_digests: Vec<Vec<u8>>,
     statuses: Vec<String>,
     journal_sequences: Vec<i64>,
-    journal_recorded_at: Vec<DateTime<Utc>>,
+    journal_recorded_at: Vec<OffsetDateTime>,
     journal_digests: Vec<Vec<u8>>,
 }
 
@@ -19327,9 +20767,16 @@ FROM UNNEST(
 CROSS JOIN stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
-  AND current_run.checkpoint_id = $3
-  AND current_run.checkpoint_superstep = $4
-  AND current_run.checkpoint_digest = $5
+  AND (
+    ($6='' AND current_run.checkpoint_id=$3 AND current_run.checkpoint_superstep=$4 AND current_run.checkpoint_digest=$5)
+    OR ($6<>'' AND EXISTS (
+      SELECT 1 FROM stateknot.graph_frame_heads AS frame
+      JOIN stateknot.graph_frame_stacks AS stack ON stack.tenant_id=frame.tenant_id AND stack.run_id=frame.run_id
+      WHERE frame.tenant_id=$1 AND frame.run_id=$2 AND frame.graph_namespace=$6
+        AND frame.checkpoint_id=$3 AND frame.superstep=$4 AND frame.checkpoint_digest=$5
+        AND stack.active_namespace=frame.graph_namespace AND stack.active_frame_identity_digest=frame.frame_identity_digest
+    ))
+  )
   AND current_run.lease_attempt_id = $20
   AND current_run.fencing_epoch = $21
   AND current_run.lease_expires_at > clock_timestamp()
@@ -19389,25 +20836,39 @@ async fn insert_barrier_consumptions(
     successor: &Checkpoint,
     source: &JournalEventSource,
 ) -> Result<(), StoreError> {
-    let base = barrier.base_checkpoint();
+    insert_barrier_consumption_parts(
+        transaction,
+        barrier.base_checkpoint(),
+        barrier.result_heads().as_slice(),
+        successor,
+        source,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn insert_barrier_consumption_parts(
+    transaction: &mut Transaction<'_, Postgres>,
+    base: &CheckpointHead,
+    heads: &[PendingNodeResultHead],
+    successor: &Checkpoint,
+    source: &JournalEventSource,
+) -> Result<(), StoreError> {
     let base_superstep =
         i64::try_from(base.superstep().get()).map_err(|_| StoreError::InvalidCheckpointBarrier)?;
     let successor_superstep = i64::try_from(successor.superstep().get())
         .map_err(|_| StoreError::encoding("checkpoint barrier successor superstep"))?;
     let successor_sequence = i64::try_from(successor.journal_head().sequence().get())
         .map_err(|_| StoreError::JournalSequenceExhausted)?;
-    let graph_namespaces = barrier
-        .result_heads()
+    let graph_namespaces = heads
         .iter()
         .map(|head| head.activation().graph_namespace().as_str().to_owned())
         .collect::<Vec<_>>();
-    let node_ids = barrier
-        .result_heads()
+    let node_ids = heads
         .iter()
         .map(|head| head.activation().node_id().as_str().to_owned())
         .collect::<Vec<_>>();
-    let result_digests = barrier
-        .result_heads()
+    let result_digests = heads
         .iter()
         .map(|head| head.digest().as_bytes().to_vec())
         .collect::<Vec<_>>();
@@ -19463,9 +20924,19 @@ JOIN stateknot.pending_node_results AS pending
 CROSS JOIN stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
-  AND current_run.checkpoint_id = $3
-  AND current_run.checkpoint_superstep = $4
-  AND current_run.checkpoint_digest = $5
+  AND (
+    (expected.graph_namespace = '' AND current_run.checkpoint_id = $3
+      AND current_run.checkpoint_superstep = $4 AND current_run.checkpoint_digest = $5)
+    OR (expected.graph_namespace <> '' AND $16::uuid IS NOT NULL AND EXISTS (
+      SELECT 1 FROM stateknot.graph_frame_heads frame
+      JOIN stateknot.graph_frame_stacks stack USING (tenant_id,run_id)
+      WHERE frame.tenant_id=$1 AND frame.run_id=$2
+        AND frame.graph_namespace=expected.graph_namespace
+        AND stack.active_namespace=frame.graph_namespace
+        AND stack.active_frame_identity_digest=frame.frame_identity_digest
+        AND frame.checkpoint_id=$3 AND frame.superstep=$4 AND frame.checkpoint_digest=$5
+    ))
+  )
   AND (
       $16::uuid IS NULL
       OR (
@@ -19518,8 +20989,8 @@ WHERE current_run.tenant_id = $1
             ));
         }
     };
-    let expected_count = u64::try_from(barrier.result_heads().len())
-        .map_err(|_| StoreError::InvalidCheckpointBarrier)?;
+    let expected_count =
+        u64::try_from(heads.len()).map_err(|_| StoreError::InvalidCheckpointBarrier)?;
     if inserted != expected_count {
         if worker_write {
             return Err(StoreError::LeaseExpired);
@@ -19535,6 +21006,23 @@ async fn insert_checkpoint(
     checkpoint: &Checkpoint,
     source: &JournalEventSource,
 ) -> Result<(), StoreError> {
+    insert_checkpoint_components(transaction, checkpoint, source, None).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn insert_checkpoint_components(
+    transaction: &mut Transaction<'_, Postgres>,
+    checkpoint: &Checkpoint,
+    source: &JournalEventSource,
+    frame: Option<&stateknot_core::GraphFrameCheckpoint>,
+) -> Result<(), StoreError> {
+    let frame_header = frame
+        .map(|frame| serde_json_canonicalizer::to_vec(&frame.head()))
+        .transpose()
+        .map_err(|_| StoreError::encoding("scoped checkpoint header"))?;
+    if frame.is_some_and(|frame| frame.checkpoint() != checkpoint) {
+        return Err(StoreError::GraphFrameConflict);
+    }
     let checkpoint_bytes = encode_checkpoint(checkpoint)?;
     let superstep = i64::try_from(checkpoint.superstep().get())
         .map_err(|_| StoreError::encoding("checkpoint superstep"))?;
@@ -19582,20 +21070,29 @@ INSERT INTO stateknot.run_checkpoints (
     state_digest,
     intent_digest,
     checkpoint_digest,
-    checkpoint_bytes
+    checkpoint_bytes,
+    graph_namespace, frame_identity_digest, frame_checkpoint_digest, frame_checkpoint_head_bytes
 )
 SELECT
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $22, $23, $24, $25
 FROM stateknot.runs AS current_run
 WHERE current_run.tenant_id = $1
   AND current_run.run_id = $2
   AND (
+    ($22 = '' AND (
       ($5::uuid IS NULL AND current_run.checkpoint_id IS NULL)
-      OR (
-          current_run.checkpoint_id = $5
+      OR (current_run.checkpoint_id = $5
           AND current_run.checkpoint_superstep = $6
-          AND current_run.checkpoint_digest = $7
+          AND current_run.checkpoint_digest = $7)
+    )) OR ($22 <> '' AND (
+      ($5::uuid IS NULL AND NOT EXISTS (
+        SELECT 1 FROM stateknot.graph_frame_heads h WHERE h.tenant_id=$1 AND h.run_id=$2 AND h.graph_namespace=$22
+      )) OR EXISTS (
+        SELECT 1 FROM stateknot.graph_frame_heads h WHERE h.tenant_id=$1 AND h.run_id=$2
+          AND h.graph_namespace=$22 AND h.frame_identity_digest=$23
+          AND h.checkpoint_id=$5 AND h.superstep=$6 AND h.checkpoint_digest=$7
       )
+    ))
   )
   AND (
       $20::uuid IS NULL
@@ -19628,6 +21125,10 @@ WHERE current_run.tenant_id = $1
     .bind(checkpoint_bytes)
     .bind(worker_attempt_id)
     .bind(worker_epoch)
+    .bind(frame.map_or("", |frame| frame.frame().namespace().as_str()))
+    .bind(frame.map(|frame| frame.frame().digest().as_bytes().to_vec()))
+    .bind(frame.map(|frame| frame.digest().as_bytes().to_vec()))
+    .bind(frame_header)
     .execute(&mut **transaction)
     .await
     .map_err(|source| StoreError::database("checkpoint insert", source))?
@@ -19717,12 +21218,62 @@ WHERE tenant_id = $1
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)]
 async fn update_run_head(
     transaction: &mut Transaction<'_, Postgres>,
     event: &JournalEvent,
     projection: Option<&PreparedProjection>,
 ) -> Result<(), StoreError> {
+    update_run_head_inner(transaction, event, projection, None).await
+}
+
+// The two fresh initial writers supply their original immutable inputs.
+// All other mutations retain the original complete source verifier.
+async fn update_initial_checkpoint_run_head(
+    transaction: &mut Transaction<'_, Postgres>,
+    event: &JournalEvent,
+    projection: Option<&PreparedProjection>,
+    checkpoint: &Checkpoint,
+    projection_digest: Digest,
+) -> Result<(), StoreError> {
+    update_run_head_inner(
+        transaction,
+        event,
+        projection,
+        Some((checkpoint, projection_digest)),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn update_run_head_inner(
+    transaction: &mut Transaction<'_, Postgres>,
+    event: &JournalEvent,
+    projection: Option<&PreparedProjection>,
+    initial: Option<(&Checkpoint, Digest)>,
+) -> Result<(), StoreError> {
+    let row = query_as::<_, RunRow>(SELECT_RUN)
+        .bind(event.tenant_id().as_str())
+        .bind(*event.run_id().as_uuid())
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(|source| StoreError::database("Root mutation source snapshot", source))?;
+    let source = decode_run(row)?;
+    if let Some((checkpoint, digest)) = initial {
+        Box::pin(root_graph_barriers::verify_initial_mutation_source(
+            transaction,
+            &source,
+            checkpoint,
+            event,
+            digest,
+        ))
+        .await?;
+    } else {
+        Box::pin(root_graph_barriers::verify_mutation_source(
+            transaction,
+            &source,
+        ))
+        .await?;
+    }
     if let Some(projection) = projection {
         Box::pin(child_runs::validate_terminal_accounting(
             transaction,
@@ -19859,6 +21410,21 @@ WHERE tenant_id = $1
         }
         return Err(StoreError::corrupt("run head row count"));
     }
+    if let Some(projection) = projection.filter(|projection| projection.status == "succeeded") {
+        let lifecycle = decode_lifecycle(&projection.lifecycle_bytes)?;
+        let result = lifecycle
+            .result()
+            .ok_or_else(|| StoreError::corrupt("successful run Artifact references"))?;
+        crate::artifact_references::record_run_succeeded(
+            transaction,
+            event.tenant_id(),
+            event.run_id(),
+            &projection.revision,
+            &projection.lifecycle_bytes,
+            result,
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -19975,14 +21541,15 @@ fn decode_digest(bytes: &[u8], record: &'static str) -> Result<Digest, StoreErro
     Ok(Digest::from_sha256(bytes))
 }
 
-fn from_database_time(value: DateTime<Utc>) -> Result<Timestamp, StoreError> {
-    Timestamp::from_unix_micros(value.timestamp_micros())
-        .map_err(|_| StoreError::corrupt("timestamp"))
+fn from_database_time(value: OffsetDateTime) -> Result<Timestamp, StoreError> {
+    let micros = i64::try_from(value.unix_timestamp_nanos().div_euclid(1_000))
+        .map_err(|_| StoreError::corrupt("timestamp"))?;
+    Timestamp::from_unix_micros(micros).map_err(|_| StoreError::corrupt("timestamp"))
 }
 
-fn to_database_time(value: Timestamp) -> Result<DateTime<Utc>, StoreError> {
-    DateTime::from_timestamp_micros(value.unix_micros())
-        .ok_or_else(|| StoreError::encoding("timestamp"))
+fn to_database_time(value: Timestamp) -> Result<OffsetDateTime, StoreError> {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(value.unix_micros()) * 1_000)
+        .map_err(|_| StoreError::encoding("timestamp"))
 }
 
 fn add_duration(value: Timestamp, duration: Duration) -> Result<Timestamp, StoreError> {

@@ -49,6 +49,7 @@ async fn postgres_worker_and_maintenance_have_independent_joined_lifecycles() {
     register_standard_child_reconciliation_event_schema(&mut schemas).unwrap();
     register_standard_child_join_event_schema(&mut schemas).unwrap();
     register_standard_run_failure_close_event_schema(&mut schemas).unwrap();
+    register_standard_agent_cancellation_event_schema(&mut schemas).unwrap();
     let maintenance = AgentMaintenanceBinding::new(
         f.store.clone(),
         schemas.build().unwrap(),
@@ -451,7 +452,8 @@ async fn postgres_worker_drop_reclaims_nested_nodes() {
     .await
     .unwrap();
     let health = worker.health();
-    until(|| health.active_nodes() == 1).await;
+    // A registered node future may still be waiting for its first poll.
+    until(|| health.active_nodes() == 1 && f.node_calls.load(Ordering::SeqCst) == 1).await;
     drop(worker);
     until(|| {
         health.status() == AgentWorkerStatus::Stopped

@@ -5,10 +5,49 @@
 
 #[path = "postgres/child_upgrade.rs"]
 mod child_upgrade;
+#[path = "postgres/frame_application_replay.rs"]
+mod frame_application_replay;
+#[path = "postgres/frame_barriers.rs"]
+mod frame_barriers;
+#[path = "postgres/frame_callers.rs"]
+mod frame_callers;
+#[path = "postgres/frame_child_topology.rs"]
+mod frame_child_topology;
+#[path = "postgres/frame_children.rs"]
+mod frame_children;
+#[path = "postgres/frame_closures.rs"]
+mod frame_closures;
+#[path = "postgres/frame_dispatch.rs"]
+mod frame_dispatch;
+#[path = "postgres/frame_entries.rs"]
+mod frame_entries;
+#[path = "postgres/frame_recovery.rs"]
+mod frame_recovery;
+#[path = "postgres/frame_retry.rs"]
+mod frame_retry;
+#[path = "postgres/frame_returns.rs"]
+mod frame_returns;
+#[path = "postgres/frame_scope.rs"]
+mod frame_scope;
+#[path = "postgres/frame_transactions.rs"]
+mod frame_transactions;
+#[path = "postgres/frame_waits.rs"]
+mod frame_waits;
+#[path = "postgres/proof_base_reuse.rs"]
+mod proof_base_reuse;
+#[path = "postgres/result_namespace_corruption.rs"]
+mod result_namespace_corruption;
+#[path = "postgres/root_barrier_upgrade.rs"]
+mod root_barrier_upgrade;
+#[path = "postgres/root_graph_barriers.rs"]
+mod root_graph_barriers;
+#[path = "postgres/schema39_interruption.rs"]
+mod schema39_interruption;
 
 use std::{
     borrow::Cow,
     collections::BTreeSet,
+    num::NonZeroU32,
     sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -28,30 +67,33 @@ use stateknot_core::{
     ArtifactProvenance, ArtifactRef, ArtifactRepresentation, AttemptId, AuthorizationReceiptId,
     BoundedJson, BudgetLimits, BudgetUsage, ByteCount, CapabilityIdentity, CapabilityName,
     CapabilityReference, Checkpoint, CheckpointBarrier, CheckpointHead, CheckpointId,
-    CheckpointState, CheckpointWrite, CompiledGraph, ContentMetadata, ContentSource, DeliveryId,
-    DestinationId, Digest, DurationMillis, EventId, Failure, FailureCategory, FailureCode,
-    FailureId, FailureMessage, FailureOrigin, GraphExecutionLimits, GraphNamespace, GraphNode,
-    GraphReducer, GraphReducerError, GraphReducerInput, GraphReducerReference, GraphReference,
-    GraphRoutes, GraphSchemaValidationError, GraphSchemaValidator, InterruptId,
-    InterruptRequestIntent, InterruptResolutionIntent, InterruptResolver, InvocationId, IssuerId,
-    JournalAppend, JournalEventIntent, JournalEventKind, JournalExpectation, JournalHead,
-    JournalPayload, JournalSequence, ModelDescriptor, ModelError, ModelErrorPhase,
+    CheckpointState, CheckpointWrite, CompiledGraph, ContentMetadata, ContentPart, ContentSource,
+    ContentTrust, DeliveryId, DestinationId, Digest, DurationMillis, EventId, Failure,
+    FailureCategory, FailureCode, FailureId, FailureMessage, FailureOrigin, GraphExecutionLimits,
+    GraphNamespace, GraphNode, GraphReducer, GraphReducerError, GraphReducerInput,
+    GraphReducerReference, GraphReference, GraphRoutes, GraphSchemaValidationError,
+    GraphSchemaValidator, Instruction, InterruptId, InterruptRequestIntent,
+    InterruptResolutionIntent, InterruptResolver, InvocationId, IssuerId, JournalAppend,
+    JournalEventIntent, JournalEventKind, JournalExpectation, JournalHead, JournalPayload,
+    JournalSequence, Message, MessageParts, ModelDescriptor, ModelError, ModelErrorPhase,
     ModelErrorProvenance, ModelInvocationIntent, ModelInvocationStatus, ModelInvocationTransition,
-    ModelRequest, ModelResponse, NodeActivation, NodeAttemptStatus, NodeControl,
-    NodeDispatchReason, NodeId, NodeInvocationBinding, NodeInvocationBindings, NodeStateChange,
-    NodeStateUpdate, OutboxDeliveryIntent, OutboxDestinationRef, PendingNodeResultHead,
-    PendingNodeResultIntent, PrincipalIdentity, QuarantineId, ReadyNodeRecoveryPlanner, ReadyNodes,
-    RecoveryNodeKind, RetentionClass, RetryAdvice, RunCancellationRequest, RunFailure, RunId,
-    RunInterruptKind, RunStatus, RunTimerKind, RunTransition, SchedulerReservationId,
-    SchedulerShardId, SchemaId, SchemaReference, Scope, ScopeSet, SecurityLabel,
-    SkillActingWindowDuration, SkillActingWindowOpenRequest, SkillActingWindowRevocationReason,
-    SkillActivationApproval, SkillActivationApprovalId, SkillActivationScope,
-    SkillActivationSource, SkillAuthorizationSubject, SubjectId, Superstep, TenantId, ThreadId,
-    TimerFiringIntent, TimerId, TimerRegistrationIntent, Timestamp, ToolArtifacts,
-    ToolAuthorizationOperation, ToolAuthorizationProvenance, ToolAuthorizationReceipt,
-    ToolDescriptor, ToolError, ToolErrorPhase, ToolErrorProvenance, ToolExternalEffect, ToolInput,
-    ToolInvocation, ToolInvocationIntent, ToolInvocationStatus, ToolInvocationTransition,
-    ToolResult, ToolResultProvenance, Version, WaitRegistrationIntent,
+    ModelOutputItem, ModelProviderReplay, ModelProviderReplayFormat, ModelRequest, ModelResponse,
+    ModelToolOutcome, ModelToolSelection, ModelTranscript, ModelTranscriptTurn, NodeActivation,
+    NodeAttemptStatus, NodeControl, NodeDispatchReason, NodeId, NodeInvocationBinding,
+    NodeInvocationBindings, NodeStateChange, NodeStateUpdate, OutboxDeliveryIntent,
+    OutboxDestinationRef, PendingNodeResultHead, PendingNodeResultIntent, PrincipalIdentity,
+    QuarantineId, ReadyNodeRecoveryPlanner, ReadyNodes, RecoveryNodeKind, RedactionState,
+    RetentionClass, RetryAdvice, RunCancellationRequest, RunFailure, RunId, RunInterruptKind,
+    RunStatus, RunTimerKind, RunTransition, SchedulerReservationId, SchedulerShardId, SchemaId,
+    SchemaReference, Scope, ScopeSet, SecurityLabel, SkillActingWindowDuration,
+    SkillActingWindowOpenRequest, SkillActingWindowRevocationReason, SkillActivationApproval,
+    SkillActivationApprovalId, SkillActivationScope, SkillActivationSource,
+    SkillAuthorizationSubject, SubjectId, Superstep, TenantId, ThreadId, TimerFiringIntent,
+    TimerId, TimerRegistrationIntent, Timestamp, ToolArtifacts, ToolAuthorizationOperation,
+    ToolAuthorizationProvenance, ToolAuthorizationReceipt, ToolDescriptor, ToolError,
+    ToolErrorPhase, ToolErrorProvenance, ToolExternalEffect, ToolInput, ToolInvocation,
+    ToolInvocationIntent, ToolInvocationStatus, ToolInvocationTransition, ToolResult,
+    ToolResultProvenance, Version, WaitRegistrationIntent,
 };
 use stateknot_store_postgres::{
     AdmissionOutcome, AgentAdmissionCommitOutcome, AgentSubmissionCommitOutcome, AppendOutcome,
@@ -416,17 +458,20 @@ async fn remove_artifact_registry(pool: &PgPool) {
 
 async fn remove_child_run_cancellation(pool: &PgPool) {
     for sql in [
+        include_str!("fixtures/revert_elapsed_graph_waits.sql"),
+        include_str!("fixtures/revert_scoped_checkpoints.sql"),
         include_str!("fixtures/revert_skill_activation_windows.sql"),
         include_str!("fixtures/revert_tool_authorization_receipts.sql"),
         include_str!("fixtures/revert_run_failure_closes.sql"),
         include_str!("fixtures/revert_agent_deadlines.sql"),
         include_str!("fixtures/revert_child_joins.sql"),
-    ]
-    .into_iter()
-    .flat_map(|sql| sql.split(';'))
-    .filter(|sql| !sql.trim().is_empty())
-    {
-        query(sql).execute(pool).await.unwrap();
+    ] {
+        // Execute the complete fixture so dollar-quoted function bodies retain
+        // their internal semicolons and the batch keeps its SQL transaction.
+        sqlx_core::raw_sql::raw_sql(sql)
+            .execute(pool)
+            .await
+            .unwrap();
     }
     query("DROP TRIGGER runs_child_cancellation_claim_guard ON stateknot.runs")
         .execute(pool)
@@ -1373,6 +1418,79 @@ async fn runtime_connection_refuses_an_unmigrated_database() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_load_preserves_postgres_microseconds_and_rejects_out_of_range_rows() {
+    let _database_test_guard = DATABASE_TEST_MUTEX.lock().await;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
+        .await
+        .unwrap();
+    let tenant_id = tenant("run-timestamps");
+    let run_id = RunId::generate();
+    let identity = provenance(tenant_id.clone(), run_id);
+    store.admit_run(identity.clone()).await.unwrap();
+
+    // PostgreSQL spells proleptic year zero as 1 BC. The fixtures use SQL
+    // text so the expected instants are independent of the Rust SQL codec.
+    for (sql_time, expected) in [
+        ("0001-01-01 00:00:00+00 BC", Timestamp::MIN),
+        (
+            "1969-12-31 23:59:59.999999+00",
+            Timestamp::from_unix_micros(-1).unwrap(),
+        ),
+        ("9999-12-31 23:59:59.999999+00", Timestamp::MAX),
+    ] {
+        let encoded = time::OffsetDateTime::from_unix_timestamp_nanos(
+            i128::from(expected.unix_micros()) * 1_000,
+        )
+        .unwrap();
+        let matches_text: bool = query_scalar("SELECT $1::timestamptz = $2::text::timestamptz")
+            .bind(encoded)
+            .bind(sql_time)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(matches_text, "{sql_time}");
+
+        let lifecycle = stateknot_core::RunLifecycle::admitted(identity.clone(), expected);
+        query(
+            "UPDATE stateknot.runs SET admitted_at = $3::text::timestamptz,
+             changed_at = $3::text::timestamptz, scheduler_ready_at = $3::text::timestamptz,
+             lifecycle_bytes = $4 WHERE tenant_id = $1 AND run_id = $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(*run_id.as_uuid())
+        .bind(sql_time)
+        .bind(serde_json_canonicalizer::to_vec(&lifecycle).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let run = store.load_run(&tenant_id, run_id).await.unwrap();
+        assert_eq!(run.lifecycle().admitted_at(), expected);
+        assert_eq!(run.lifecycle().changed_at(), expected);
+        assert_eq!(run.scheduler_ready_at(), Some(expected));
+    }
+
+    for sql_time in ["10000-01-01 00:00:00+00", "infinity"] {
+        query(
+            "UPDATE stateknot.runs SET changed_at = $3::text::timestamptz
+             WHERE tenant_id = $1 AND run_id = $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(*run_id.as_uuid())
+        .bind(sql_time)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let error = store.load_run(&tenant_id, run_id).await.unwrap_err();
+        assert_eq!(error.corrupt_record(), Some("timestamp"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::too_many_lines)]
 async fn current_migrations_upgrade_existing_v1_history_without_guessing_projection_intent() {
     let _database_test_guard = DATABASE_TEST_MUTEX.lock().await;
@@ -1430,8 +1548,10 @@ async fn current_migrations_upgrade_existing_v1_history_without_guessing_project
     let thread_id = provenance.thread_id();
     let invocation_id = provenance.invocation_id();
     let recorded_at = "2030-01-01T00:00:00.000001Z".parse::<Timestamp>().unwrap();
-    let recorded_at_db = chrono::DateTime::from_timestamp_micros(recorded_at.unix_micros())
-        .expect("fixture timestamp must fit PostgreSQL");
+    let recorded_at_db = time::OffsetDateTime::from_unix_timestamp_nanos(
+        i128::from(recorded_at.unix_micros()) * 1_000,
+    )
+    .expect("fixture timestamp must fit PostgreSQL");
     let lifecycle = stateknot_core::RunLifecycle::admitted(provenance, recorded_at);
     let lifecycle_bytes =
         serde_json_canonicalizer::to_vec(&lifecycle).expect("legacy lifecycle must canonicalize");
@@ -2342,11 +2462,45 @@ async fn migration_eight_preserves_v7_attempts_and_installs_exact_outbox_guards(
                 lease.fence().clone(),
                 741,
             ),
-            activation,
+            activation.clone(),
             node_attempt_id,
         )
         .await
         .expect("authentic v7 node attempt fixture must commit");
+    let event = EventId::generate();
+    let failure = Failure::new(
+        FailureId::generate(),
+        FailureCategory::Internal,
+        FailureCode::new("node.legacy_charge").unwrap(),
+        FailureOrigin::new("graph.integration").unwrap(),
+        FailureMessage::new("Legacy attempt recorded aggregate Tool usage.").unwrap(),
+        RetryAdvice::Never,
+    )
+    .unwrap()
+    .with_caused_by_event(event);
+    let usage = BudgetUsage::builder()
+        .tool_calls(stateknot_core::ExecutionCount::new(1))
+        .build()
+        .unwrap();
+    let failure_append = || {
+        worker_append(
+            tenant_id.clone(),
+            run_id,
+            event,
+            JournalExpectation::exact(started.event().head()),
+            lease.fence().clone(),
+            742,
+        )
+    };
+    let failed = fixture_store
+        .fail_node_attempt(
+            failure_append(),
+            &started.attempt().start().head(),
+            failure.clone(),
+            usage.clone(),
+        )
+        .await
+        .unwrap();
     fixture_store.close().await;
 
     let fixture_pool = PgPoolOptions::new()
@@ -2360,6 +2514,10 @@ async fn migration_eight_preserves_v7_attempts_and_installs_exact_outbox_guards(
         .await
         .unwrap();
     assert_eq!(legacy_version, 7);
+    assert!(query_scalar::<_, bool>(
+        "SELECT NOT EXISTS (SELECT 1 FROM information_schema.columns
+         WHERE table_schema='stateknot' AND table_name='node_attempt_completions' AND column_name='tool_charges')"
+    ).fetch_one(&fixture_pool).await.unwrap());
     let preserved_claims = query_scalar::<_, i64>(
         "SELECT count(*) FROM stateknot.run_attempt_claims \
          WHERE tenant_id = $1 AND run_id = $2 AND attempt_id = $3 \
@@ -2386,7 +2544,37 @@ async fn migration_eight_preserves_v7_attempts_and_installs_exact_outbox_guards(
         .load_node_attempt(&tenant_id, &run_id, node_attempt_id)
         .await
         .expect("pre-v8 node attempt must remain fully verifiable");
-    assert_eq!(restored.start().head(), started.attempt().start().head());
+    assert_eq!(restored.start().head(), failed.attempt().start().head());
+    let completion = restored.completion().unwrap();
+    let original = failed.attempt().completion().unwrap();
+    assert_eq!(completion.digest(), original.digest());
+    assert_eq!(completion.status(), NodeAttemptStatus::Failed);
+    assert_eq!(completion.outcome().failure().unwrap().id(), failure.id());
+    assert_eq!(completion.usage(), &usage);
+    let history = upgraded_store
+        .load_node_attempt_history_page(
+            &activation,
+            None,
+            NodeAttemptHistoryPageSize::new(1).unwrap(),
+        )
+        .await
+        .unwrap();
+    let [record] = history.records() else {
+        panic!("one legacy Node attempt required");
+    };
+    assert_eq!(record.start().head(), restored.start().head());
+    assert_eq!(record.completion().unwrap().digest(), completion.digest());
+    assert_eq!(history.tool_charges(node_attempt_id), None);
+    let retry = upgraded_store
+        .fail_node_attempt(
+            failure_append(),
+            &started.attempt().start().head(),
+            failure,
+            usage,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(retry, NodeAttemptCommitOutcome::Idempotent { .. }));
 
     let verification_pool = PgPoolOptions::new()
         .max_connections(1)
@@ -2449,8 +2637,8 @@ async fn migration_eight_preserves_v7_attempts_and_installs_exact_outbox_guards(
                 tenant_id.clone(),
                 run_id,
                 event_id,
-                JournalExpectation::exact(started.event().head()),
-                742,
+                JournalExpectation::exact(failed.event().head()),
+                743,
             ),
             RunProjection::unchanged(),
             vec![outbox_intent(
@@ -2873,6 +3061,65 @@ fn database_url_with_name(database_url: &str, database_name: &str) -> String {
     format!("{prefix}/{database_name}{query}")
 }
 
+// Call after closing all pools on a database created by this test.
+async fn drop_isolated_test_database(admin: &PgPool, name: &str) {
+    assert!(!name.is_empty() && name.len() <= 63);
+    assert!(
+        name.bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    );
+    // Pool close completes the frontend shutdown, not an acknowledgement that
+    // every PostgreSQL backend has exited. Observe this task's unique database
+    // from the separate admin database; each probe is a fresh autocommit read.
+    let cleanup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let mut cleanup_phase = "activity probe";
+    let mut last_sessions = Vec::<(i32, String, String)>::new();
+    let mut last_drop_error = None;
+    tokio::time::timeout_at(cleanup_deadline, async {
+        loop {
+            cleanup_phase = "activity probe";
+            last_sessions = query_as::<_, (i32, String, String)>(
+                "SELECT pid,COALESCE(state,''),COALESCE(backend_start::text,'') FROM pg_stat_activity WHERE datname=$1 ORDER BY pid",
+            )
+            .bind(name)
+            .fetch_all(admin)
+            .await
+            .unwrap_or_else(|error| {
+                panic!("owned database cleanup activity read failed for {name}: {error:?}")
+            });
+            if last_sessions.is_empty() {
+                cleanup_phase = "DROP DATABASE";
+                match query(&format!("DROP DATABASE {name}")).execute(admin).await {
+                    Ok(_) => break,
+                    Err(error)
+                        if error
+                            .as_database_error()
+                            .and_then(sqlx_core::error::DatabaseError::code)
+                            .as_deref()
+                            == Some("55006") =>
+                    {
+                        // Activity visibility can precede the backend's final
+                        // database-detach boundary. Only this explicit refusal
+                        // is known not to have dropped the database.
+                        last_drop_error = Some(error);
+                    }
+                    Err(error) => panic!(
+                        "non-retryable owned database DROP failure for {name}: {error:?}; last sessions(pid,state,backend_start)={last_sessions:?}; previous 55006={last_drop_error:?}"
+                    ),
+                }
+            }
+            cleanup_phase = "waiting for backend exit";
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|error| {
+        panic!(
+            "owned database cleanup deadline for {name} during {cleanup_phase}: {error:?}; last sessions(pid,state,backend_start)={last_sessions:?}; last 55006={last_drop_error:?}; no forced cleanup or unknown DROP replay"
+        )
+    });
+}
+
 fn provenance(tenant_id: TenantId, run_id: RunId) -> AgentResultProvenance {
     let owner = PrincipalIdentity::new(
         "https://issuer.example.com/stateknot"
@@ -2948,6 +3195,313 @@ fn artifact_registration(
     )
     .unwrap();
     ArtifactRegistration::new(Digest::sha256(key_material), artifact, locator)
+}
+
+fn text_artifact(
+    tenant_id: TenantId,
+    run_id: RunId,
+    event_id: EventId,
+    producer: &CapabilityIdentity,
+    trust: ContentTrust,
+) -> ArtifactRef {
+    ArtifactRef::new(
+        ArtifactIdentity::new(tenant_id, ArtifactId::generate()),
+        ArtifactPresentation::new(ArtifactName::new("reference.txt").unwrap(), None),
+        ArtifactRepresentation::new(
+            "text/plain".parse().unwrap(),
+            ArtifactModality::Text,
+            ByteCount::ZERO,
+            Digest::sha256([]),
+            None,
+        )
+        .unwrap(),
+        ContentMetadata::new(
+            ContentSource::Artifact,
+            trust,
+            SecurityLabel::new("external/artifact-reference").unwrap(),
+            RedactionState::NotApplied,
+        ),
+        RetentionClass::new("standard").unwrap(),
+        ArtifactProvenance::new(
+            producer.owner().clone(),
+            Some(producer.capability().clone()),
+            run_id,
+            event_id,
+        ),
+        ArtifactParents::empty(),
+    )
+    .unwrap()
+}
+
+async fn artifact_reference_test_pool() -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn assert_artifact_references(
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    owner: (&str, Uuid, u64, Digest),
+    artifacts: &[&ArtifactRef],
+) {
+    let (kind, owner_id, revision, owner_digest) = owner;
+    let revision = revision.to_string();
+    let (pin_count, digest): (i64, Vec<u8>) = query_as(
+        "SELECT pin_count::bigint,owner_digest FROM stateknot.artifact_reference_owners
+         WHERE tenant_id=$1 AND run_id=$2 AND owner_kind=$3 AND owner_id=$4
+           AND owner_revision=$5::text::numeric",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(kind)
+    .bind(owner_id)
+    .bind(&revision)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(pin_count, i64::try_from(artifacts.len()).unwrap());
+    assert_eq!(digest.as_slice(), owner_digest.as_bytes());
+    let actual: Vec<(String, Uuid, Vec<u8>)> = query_as(
+        "SELECT target_tenant_id,artifact_id,reference_digest FROM stateknot.artifact_reference_pins
+         WHERE tenant_id=$1 AND run_id=$2 AND owner_kind=$3 AND owner_id=$4
+           AND owner_revision=$5::text::numeric
+         ORDER BY target_tenant_id COLLATE \"C\",artifact_id,reference_digest",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(kind)
+    .bind(owner_id)
+    .bind(&revision)
+    .fetch_all(db)
+    .await
+    .unwrap();
+    let mut expected: Vec<_> = artifacts
+        .iter()
+        .map(|artifact| {
+            let identity = artifact.identity();
+            let digest = Digest::sha256(serde_json_canonicalizer::to_vec(artifact).unwrap());
+            (
+                identity.tenant_id().as_str().to_owned(),
+                *identity.artifact_id().as_uuid(),
+                digest.as_bytes().to_vec(),
+            )
+        })
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+async fn remove_artifact_reference_receipts(
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    expected_owners: u64,
+    expected_pins: u64,
+) {
+    // Model the populated pre-receipt schema using only a synthetic Run's derived records.
+    let mut transaction = db.begin().await.unwrap();
+    let pins =
+        query("DELETE FROM stateknot.artifact_reference_pins WHERE tenant_id=$1 AND run_id=$2")
+            .bind(tenant.as_str())
+            .bind(*run.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+    let owners =
+        query("DELETE FROM stateknot.artifact_reference_owners WHERE tenant_id=$1 AND run_id=$2")
+            .bind(tenant.as_str())
+            .bind(*run.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+    assert_eq!(pins.rows_affected(), expected_pins);
+    assert_eq!(owners.rows_affected(), expected_owners);
+    transaction.commit().await.unwrap();
+}
+
+async fn rebuild_artifact_reference_receipts(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    expected_owners: u64,
+    expected_pins: u64,
+) {
+    remove_artifact_reference_receipts(db, tenant, run, expected_owners, expected_pins).await;
+    let page = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        page.processed_owners(),
+        usize::try_from(expected_owners).unwrap()
+    );
+    assert!(page.next_cursor().is_none());
+}
+
+async fn assert_reference_backfill_rolls_back_on_corrupt_model_result(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+) {
+    let original: Vec<u8> = query_scalar(
+        "UPDATE stateknot.model_invocation_revisions
+         SET record_bytes=record_bytes || convert_to(' ', 'UTF8')
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'
+         RETURNING substring(record_bytes FROM 1 FOR octet_length(record_bytes) - 1)",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let failed = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await;
+    let restored = query(
+        "UPDATE stateknot.model_invocation_revisions SET record_bytes=$3
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(original)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(restored.rows_affected(), 1);
+    assert!(matches!(failed, Err(StoreError::CorruptData { .. })));
+    assert_no_backfilled_artifact_references(db, tenant, run).await;
+
+    // These two metadata values satisfy the SQL shape checks together. The
+    // unchanged canonical record still describes a committed Model response.
+    let (invocation, revision): (Uuid, i64) = query_as(
+        "UPDATE stateknot.model_invocation_revisions
+         SET status='failed', transition_kind='record_error'
+         WHERE tenant_id=$1 AND run_id=$2 AND status='committed'
+         RETURNING invocation_id, revision",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let hidden_result = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::new(16).unwrap())
+        .await;
+    let restored = query(
+        "UPDATE stateknot.model_invocation_revisions
+         SET status='committed', transition_kind='record_response'
+         WHERE tenant_id=$1 AND run_id=$2 AND invocation_id=$3 AND revision=$4",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .bind(invocation)
+    .bind(revision)
+    .execute(db)
+    .await
+    .unwrap();
+    assert_eq!(restored.rows_affected(), 1);
+    assert!(matches!(hidden_result, Err(StoreError::CorruptData { .. })));
+    assert_no_backfilled_artifact_references(db, tenant, run).await;
+}
+
+async fn assert_no_backfilled_artifact_references(db: &PgPool, tenant: &TenantId, run: RunId) {
+    let counts: (i64, i64) = query_as(
+        "SELECT (SELECT count(*) FROM stateknot.artifact_reference_owners
+                 WHERE tenant_id=$1 AND run_id=$2),
+                (SELECT count(*) FROM stateknot.artifact_reference_pins
+                 WHERE tenant_id=$1 AND run_id=$2)",
+    )
+    .bind(tenant.as_str())
+    .bind(*run.as_uuid())
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(
+        counts,
+        (0, 0),
+        "the page must roll back its earlier valid Model intent"
+    );
+}
+
+async fn assert_model_reference_backfill_pagination(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant_id: &TenantId,
+    run_id: RunId,
+    other_run: RunId,
+) {
+    remove_artifact_reference_receipts(db, tenant_id, run_id, 2, 5).await;
+    Box::pin(
+        assert_reference_backfill_rolls_back_on_corrupt_model_result(store, db, tenant_id, run_id),
+    )
+    .await;
+
+    assert!(matches!(
+        store
+            .backfill_artifact_reference_receipts(
+                tenant_id,
+                run_id,
+                None,
+                NonZeroU32::new(17).unwrap(),
+            )
+            .await,
+        Err(StoreError::InvalidArtifactReferenceBackfillPageSize)
+    ));
+
+    let first = store
+        .backfill_artifact_reference_receipts(tenant_id, run_id, None, NonZeroU32::MIN)
+        .await
+        .unwrap();
+    assert_eq!(first.processed_owners(), 1);
+    let persisted_cursor = serde_json::to_vec(first.next_cursor().unwrap()).unwrap();
+    let cursor = serde_json::from_slice(&persisted_cursor).unwrap();
+    let other_tenant = tenant("model-backfill-wrong-tenant");
+    for (foreign_tenant, foreign_run) in [(&other_tenant, run_id), (tenant_id, other_run)] {
+        assert!(matches!(
+            store
+                .backfill_artifact_reference_receipts(
+                    foreign_tenant,
+                    foreign_run,
+                    Some(&cursor),
+                    NonZeroU32::MIN,
+                )
+                .await,
+            Err(StoreError::InvalidArtifactReferenceBackfillCursor)
+        ));
+    }
+
+    let retry = store
+        .backfill_artifact_reference_receipts(tenant_id, run_id, None, NonZeroU32::MIN)
+        .await
+        .unwrap();
+    assert_eq!(retry.processed_owners(), 1);
+    assert_eq!(
+        serde_json::to_vec(retry.next_cursor().unwrap()).unwrap(),
+        persisted_cursor
+    );
+
+    let mut processed = first.processed_owners();
+    let mut next_cursor = Some(cursor);
+    for _ in 0..16 {
+        let Some(cursor) = next_cursor else {
+            break;
+        };
+        let page = store
+            .backfill_artifact_reference_receipts(tenant_id, run_id, Some(&cursor), NonZeroU32::MIN)
+            .await
+            .unwrap();
+        assert!(page.processed_owners() <= 1);
+        processed += page.processed_owners();
+        next_cursor = page.next_cursor().cloned();
+    }
+    assert!(next_cursor.is_none());
+    assert_eq!(processed, 2);
 }
 
 fn scheduler_shard(prefix: &str) -> SchedulerShardId {
@@ -3363,7 +3917,14 @@ fn agent_admission_fixture(
     tenant_id: TenantId,
     run_id: RunId,
 ) -> (AgentAdmissionIntent, JournalAppend, CheckpointWrite) {
-    let descriptor = agent_fixture_definition();
+    agent_admission_fixture_with_descriptor(tenant_id, run_id, agent_fixture_definition())
+}
+
+fn agent_admission_fixture_with_descriptor(
+    tenant_id: TenantId,
+    run_id: RunId,
+    descriptor: AgentDescriptor,
+) -> (AgentAdmissionIntent, JournalAppend, CheckpointWrite) {
     let provenance = AgentResultProvenance::for_agent(
         tenant_id.clone(),
         run_id,
@@ -3696,6 +4257,14 @@ fn tool_invocation_intent_for_activation(
 }
 
 fn tool_result(intent: &ToolInvocationIntent, attempt_id: AttemptId) -> ToolResult {
+    tool_result_with_artifacts(intent, attempt_id, ToolArtifacts::empty())
+}
+
+fn tool_result_with_artifacts(
+    intent: &ToolInvocationIntent,
+    attempt_id: AttemptId,
+    artifacts: ToolArtifacts,
+) -> ToolResult {
     ToolResult::new(
         ToolResultProvenance::new(
             intent.invocation_id(),
@@ -3708,7 +4277,7 @@ fn tool_result(intent: &ToolInvocationIntent, attempt_id: AttemptId) -> ToolResu
             "transaction_id": "txn-integration"
         }))
         .unwrap(),
-        ToolArtifacts::empty(),
+        artifacts,
     )
 }
 
@@ -3748,6 +4317,75 @@ fn model_request() -> ModelRequest {
     ))
     .unwrap();
     serde_json::from_value(fixture["requests"]["valid"][0].clone()).unwrap()
+}
+
+fn model_request_with_references(
+    prior_tool: &ToolInvocationIntent,
+    [instruction, message, prior_model, prior_result, opaque]: [&ArtifactRef; 5],
+) -> ModelRequest {
+    let base = model_request();
+    let template = &base.instructions()[0];
+    let instruction = Instruction::new(
+        template.identity().clone(),
+        instruction.clone().into(),
+        template.provenance().clone(),
+    )
+    .unwrap();
+    let messages: serde_json::Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-message-v1.json"
+    ))
+    .unwrap();
+    let template: Message =
+        serde_json::from_value(messages["messages"]["valid"][0].clone()).unwrap();
+    let part = ContentPart::from(message.clone());
+    let message = Message::new(
+        template.message_id(),
+        template.role(),
+        MessageParts::try_new([part.clone(), part]).unwrap(),
+        template.provenance().clone(),
+    )
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-model-response-v1.json"
+    ))
+    .unwrap();
+    let mut response = fixture["responses"]["valid"][1].clone();
+    response["provenance"]["model"] =
+        serde_json::to_value(model_descriptor().metadata().identity()).unwrap();
+    response["output"][0] =
+        json!(ModelOutputItem::content(ContentPart::from(prior_model.clone())).unwrap());
+    let response: ModelResponse = serde_json::from_value(response).unwrap();
+    let call_id = response
+        .tool_calls()
+        .next()
+        .unwrap()
+        .provider_call_id()
+        .unwrap()
+        .clone();
+    let replay = ModelProviderReplay::new(
+        ModelProviderReplayFormat::new("stateknot.test.references.v1").unwrap(),
+        BoundedJson::try_from_value(json!([{"artifact_shaped_opaque_json": opaque}])).unwrap(),
+    )
+    .unwrap();
+    let result = tool_result_with_artifacts(
+        prior_tool,
+        AttemptId::generate(),
+        ToolArtifacts::try_new([prior_result.clone()]).unwrap(),
+    );
+    let turn = ModelTranscriptTurn::new(
+        response.with_provider_replay(replay).unwrap(),
+        [ModelToolOutcome::succeeded(call_id, result)],
+    )
+    .unwrap();
+    ModelRequest::builder(base.limits().clone())
+        .instruction(instruction)
+        .message(message)
+        .transcript(ModelTranscript::try_new([turn]).unwrap())
+        .tool(prior_tool.descriptor().clone())
+        .tool_selection(ModelToolSelection::Auto {})
+        .max_tool_calls_per_response(stateknot_core::ExecutionCount::new(1))
+        .build()
+        .unwrap()
 }
 
 fn model_invocation_intent(
@@ -3881,6 +4519,50 @@ async fn commit_ready_results(
         result_heads.push(committed.result().head());
     }
     (result_heads, journal_head)
+}
+
+async fn commit_tool_for_activation(
+    store: &PostgresStore,
+    activation: &NodeActivation,
+    fence: &stateknot_core::RunFence,
+    previous: JournalHead,
+    index: u64,
+) -> ToolInvocationCommitOutcome {
+    let intent =
+        tool_invocation_intent_for_activation(activation.clone(), InvocationId::generate());
+    let append = |head, event_index| {
+        worker_append(
+            activation.tenant_id().clone(),
+            activation.run_id(),
+            EventId::generate(),
+            JournalExpectation::exact(head),
+            fence.clone(),
+            event_index,
+        )
+    };
+    let prepared = store
+        .prepare_tool_invocation(append(previous, index), intent.clone())
+        .await
+        .unwrap();
+    let attempt_id = AttemptId::generate();
+    let executing = store
+        .advance_tool_invocation(
+            append(prepared.event().head(), index + 1),
+            &prepared.invocation().head(),
+            ToolInvocationTransition::StartAttempt { attempt_id },
+        )
+        .await
+        .unwrap();
+    store
+        .advance_tool_invocation(
+            append(executing.event().head(), index + 2),
+            &executing.invocation().head(),
+            ToolInvocationTransition::RecordResult {
+                result: tool_result(&intent, attempt_id),
+            },
+        )
+        .await
+        .unwrap()
 }
 
 async fn prepare_tool_invocation_fixture(
@@ -5832,6 +6514,19 @@ async fn node_attempt_failure_is_atomic_idempotent_and_blocks_unsafe_retry() {
         NodeAttemptStatus::Failed
     );
 
+    let history = store
+        .load_node_attempt_history_page(
+            &activation,
+            None,
+            NodeAttemptHistoryPageSize::new(1).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        history.tool_charges(started.attempt().start().attempt_id()),
+        None
+    );
+
     assert!(matches!(
         store
             .start_node_attempt(
@@ -5854,7 +6549,230 @@ async fn node_attempt_failure_is_atomic_idempotent_and_blocks_unsafe_retry() {
         .await
         .unwrap();
     assert_eq!(journal.events().len(), 3);
+    Box::pin(verify_failure_tool_charges(&store)).await;
     store.close().await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn verify_failure_tool_charges(store: &PostgresStore) {
+    use stateknot_core::{ExecutionCount, KnownCosts, Money, ToolInvocationState, ToolRisk};
+
+    let tenant = tenant("node-failure-tool-charges");
+    let run = RunId::generate();
+    let initial = Box::pin(start_run_with_checkpoint(store, &tenant, run, 1_320)).await;
+    let fence = store
+        .claim_lease(&tenant, run, AttemptId::generate())
+        .await
+        .unwrap()
+        .lease()
+        .fence()
+        .clone();
+    let activation = pending_activation(initial.checkpoint(), b"two exact tool charges");
+    let append = |head, event, index| {
+        worker_append(
+            tenant.clone(),
+            run,
+            event,
+            JournalExpectation::exact(head),
+            fence.clone(),
+            index,
+        )
+    };
+    let started = store
+        .start_node_attempt(
+            append(initial.event().head(), EventId::generate(), 1_321),
+            activation.clone(),
+            AttemptId::generate(),
+        )
+        .await
+        .unwrap();
+    let start = started.attempt().start().head();
+    let mut head = started.event().head();
+    let mut charges = Vec::new();
+    for index in [1_322, 1_325] {
+        let committed = commit_tool_for_activation(store, &activation, &fence, head, index).await;
+        head = committed.event().head();
+        let tool = committed.invocation();
+        let ToolInvocationState::Committed { result } = tool.state() else {
+            panic!("terminal Tool revision required");
+        };
+        let usage = BudgetUsage::builder()
+            .tool_calls(ExecutionCount::new(1))
+            .write_calls(ExecutionCount::new(u64::from(
+                tool.intent().descriptor().semantics().risk() != ToolRisk::ReadOnly,
+            )))
+            .input_bytes(ByteCount::new(
+                tool.intent().input().value().stats().compact_bytes() as u64,
+            ))
+            .output_bytes(ByteCount::new(
+                result.output().stats().compact_bytes() as u64
+            ))
+            .artifact_bytes(result.artifacts().total_bytes())
+            .known_costs(KnownCosts::try_new([Money::new("USD".parse().unwrap(), index)]).unwrap())
+            .build()
+            .unwrap();
+        charges.push((NodeInvocationBinding::from_tool(tool).unwrap(), usage));
+    }
+    let total = charges[0].1.checked_accumulate(&charges[1].1).unwrap();
+    let failed_event = EventId::generate();
+    let failure_for = |id| {
+        Failure::new(
+            FailureId::generate(),
+            FailureCategory::DependencyUnavailable,
+            FailureCode::new("node.retry_tool_charge").unwrap(),
+            FailureOrigin::new("graph.integration").unwrap(),
+            FailureMessage::new("Tool reconciliation is pending.").unwrap(),
+            RetryAdvice::SafeAfter {
+                delay: DurationMillis::ZERO,
+            },
+        )
+        .unwrap()
+        .with_caused_by_event(id)
+    };
+    let failure = failure_for(failed_event);
+    let failed_append = || append(head.clone(), failed_event, 1_328);
+    let mut duplicate = charges.clone();
+    duplicate[1].0 = duplicate[0].0.clone();
+    assert!(
+        store
+            .fail_node_attempt_with_tool_charges(
+                failed_append(),
+                &start,
+                failure.clone(),
+                total.clone(),
+                &duplicate
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        store
+            .load_run(&tenant, run)
+            .await
+            .unwrap()
+            .journal_head()
+            .unwrap(),
+        &head
+    );
+    let committed = store
+        .fail_node_attempt_with_tool_charges(
+            failed_append(),
+            &start,
+            failure.clone(),
+            total.clone(),
+            &charges,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        committed,
+        NodeAttemptCommitOutcome::Committed { .. }
+    ));
+    let db = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
+        .await
+        .unwrap();
+    for rewrite in ["NULL", "convert_to('[]', 'UTF8')"] {
+        let error = query(&format!(
+            "UPDATE stateknot.node_attempt_completions SET tool_charges={rewrite}
+            WHERE tenant_id=$1 AND run_id=$2 AND attempt_id=$3"
+        ))
+        .bind(tenant.as_str())
+        .bind(*run.as_uuid())
+        .bind(*start.attempt_id().as_uuid())
+        .execute(&db)
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("node_attempt_failure_projection_fk")
+        );
+    }
+    db.close().await;
+    charges.reverse();
+    let retry = store
+        .fail_node_attempt_with_tool_charges(
+            failed_append(),
+            &start,
+            failure.clone(),
+            total.clone(),
+            &charges,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(retry, NodeAttemptCommitOutcome::Idempotent { .. }));
+    let mut altered = charges.clone();
+    altered[0].1 = charges[1].1.clone();
+    altered[1].1 = charges[0].1.clone();
+    assert!(
+        store
+            .fail_node_attempt_with_tool_charges(
+                failed_append(),
+                &start,
+                failure.clone(),
+                total.clone(),
+                &altered
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .fail_node_attempt(failed_append(), &start, failure, total)
+            .await
+            .is_err()
+    );
+
+    let next = store
+        .start_node_attempt(
+            append(committed.event().head(), EventId::generate(), 1_329),
+            activation.clone(),
+            AttemptId::generate(),
+        )
+        .await
+        .unwrap();
+    let next_failure = EventId::generate();
+    assert!(
+        store
+            .fail_node_attempt_with_tool_charges(
+                append(next.event().head(), next_failure, 1_330),
+                &next.attempt().start().head(),
+                failure_for(next_failure),
+                charges[0].1.clone(),
+                &charges[..1],
+            )
+            .await
+            .is_err()
+    );
+    let history = store
+        .load_node_attempt_history_page(
+            &activation,
+            None,
+            NodeAttemptHistoryPageSize::new(2).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(history.records().len(), 2);
+    assert!(history.records()[1].completion().is_none());
+    assert_eq!(
+        history.tool_charges(next.attempt().start().attempt_id()),
+        None
+    );
+    charges.sort_by_key(|(binding, _)| binding.invocation_id());
+    assert_eq!(
+        history.tool_charges(start.attempt_id()),
+        Some(charges.as_slice())
+    );
+    assert_eq!(
+        store
+            .load_run(&tenant, run)
+            .await
+            .unwrap()
+            .journal_head()
+            .unwrap(),
+        &next.event().head()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -8298,60 +9216,15 @@ async fn pending_node_result_recovery_batches_large_binding_sets() {
     let mut bindings = Vec::new();
 
     for _ in 0..5 {
-        let intent =
-            tool_invocation_intent_for_activation(activation.clone(), InvocationId::generate());
-        let prepared = store
-            .prepare_tool_invocation(
-                worker_append(
-                    tenant_id.clone(),
-                    run_id,
-                    EventId::generate(),
-                    JournalExpectation::exact(journal_head),
-                    lease.fence().clone(),
-                    event_index,
-                ),
-                intent.clone(),
-            )
-            .await
-            .unwrap();
-        event_index += 1;
-        let attempt = AttemptId::generate();
-        let executing = store
-            .advance_tool_invocation(
-                worker_append(
-                    tenant_id.clone(),
-                    run_id,
-                    EventId::generate(),
-                    JournalExpectation::exact(prepared.event().head()),
-                    lease.fence().clone(),
-                    event_index,
-                ),
-                &prepared.invocation().head(),
-                ToolInvocationTransition::StartAttempt {
-                    attempt_id: attempt,
-                },
-            )
-            .await
-            .unwrap();
-        event_index += 1;
-        let committed = store
-            .advance_tool_invocation(
-                worker_append(
-                    tenant_id.clone(),
-                    run_id,
-                    EventId::generate(),
-                    JournalExpectation::exact(executing.event().head()),
-                    lease.fence().clone(),
-                    event_index,
-                ),
-                &executing.invocation().head(),
-                ToolInvocationTransition::RecordResult {
-                    result: tool_result(&intent, attempt),
-                },
-            )
-            .await
-            .unwrap();
-        event_index += 1;
+        let committed = commit_tool_for_activation(
+            &store,
+            &activation,
+            lease.fence(),
+            journal_head,
+            event_index,
+        )
+        .await;
+        event_index += 3;
         journal_head = committed.event().head();
         bindings.push(NodeInvocationBinding::from_tool(committed.invocation()).unwrap());
     }
@@ -10322,6 +11195,22 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
     ));
 
     let result_event_id = EventId::generate();
+    let artifact = text_artifact(
+        tenant_id.clone(),
+        run_id,
+        executing.event().event_id(),
+        intent.descriptor().metadata().identity(),
+        ContentTrust::Untrusted,
+    );
+    assert!(matches!(
+        store.load_artifact(artifact.identity()).await,
+        Err(StoreError::ArtifactNotFound)
+    ));
+    let result = tool_result_with_artifacts(
+        &intent,
+        physical_attempt,
+        ToolArtifacts::try_new([artifact.clone()]).unwrap(),
+    );
     let result_append = || {
         worker_append(
             tenant_id.clone(),
@@ -10337,7 +11226,7 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
             result_append(),
             &executing.invocation().head(),
             ToolInvocationTransition::RecordResult {
-                result: tool_result(&intent, physical_attempt),
+                result: result.clone(),
             },
         )
         .await
@@ -10352,9 +11241,7 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         .advance_tool_invocation(
             result_append(),
             &executing.invocation().head(),
-            ToolInvocationTransition::RecordResult {
-                result: tool_result(&intent, physical_attempt),
-            },
+            ToolInvocationTransition::RecordResult { result },
         )
         .await
         .expect("lost result acknowledgement must converge");
@@ -10362,6 +11249,25 @@ async fn tool_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         result_retry,
         ToolInvocationCommitOutcome::Idempotent { .. }
     ));
+    let db = artifact_reference_test_pool().await;
+    Box::pin(rebuild_artifact_reference_receipts(
+        &store, &db, &tenant_id, run_id, 1, 1,
+    ))
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "tool_result",
+            *invocation_id.as_uuid(),
+            committed.invocation().revision().get(),
+            committed.invocation().digest(),
+        ),
+        &[&artifact],
+    )
+    .await;
+    db.close().await;
 
     let mut cursor = None;
     let mut statuses = Vec::new();
@@ -10872,7 +11778,54 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         .clone();
 
     let invocation_id = InvocationId::generate();
-    let intent = model_invocation_intent(checkpoint.checkpoint(), invocation_id);
+    let model = model_descriptor();
+    let model_artifact = |tenant_id, trust| {
+        text_artifact(
+            tenant_id,
+            run_id,
+            checkpoint.event().event_id(),
+            model.metadata().identity(),
+            trust,
+        )
+    };
+    let instruction = model_artifact(tenant_id.clone(), ContentTrust::ApplicationControlled);
+    let artifact_id = instruction.identity().artifact_id();
+    store
+        .register_artifact(ArtifactRegistration::new(
+            Digest::sha256(artifact_id.as_uuid().as_bytes()),
+            instruction.clone(),
+            ArtifactStorageLocator::new(
+                "integration-artifacts-v1",
+                format!("objects/{artifact_id}"),
+                Some("version-1".to_owned()),
+                None,
+            )
+            .unwrap(),
+        ))
+        .await
+        .unwrap();
+    let foreign = model_artifact(tenant("model-external-reference"), ContentTrust::Untrusted);
+    let prior_model = model_artifact(tenant_id.clone(), ContentTrust::Untrusted);
+    let prior_tool = tool_invocation_intent(checkpoint.checkpoint(), InvocationId::generate());
+    let prior_result = text_artifact(
+        tenant_id.clone(),
+        run_id,
+        checkpoint.event().event_id(),
+        prior_tool.descriptor().metadata().identity(),
+        ContentTrust::Untrusted,
+    );
+    let opaque = model_artifact(tenant_id.clone(), ContentTrust::Untrusted);
+    let request = model_request_with_references(
+        &prior_tool,
+        [&instruction, &foreign, &prior_model, &prior_result, &opaque],
+    );
+    let intent = ModelInvocationIntent::new(
+        pending_activation(checkpoint.checkpoint(), &[]),
+        invocation_id,
+        model,
+        request,
+    )
+    .unwrap();
     let prepare_event_id = EventId::generate();
     let prepare_append = || {
         worker_append(
@@ -11002,6 +11955,14 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
     ));
 
     let response_event_id = EventId::generate();
+    assert!(matches!(
+        store.load_artifact(foreign.identity()).await,
+        Err(StoreError::ArtifactNotFound)
+    ));
+    let mut response = serde_json::to_value(model_response(&intent, physical_attempt)).unwrap();
+    response["output"] =
+        json!([ModelOutputItem::content(ContentPart::from(foreign.clone())).unwrap()]);
+    let response: ModelResponse = serde_json::from_value(response).unwrap();
     let response_append = || {
         worker_append(
             tenant_id.clone(),
@@ -11017,7 +11978,7 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
             response_append(),
             &executing.invocation().head(),
             ModelInvocationTransition::RecordResponse {
-                response: model_response(&intent, physical_attempt),
+                response: response.clone(),
             },
         )
         .await
@@ -11032,9 +11993,7 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         .advance_model_invocation(
             response_append(),
             &executing.invocation().head(),
-            ModelInvocationTransition::RecordResponse {
-                response: model_response(&intent, physical_attempt),
-            },
+            ModelInvocationTransition::RecordResponse { response },
         )
         .await
         .expect("lost model response acknowledgement must converge");
@@ -11042,6 +12001,96 @@ async fn model_invocations_are_atomic_fenced_idempotent_and_page_verifiable() {
         response_retry,
         ModelInvocationCommitOutcome::Idempotent { .. }
     ));
+    // The same invocation ID in a different Run independently pins the registered target.
+    let other_run = RunId::generate();
+    let other_checkpoint = Box::pin(start_run_with_checkpoint(
+        &store, &tenant_id, other_run, 910,
+    ))
+    .await;
+    let other_lease = store
+        .claim_lease(&tenant_id, other_run, AttemptId::generate())
+        .await
+        .unwrap();
+    let other_request = ModelRequest::builder(intent.request().limits().clone())
+        .instruction(intent.request().instructions()[0].clone())
+        .build()
+        .unwrap();
+    let other_intent = ModelInvocationIntent::new(
+        pending_activation(other_checkpoint.checkpoint(), &[]),
+        invocation_id,
+        intent.descriptor().clone(),
+        other_request,
+    )
+    .unwrap();
+    store
+        .prepare_model_invocation(
+            worker_append(
+                tenant_id.clone(),
+                other_run,
+                EventId::generate(),
+                JournalExpectation::exact(other_checkpoint.event().head()),
+                other_lease.lease().fence().clone(),
+                911,
+            ),
+            other_intent.clone(),
+        )
+        .await
+        .unwrap();
+    let db = artifact_reference_test_pool().await;
+    Box::pin(assert_model_reference_backfill_pagination(
+        &store, &db, &tenant_id, run_id, other_run,
+    ))
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "model_intent",
+            *invocation_id.as_uuid(),
+            0,
+            intent.intent_digest(),
+        ),
+        &[&instruction, &foreign, &prior_model, &prior_result],
+    )
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        run_id,
+        (
+            "model_result",
+            *invocation_id.as_uuid(),
+            committed.invocation().revision().get(),
+            committed.invocation().digest(),
+        ),
+        &[&foreign],
+    )
+    .await;
+    assert_artifact_references(
+        &db,
+        &tenant_id,
+        other_run,
+        (
+            "model_intent",
+            *invocation_id.as_uuid(),
+            0,
+            other_intent.intent_digest(),
+        ),
+        &[&instruction],
+    )
+    .await;
+    let owners: i64 = query_scalar(
+        "SELECT count(*) FROM stateknot.artifact_reference_pins
+         WHERE target_tenant_id=$1 AND artifact_id=$2 AND owner_kind='model_intent'",
+    )
+    .bind(tenant_id.as_str())
+    .bind(*artifact_id.as_uuid())
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(owners, 2);
+    db.close().await;
 
     let mut cursor = None;
     let mut statuses = Vec::new();
@@ -14170,13 +15219,17 @@ async fn recovery_wrapper_quarantines_only_corruption_and_rejects_stale_observat
             .await,
         Err(StoreError::StaleRunQuarantineObservation)
     ));
-    assert!(
-        !store
-            .load_run(&stale_tenant, stale_run)
-            .await
-            .unwrap()
-            .is_quarantined()
-    );
+    assert_corrupt_run_read_refused(&store, &stale_tenant, stale_run).await;
+    let quarantine_unchanged: bool = query_scalar(
+        "SELECT quarantined_at IS NULL AND quarantine_reason IS NULL \
+         FROM stateknot.runs WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(stale_tenant.as_str())
+    .bind(*stale_run.as_uuid())
+    .fetch_one(&administration)
+    .await
+    .unwrap();
+    assert!(quarantine_unchanged);
 
     administration.close().await;
     store.close().await;
@@ -14372,9 +15425,19 @@ async fn claimed_recovery_quarantine_cannot_cross_a_successor_fence() {
         current_quarantine.request().expected_fence(),
         Some(&current_fence)
     );
-    let stopped = store.load_run(&current_tenant, current_run).await.unwrap();
-    assert!(stopped.is_quarantined());
-    assert!(stopped.lease().is_none());
+    assert_corrupt_run_read_refused(&store, &current_tenant, current_run).await;
+    let stopped: bool = query_scalar(
+        "SELECT quarantined_at IS NOT NULL AND quarantine_reason IS NOT NULL \
+         AND lease_attempt_id IS NULL AND lease_acquired_at IS NULL \
+         AND lease_renewed_at IS NULL AND lease_expires_at IS NULL \
+         FROM stateknot.runs WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(current_tenant.as_str())
+    .bind(*current_run.as_uuid())
+    .fetch_one(&administration)
+    .await
+    .unwrap();
+    assert!(stopped);
     query(
         "UPDATE stateknot.runs SET fencing_epoch = fencing_epoch + 1 \
          WHERE tenant_id = $1 AND run_id = $2",
@@ -14434,15 +15497,26 @@ async fn claimed_recovery_quarantine_cannot_cross_a_successor_fence() {
             .await,
         Err(StoreError::StaleFence)
     ));
-    let still_owned = store.load_run(&stale_tenant, stale_run).await.unwrap();
-    assert!(!still_owned.is_quarantined());
-    assert_eq!(
-        still_owned
-            .lease()
-            .expect("successor lease must remain")
-            .fence(),
-        successor.lease().fence()
-    );
+    assert_corrupt_run_read_refused(&store, &stale_tenant, stale_run).await;
+    let still_owned: bool = query_scalar(
+        "SELECT quarantined_at IS NULL AND quarantine_reason IS NULL \
+         AND lease_attempt_id = $3 AND fencing_epoch = $4 \
+         AND (extract(epoch FROM lease_acquired_at) * 1000000)::bigint = $5 \
+         AND (extract(epoch FROM lease_renewed_at) * 1000000)::bigint = $6 \
+         AND (extract(epoch FROM lease_expires_at) * 1000000)::bigint = $7 \
+         FROM stateknot.runs WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(stale_tenant.as_str())
+    .bind(*stale_run.as_uuid())
+    .bind(*successor.lease().fence().attempt_id().as_uuid())
+    .bind(i64::try_from(successor.lease().fence().epoch().get()).unwrap())
+    .bind(successor.lease().acquired_at().unix_micros())
+    .bind(successor.lease().renewed_at().unix_micros())
+    .bind(successor.lease().expires_at().unix_micros())
+    .fetch_one(&administration)
+    .await
+    .unwrap();
+    assert!(still_owned);
     assert!(matches!(
         store.load_run_quarantine(&stale_tenant, stale_run).await,
         Err(StoreError::RunQuarantineNotFound)
@@ -14456,16 +15530,31 @@ async fn claimed_recovery_quarantine_cannot_cross_a_successor_fence() {
         Digest::sha256(b"successor corruption evidence"),
     )
     .unwrap();
-    let successor_recovery = store
-        .begin_claimed_run_recovery(successor.lease().fence().clone(), successor_context)
+    // Beginning recovery now authenticates the complete owning Run. Its exact
+    // successor fence quarantines these retained bytes before a session exists.
+    for _ in 0..2 {
+        assert!(matches!(
+            store
+                .begin_claimed_run_recovery(
+                    successor.lease().fence().clone(),
+                    successor_context.clone(),
+                )
+                .await,
+            Err(StoreError::RunQuarantined)
+        ));
+    }
+    let successor_quarantine = store
+        .load_run_quarantine(&stale_tenant, stale_run)
         .await
-        .expect("successor may inspect the same corrupt durable state");
-    assert!(matches!(
-        successor_recovery
-            .load_checkpoint_lineage_page(None, CheckpointLineagePageSize::new(8).unwrap())
-            .await,
-        Err(StoreError::RunQuarantined)
-    ));
+        .unwrap();
+    assert_eq!(
+        successor_quarantine.request().expected_fence(),
+        Some(successor.lease().fence())
+    );
+    assert_eq!(
+        successor_quarantine.request().expectation(),
+        &JournalExpectation::exact(stale_checkpoint.event().head())
+    );
 
     let expired_tenant = tenant("claimed-recovery-expired-owner");
     let expired_run = RunId::generate();
@@ -14517,13 +15606,17 @@ async fn claimed_recovery_quarantine_cannot_cross_a_successor_fence() {
             .await,
         Err(StoreError::LeaseExpired)
     ));
-    assert!(
-        !store
-            .load_run(&expired_tenant, expired_run)
-            .await
-            .unwrap()
-            .is_quarantined()
-    );
+    assert_corrupt_run_read_refused(&store, &expired_tenant, expired_run).await;
+    let quarantine_unchanged: bool = query_scalar(
+        "SELECT quarantined_at IS NULL AND quarantine_reason IS NULL \
+         FROM stateknot.runs WHERE tenant_id = $1 AND run_id = $2",
+    )
+    .bind(expired_tenant.as_str())
+    .bind(*expired_run.as_uuid())
+    .fetch_one(&administration)
+    .await
+    .unwrap();
+    assert!(quarantine_unchanged);
     assert!(matches!(
         store
             .load_run_quarantine(&expired_tenant, expired_run)
@@ -16652,6 +17745,24 @@ async fn migration_fourteen_installs_verified_distributed_fairness_state() {
     administration.close().await;
 }
 
+async fn assert_known_empty_admission_backfill(
+    store: &PostgresStore,
+    db: &PgPool,
+    tenant: &TenantId,
+    run: RunId,
+    digest: Digest,
+) {
+    let owner = ("agent_admission", *run.as_uuid(), 0, digest);
+    assert_artifact_references(db, tenant, run, owner, &[]).await;
+    remove_artifact_reference_receipts(db, tenant, run, 1, 0).await;
+    let page = store
+        .backfill_artifact_reference_receipts(tenant, run, None, NonZeroU32::MIN)
+        .await
+        .unwrap();
+    assert_eq!(page.processed_owners(), 1);
+    assert_artifact_references(db, tenant, run, owner, &[]).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_evident() {
     let _database_test_guard = DATABASE_TEST_MUTEX.lock().await;
@@ -16729,11 +17840,15 @@ async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_eviden
         Err(StoreError::AgentAdmissionConflict)
     ));
 
-    let administration = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
-        .await
-        .unwrap();
+    let administration = artifact_reference_test_pool().await;
+    Box::pin(assert_known_empty_admission_backfill(
+        &store,
+        &administration,
+        &tenant_id,
+        run_id,
+        stored.admission().digest(),
+    ))
+    .await;
     query(
         "UPDATE stateknot.agent_admissions \
          SET admission_bytes = admission_bytes || convert_to(' ', 'UTF8') \
@@ -16753,6 +17868,7 @@ async fn atomic_agent_admission_is_scheduler_ready_retry_exact_and_tamper_eviden
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[allow(clippy::too_many_lines)]
 async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_rows() {
     let _database_test_guard = DATABASE_TEST_MUTEX.lock().await;
     let Some(store) = test_store().await else {
@@ -16764,7 +17880,26 @@ async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_ro
         .await
         .unwrap();
     let run_id = RunId::generate();
-    let (intent, append, checkpoint) = agent_admission_fixture(tenant_id.clone(), run_id);
+    let descriptor = agent_fixture_definition();
+    let artifact = text_artifact(
+        tenant_id.clone(),
+        run_id,
+        EventId::generate(),
+        descriptor.metadata().identity(),
+        ContentTrust::ApplicationControlled,
+    );
+    let template = &descriptor.instructions().as_slice()[0];
+    let instruction = Instruction::new(
+        template.identity().clone(),
+        artifact.clone().into(),
+        template.provenance().clone(),
+    )
+    .unwrap();
+    let mut descriptor = serde_json::to_value(descriptor).unwrap();
+    descriptor["instructions"] = json!([instruction]);
+    let descriptor: AgentDescriptor = serde_json::from_value(descriptor).unwrap();
+    let (intent, append, checkpoint) =
+        agent_admission_fixture_with_descriptor(tenant_id.clone(), run_id, descriptor.clone());
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..2 {
         let store = store.clone();
@@ -16791,16 +17926,43 @@ async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_ro
         .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
         .await
         .unwrap();
+    let stored = store
+        .load_agent_admission(&tenant_id, run_id)
+        .await
+        .unwrap();
+    assert_artifact_references(
+        &administration,
+        &tenant_id,
+        run_id,
+        (
+            "agent_admission",
+            *run_id.as_uuid(),
+            0,
+            stored.admission().digest(),
+        ),
+        &[&artifact],
+    )
+    .await;
     query(
-        "CREATE FUNCTION stateknot.reject_agent_admission_test() RETURNS trigger \
-         LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''injected Agent admission failure''; END'",
+        "CREATE FUNCTION stateknot.reject_agent_admission_test() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NOT EXISTS (
+                 SELECT FROM stateknot.artifact_reference_pins
+                 WHERE tenant_id=NEW.tenant_id AND run_id=NEW.run_id AND owner_kind='agent_admission'
+             ) THEN
+                 RAISE EXCEPTION 'missing Artifact pin before deferred test failure';
+             END IF;
+             RAISE EXCEPTION 'injected Agent admission failure';
+         END;
+         $$",
     )
     .execute(&administration)
     .await
     .unwrap();
     query(
-        "CREATE TRIGGER reject_agent_admission_test \
-         BEFORE INSERT ON stateknot.agent_admissions \
+        "CREATE CONSTRAINT TRIGGER reject_agent_admission_test \
+         AFTER INSERT ON stateknot.agent_admissions DEFERRABLE INITIALLY DEFERRED \
          FOR EACH ROW EXECUTE FUNCTION stateknot.reject_agent_admission_test()",
     )
     .execute(&administration)
@@ -16809,18 +17971,29 @@ async fn concurrent_agent_admissions_converge_and_late_failure_rolls_back_all_ro
 
     let rollback_run = RunId::generate();
     let (rollback_intent, rollback_append, rollback_checkpoint) =
-        agent_admission_fixture(tenant_id.clone(), rollback_run);
-    assert!(matches!(
-        Box::pin(store.admit_agent_run(
-            rollback_intent,
-            rollback_append,
-            rollback_checkpoint,
-            &AcceptGraphSchemas,
-        ))
-        .await,
-        Err(StoreError::Database { .. })
-    ));
-    for table in ["runs", "run_events", "run_checkpoints", "agent_admissions"] {
+        agent_admission_fixture_with_descriptor(tenant_id.clone(), rollback_run, descriptor);
+    let failure = Box::pin(store.admit_agent_run(
+        rollback_intent,
+        rollback_append,
+        rollback_checkpoint,
+        &AcceptGraphSchemas,
+    ))
+    .await;
+    let Err(StoreError::Database { source, .. }) = failure else {
+        panic!("deferred Agent admission failure must abort the transaction");
+    };
+    assert_eq!(
+        source.as_database_error().unwrap().message(),
+        "injected Agent admission failure"
+    );
+    for table in [
+        "runs",
+        "run_events",
+        "run_checkpoints",
+        "agent_admissions",
+        "artifact_reference_owners",
+        "artifact_reference_pins",
+    ] {
         let count = query_scalar::<_, i64>(&format!(
             "SELECT count(*) FROM stateknot.{table} WHERE tenant_id = $1 AND run_id = $2"
         ))
@@ -17815,6 +18988,17 @@ async fn migration_nineteen_preserves_v18_runs_and_installs_terminal_model_bindi
         .await
         .unwrap();
     administration.close().await;
+}
+
+// Deliberately damaged owning bytes must remain unreadable even when the
+// independent administration connection inspects quarantine/lease projections.
+async fn assert_corrupt_run_read_refused(store: &PostgresStore, tenant: &TenantId, run: RunId) {
+    assert!(matches!(
+        store.load_run(tenant, run).await,
+        Err(StoreError::CorruptData {
+            record: "checkpoint canonical bytes"
+        })
+    ));
 }
 
 async fn corrupt_checkpoint_bytes(

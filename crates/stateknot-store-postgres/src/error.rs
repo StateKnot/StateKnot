@@ -76,6 +76,24 @@ pub enum ConfigurationError {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum StoreError {
+    /// Reserved frame-entry facts cannot be inserted through ordinary append APIs.
+    #[error("graph frame entry requires the complete compound transaction")]
+    GraphFrameCompoundRequired,
+    /// No immutable frame entry exists in the exact tenant/Run/namespace.
+    #[error("graph frame entry was not found")]
+    GraphFrameNotFound,
+    /// Frame identity, call, state or logical admission conflicts.
+    #[error("graph frame admission conflicts with durable evidence")]
+    GraphFrameConflict,
+    /// The declared call, pinned closure or entry context is invalid.
+    #[error("graph frame admission was rejected")]
+    GraphFrameRejected,
+    /// An inherited lifetime or depth ceiling was exhausted.
+    #[error("graph frame inherited limit reached")]
+    GraphFrameLimitExceeded,
+    /// A frame closure cursor crossed tenant scope or its fixed upper bound.
+    #[error("graph frame closure cursor is invalid")]
+    InvalidGraphFrameClosureCursor,
     /// The failure-close boundary lacks complete settled direct evidence or scope.
     #[error("invalid failure close boundary or evidence")]
     InvalidRunFailureClose,
@@ -161,6 +179,16 @@ pub enum StoreError {
     /// An artifact identity, idempotency key, or object locator already owns another record.
     #[error("artifact registration conflicts with durable registry evidence")]
     ArtifactRegistrationConflict,
+    /// The managed Artifact registration has no current matching publication authority.
+    #[error("managed artifact publication is no longer current")]
+    ArtifactPublicationUnavailable,
+
+    /// A requested Artifact reference backfill page exceeded its hard bound.
+    #[error("Artifact reference backfill page size is invalid")]
+    InvalidArtifactReferenceBackfillPageSize,
+    /// The continuation no longer identifies the same Run and source boundary.
+    #[error("invalid Artifact reference backfill cursor")]
+    InvalidArtifactReferenceBackfillCursor,
     /// A direct artifact parent does not already exist in the same tenant.
     #[error("artifact parent was not found in the tenant registry")]
     ArtifactParentNotFound,
@@ -191,6 +219,15 @@ pub enum StoreError {
     /// The durable fairness reservation sequence reached its supported ceiling.
     #[error("scheduler fairness reservation sequence is exhausted")]
     SchedulerFairnessSequenceExhausted,
+    /// No eligible retirement marker owns the current Run boundary.
+    #[error("retired Run backup evidence is unavailable")]
+    RetiredRunBackupUnavailable,
+    /// Verifying the Run history, authority, or Artifact inventory exceeded a record limit.
+    #[error("retired Run backup verification reached its record limit")]
+    RetiredRunBackupLimit,
+    /// The observed restored Run or Artifact inventory differs from its saved source evidence.
+    #[error("restored Run does not match its backup evidence")]
+    RetiredRunBackupMismatch,
     /// No run exists inside the supplied tenant boundary.
     #[error("run was not found in the tenant boundary")]
     RunNotFound,
@@ -254,6 +291,12 @@ pub enum StoreError {
     /// Replay could not run because the exact local schema or reducer was not available.
     #[error("noninitial graph replay dependency is unavailable on this worker")]
     GraphReplayDependencyUnavailable,
+    /// A graph-specific Root event requires its immutable whole disposition bundle.
+    #[error("Root graph barrier requires its whole disposition transaction")]
+    RootGraphBarrierCompoundRequired,
+    /// Legal historical Root facts do not contain a complete disposition proof.
+    #[error("historical Root graph disposition evidence is unavailable")]
+    GraphReplayHistoricalDispositionUnavailable,
     /// Replay result material exceeded the explicitly configured memory bound.
     #[error("noninitial graph replay exceeds its configured barrier byte limit")]
     GraphReplayResourceLimit,
@@ -624,6 +667,8 @@ impl StoreError {
             .and_then(sqlx_core::error::DatabaseError::code)
             .as_deref()
         {
+            Some("SKG01") => return Self::GraphFrameConflict,
+            Some("SKG02") => return Self::GraphFrameCompoundRequired,
             Some("SKC01") => return Self::UnsupportedChildRuntime,
             Some("SKC02") => return Self::UnsettledChildRuns,
             Some("SKC03") => return Self::ChildBudgetObservationRequired,

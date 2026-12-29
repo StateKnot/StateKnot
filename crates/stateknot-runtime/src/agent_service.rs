@@ -14,7 +14,7 @@ use stateknot_core::{
     Digest, EventId, Failure, FailureCategory, FailureCode, FailureId, FailureMessage,
     FailureOrigin, GraphReference, GraphSchemaValidationError, JournalAppend, JournalEventIntent,
     JournalEventKind, JournalExpectation, JournalPayload, PrincipalIdentity, RetryAdvice,
-    RunCancellationRequest, RunId, RunStatus, RunTransition, TenantId,
+    RunCancellationRequest, RunId, RunLifecycle, RunStatus, RunTransition, TenantId,
 };
 use stateknot_store_postgres::{
     AppendOutcome, PostgresStore, RunProjection, StoreError, WaitAbandonmentCommitOutcome,
@@ -576,6 +576,7 @@ impl AgentServiceV1 {
     /// Candidate run/checkpoint/event identities and initial state are generated
     /// only after authorization grants the request. Lost acknowledgements are
     /// recovered by calling this method again with the same key and content.
+    /// A retired run returns not found and retains its original key mapping.
     ///
     /// # Errors
     ///
@@ -591,59 +592,27 @@ impl AgentServiceV1 {
         Box::pin(self.submit_inner(caller, key, agent, request))
     }
 
-    async fn submit_inner(
-        &self,
+    fn submit_inner<'a>(
+        &'a self,
         caller: AgentServiceCaller,
-        key: &AgentSubmissionKey,
-        agent: &CapabilityIdentity,
+        key: &'a AgentSubmissionKey,
+        agent: &'a CapabilityIdentity,
         request: AgentRequest,
-    ) -> Result<AgentRunAdmissionOutcome, AgentServiceError> {
-        let grant = self
-            .authorizer
-            .authorize_submission(AgentServiceSubmissionAuthorization {
-                caller: caller.clone(),
-                agent: agent.clone(),
-                request: request.clone(),
-            })
-            .await?;
-        if grant.authority().principal() != caller.principal() {
-            return Err(AgentServiceError::AuthorizationPrincipalMismatch);
-        }
-        let binding = self.deployments.resolve(agent)?;
-        if let Some(outcome) = self
-            .recover_submission(
-                &caller,
-                key,
-                &binding.descriptor,
-                &request,
-                &binding.graph,
-                &grant,
-            )
-            .await?
-        {
-            return Ok(outcome);
-        }
-        let initial_state = binding.deployment.initial_state()?;
-        if initial_state.schema() != binding.graph.state_schema() {
-            return Err(AgentServiceError::Deployment(
-                AgentServiceDeploymentError::InvalidInitialState,
-            ));
-        }
-        let durable = DurableAgentAdmissionRequest::new(
-            caller.tenant_id().clone(),
-            AgentRunIds::generate(),
-            binding.descriptor.clone(),
-            request.clone(),
-            grant.budget_layers.clone(),
-            binding.graph.clone(),
-            grant.authority.clone(),
-            initial_state,
-        )?;
-        match self.runs.submit(key, durable).await {
-            Ok(outcome) => Ok(outcome),
-            Err(DurableAgentRunsError::Admission(DurableAgentAdmissionError::Store(
-                StoreError::AgentSubmissionConflict,
-            ))) => self
+    ) -> BoxFuture<'a, Result<AgentRunAdmissionOutcome, AgentServiceError>> {
+        Box::pin(async move {
+            let grant = self
+                .authorizer
+                .authorize_submission(AgentServiceSubmissionAuthorization {
+                    caller: caller.clone(),
+                    agent: agent.clone(),
+                    request: request.clone(),
+                })
+                .await?;
+            if grant.authority().principal() != caller.principal() {
+                return Err(AgentServiceError::AuthorizationPrincipalMismatch);
+            }
+            let binding = self.deployments.resolve(agent)?;
+            if let Some(outcome) = self
                 .recover_submission(
                     &caller,
                     key,
@@ -653,9 +622,43 @@ impl AgentServiceV1 {
                     &grant,
                 )
                 .await?
-                .ok_or(AgentServiceError::SubmissionConflict),
-            Err(error) => Err(error.into()),
-        }
+            {
+                return Ok(outcome);
+            }
+            let initial_state = binding.deployment.initial_state()?;
+            if initial_state.schema() != binding.graph.state_schema() {
+                return Err(AgentServiceError::Deployment(
+                    AgentServiceDeploymentError::InvalidInitialState,
+                ));
+            }
+            let durable = DurableAgentAdmissionRequest::new(
+                caller.tenant_id().clone(),
+                AgentRunIds::generate(),
+                binding.descriptor.clone(),
+                request.clone(),
+                grant.budget_layers.clone(),
+                binding.graph.clone(),
+                grant.authority.clone(),
+                initial_state,
+            )?;
+            match self.runs.submit(key, durable).await {
+                Ok(outcome) => Ok(outcome),
+                Err(DurableAgentRunsError::Admission(DurableAgentAdmissionError::Store(
+                    StoreError::AgentSubmissionConflict,
+                ))) => self
+                    .recover_submission(
+                        &caller,
+                        key,
+                        &binding.descriptor,
+                        &request,
+                        &binding.graph,
+                        &grant,
+                    )
+                    .await?
+                    .ok_or(AgentServiceError::SubmissionConflict),
+                Err(error) => Err(error.into()),
+            }
+        })
     }
 
     /// Authorizes before loading one tenant-scoped public run snapshot.
@@ -729,7 +732,7 @@ impl AgentServiceV1 {
             .await?;
         let stored = self
             .store
-            .load_agent_admission(caller.tenant_id(), run_id)
+            .load_visible_agent_admission(caller.tenant_id(), run_id)
             .await?;
         let lifecycle = stored.run().lifecycle();
         if let Some(existing) = lifecycle.cancellation_request() {
@@ -785,30 +788,56 @@ impl AgentServiceV1 {
         let append = JournalAppend::new(JournalExpectation::exact(head), intent)
             .map_err(|_| AgentServiceError::ControlEventInvariant)?;
         let transition = RunTransition::RequestCancellation { request };
-        let committed = if lifecycle.status() == RunStatus::Waiting {
-            matches!(
-                self.store
-                    .append_control_plane_abandon_waits(append, lifecycle.revision(), transition,)
-                    .await?,
-                WaitAbandonmentCommitOutcome::Committed { .. }
-            )
-        } else {
-            matches!(
-                self.store
-                    .append_control_plane(
-                        append,
-                        RunProjection::transition(lifecycle.revision(), transition),
-                    )
-                    .await?,
-                AppendOutcome::Committed(_)
-            )
-        };
+        let committed = self
+            .commit_cancellation_request(lifecycle, append, transition)
+            .await?;
         let snapshot = self.runs.load(caller.tenant_id(), run_id).await?;
         Ok(if committed {
             AgentCancellationOutcome::Committed(snapshot)
         } else {
             AgentCancellationOutcome::Idempotent(snapshot)
         })
+    }
+
+    async fn commit_cancellation_request(
+        &self,
+        lifecycle: &RunLifecycle,
+        append: JournalAppend,
+        transition: RunTransition,
+    ) -> Result<bool, AgentServiceError> {
+        let revision = lifecycle.revision();
+        let result = if lifecycle.status() == RunStatus::Waiting {
+            self.store
+                .append_control_plane_abandon_waits(append, revision, transition)
+                .await
+                .map(|outcome| matches!(outcome, WaitAbandonmentCommitOutcome::Committed { .. }))
+        } else {
+            self.store
+                .append_control_plane(append, RunProjection::transition(revision, transition))
+                .await
+                .map(|outcome| matches!(outcome, AppendOutcome::Committed(_)))
+        };
+        if matches!(
+            &result,
+            Err(StoreError::StaleJournalHead
+                | StoreError::StaleLifecycleRevision
+                | StoreError::InvalidLifecycleTransition
+                | StoreError::InvalidWaitAbandonment
+                | StoreError::WaitAbandonmentCommitConflict
+                | StoreError::EventIdConflict
+                | StoreError::ProjectionIntentConflict
+                | StoreError::RunFailureClosing
+                | StoreError::RunQuarantined
+                | StoreError::RunNotRunnable)
+        ) {
+            // A terminal transition can win after our first authorized read.
+            // If the run has since retired, hide the competing write outcome.
+            let provenance = lifecycle.provenance();
+            self.store
+                .load_visible_agent_admission(provenance.tenant_id(), provenance.run_id())
+                .await?;
+        }
+        result.map_err(Into::into)
     }
 
     async fn authorize_run(
@@ -842,7 +871,7 @@ impl AgentServiceV1 {
     ) -> Result<Option<AgentRunAdmissionOutcome>, AgentServiceError> {
         let stored = match self
             .store
-            .load_agent_submission(caller.tenant_id(), key)
+            .load_visible_agent_submission(caller.tenant_id(), key)
             .await
         {
             Ok(stored) => stored,
@@ -859,7 +888,7 @@ impl AgentServiceV1 {
         {
             return Err(AgentServiceError::SubmissionConflict);
         }
-        let snapshot = self.runs.load_by_key(caller.tenant_id(), key).await?;
+        let snapshot = self.runs.snapshot(stored.admission())?;
         Ok(Some(AgentRunAdmissionOutcome::Idempotent(snapshot)))
     }
 

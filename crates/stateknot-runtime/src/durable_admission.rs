@@ -448,6 +448,38 @@ impl DurableAgentAdmission {
         .map_err(DurableAgentAdmissionError::Store)
     }
 
+    pub(crate) async fn admit_visible(
+        &self,
+        request: DurableAgentAdmissionRequest,
+    ) -> Result<AgentAdmissionCommitOutcome, DurableAgentAdmissionError> {
+        let prepared = self.prepare(request)?;
+        Box::pin(self.store.admit_visible_agent_run(
+            prepared.intent,
+            prepared.append,
+            prepared.checkpoint,
+            self.registry.schemas(),
+        ))
+        .await
+        .map_err(DurableAgentAdmissionError::Store)
+    }
+
+    pub(crate) async fn submit_visible(
+        &self,
+        key: &AgentSubmissionKey,
+        request: DurableAgentAdmissionRequest,
+    ) -> Result<AgentSubmissionCommitOutcome, DurableAgentAdmissionError> {
+        let prepared = self.prepare(request)?;
+        Box::pin(self.store.submit_visible_agent_run(
+            key,
+            prepared.intent,
+            prepared.append,
+            prepared.checkpoint,
+            self.registry.schemas(),
+        ))
+        .await
+        .map_err(DurableAgentAdmissionError::Store)
+    }
+
     fn prepare(
         &self,
         request: DurableAgentAdmissionRequest,

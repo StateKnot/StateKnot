@@ -9,7 +9,8 @@ use stateknot_core::{JournalHead, RunId};
 use stateknot_store_postgres::JournalPageSize;
 
 /// Public metadata for at most one durable activity notification and a current
-/// snapshot. These are separate observations, NOT a historical state projection.
+/// run snapshot from the same database observation. The snapshot can be ahead
+/// of the activity cursor.
 /// Journal payloads, custom kinds and worker details never cross this boundary.
 #[derive(Clone, Debug)]
 pub struct AgentRunActivityPage {
@@ -19,7 +20,7 @@ pub struct AgentRunActivityPage {
 }
 
 impl AgentRunActivityPage {
-    /// Returns the verified snapshot observed before the journal page read.
+    /// Returns the verified current snapshot from the journal page's observation.
     #[must_use]
     pub const fn snapshot(&self) -> &AgentRunSnapshot {
         &self.snapshot
@@ -62,10 +63,9 @@ impl AgentServiceV1 {
             AgentServiceRunOperation::Read,
         )
         .await?;
-        let snapshot = self.runs.load(caller.tenant_id(), run_id).await?;
-        let page = self
+        let (admission, page) = self
             .store
-            .load_journal_page(
+            .load_visible_agent_activity(
                 caller.tenant_id(),
                 run_id,
                 after,
@@ -73,7 +73,7 @@ impl AgentServiceV1 {
             )
             .await?;
         Ok(AgentRunActivityPage {
-            snapshot,
+            snapshot: self.runs.snapshot(&admission)?,
             head: page.next_cursor(),
             has_more: page.has_more(),
         })

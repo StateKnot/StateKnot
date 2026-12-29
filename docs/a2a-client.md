@@ -24,6 +24,48 @@ directly, while a graph-side message submission must use the durable adapter.
 Calling `send_message` directly from recoverable graph code would bypass the
 durable-before-dispatch record and is not a supported production composition.
 
+<a id="timestamp-migration"></a>
+
+## Migrating task timestamps in the next preview
+
+The published `0.1.0-alpha.1` accepts and returns `chrono::DateTime<Utc>`.
+The proposed next preview uses `stateknot_integrations::A2aTimestamp` in
+`A2aTaskStatus::new`, `timestamp()`, `A2aListTasksRequest::with_status_timestamp_after`
+and `status_timestamp_after()`. Update explicit field and argument types in
+your application when upgrading the lockstep StateKnot packages.
+
+```rust
+use stateknot_integrations::{A2aListTasksRequest, A2aTimestamp};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let at: A2aTimestamp = "2026-10-08T10:00:00.123456789+08:00".parse()?;
+    let request = A2aListTasksRequest::new().with_status_timestamp_after(at);
+    assert_eq!(request.status_timestamp_after(), Some(at));
+    assert_eq!(at.to_string(), "2026-10-08T02:00:00.123456789Z");
+    Ok(())
+}
+```
+
+For an existing chrono value `old`, use
+`A2aTimestamp::from_unix_parts(old.timestamp(), old.timestamp_subsec_nanos())`.
+It returns `Option<A2aTimestamp>`. A chrono-based caller reading the new type
+can use `chrono::DateTime::<chrono::Utc>::from_timestamp(at.unix_seconds(), at.subsec_nanos())`.
+Pass both fields to preserve pre-epoch fractions and leap seconds. The client
+accepts a returned task at the filter instant and rejects one earlier than
+it. The A2A wire retains nanosecond precision. Core and PostgreSQL keep their
+existing microsecond precision.
+
+If the conversion returns `None` for a legacy chrono value constructed by
+editing its leap-second components, recover its historical wire value with
+`serde_json::from_value::<A2aTimestamp>(serde_json::to_value(old)?)?`.
+That wire form has already normalized the unusual leap marker.
+[Compatibility RFC](rfcs/0026-a2a-timestamp.md)
+
+Before deploying the new preview, rebuild the entire application and check its
+task filters against known timestamps. Take the pre-upgrade backup required by
+the release policy and verify recovery with the qualified restore procedure
+for that release. [Upgrade policy](versioning-and-releases.md#durable-data-and-upgrade-policy)
+
 ## Implemented operation surface
 
 | Operation | HTTP+JSON route below the interface | JSON-RPC method | Result |
@@ -121,6 +163,45 @@ required card scopes, and—when called through `A2aRemoteAgent`—the local ten
 run, invocation, and physical attempt IDs. Production providers should mint or
 retrieve short-lived tokens for that exact tuple. Tokens, remote response text,
 and response bodies are not retained in public errors or `Debug` output.
+
+### Authorize the actual prepared request
+
+Authenticated operations also expose `request_method()`, `request_url()` and
+`request_body()` on `A2aClientAuthorizationRequest`. The URL includes the actual
+operation path and query. The optional body is the already-bounded serialized
+HTTP+JSON body or JSON-RPC envelope; HTTP GET/DELETE can have no body while their
+JSON-RPC equivalents carry an envelope. Evaluate the selected binding and exact
+operation when applying target, argument and data-release policy.
+
+The client prepares that request once, invokes the provider under the original
+absolute deadline and then sends the same immutable URL/body if work proceeds.
+The provider cannot rewrite them. Its returned token is added to the HTTP
+Authorization header afterward. Refusal or a dropped/timed-out pending provider
+Future does not dispatch the business request. Later dispatch uncertainty keeps
+the existing effect/recovery rules. Synchronous provider work must be bounded;
+an async deadline cannot preempt blocking policy code.
+
+Facts alone do not implement a policy. The host must resolve trusted Run
+principal/consent and authorize the actual destination and payload before
+returning a credential. Static or existing metadata-only providers keep their
+previous behavior, and Anonymous mode does not call a token provider. Client
+headers/extensions remain part of the frozen deployment configuration; these
+getters are not a new verifier or a universal HTTP-header authorization object.
+
+Debug omits the new request URL and body; existing tenant/task/attempt fields
+remain visible. Explicit accessors expose potentially sensitive application
+input. Cloning the context shares the immutable serialized body and can retain
+that input beyond the HTTP call; trusted host code owns that retention and must
+not log the payload or credentials. No extra full payload copy, schema fetch,
+new request limit or automatic policy/retry is introduced. The body ceiling
+describes accepted serialized length; this change adds no new peak-memory
+guarantee to the existing serializer.
+
+Recovery operations use current policy and their actual newly prepared request.
+Attested MessageIdReplay retains the original business message identity; a
+JSON-RPC transport request still receives its fresh correlation ID. Do not
+require identical transport-envelope bytes across distinct JSON-RPC rounds or
+mistake an authorized original send for authorization of a later replay.
 
 `GetExtendedAgentCard` is never dispatched by an anonymous client. Its result
 is bounded and revalidated, but it is returned as data: it does not mutate the

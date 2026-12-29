@@ -16,7 +16,8 @@ StateKnot 仍处于 pre-alpha。该 API 已有可执行证据，但尚无稳定�
 - `AgentServiceRegistryBuilder` 最多冻结 4,096 个精确 Agent Revision，并拒绝重复 Identity、Schema 不一致与 Deployment Drift；
 - 提交使用 Tenant-scoped `AgentSubmissionKey` 进入 `DurableAgentRuns`，不会在 Service Call 内联启动 Model 或 Tool；
 - Timeout 或 Lost ACK 后，以相同逻辑 Submission Key 与内容重试会恢复原 Run；内容变化会 Fail Closed 为 Conflict；
-- Run 与 Submission-key 查询返回经过完整重新校验的 Public Snapshot；
+- Run 与 Submission-key 查询返回经过完整校验的公开快照。Run 退役后，状态查询、
+  取消、活动读取和提交重试均返回 Run 不存在。原租户提交键继续绑定到保留的 Run。
 - 取消会绑定调用方持久保留的两个 `AgentCancellationIds`，记录 PostgreSQL 权威时钟 Observation 与不可变 Policy Decision Digest，并返回 `Committed` 或 `Idempotent`；
 - 取消 Waiting Run 时，会在同一事务内 Abandon 所有未完成 Interrupt 与 Timer；Worker 随后依据持久化证据确认最终取消。
 

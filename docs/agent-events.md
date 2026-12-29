@@ -63,10 +63,13 @@ encrypted secret or a bearer credential; treat its encoding as opaque.
 `snapshot` frames contain `AgentHttpRunResponse { request_id, snapshot }`. They
 have no `id` field and never advance replay progress. A snapshot is sent on every
 new connection and whenever its complete serialized content changes. This includes
-quarantine-only changes without a new lifecycle revision. Snapshot and journal
-reads are separate: the snapshot is observed first and may precede an activity
-committed concurrently. There is no claim that a snapshot describes state *at*
-an activity ID. Intermediate snapshots can coalesce; activity entries do not.
+quarantine-only changes without a new lifecycle revision. Each read observes
+the current Run, retirement marker and bounded journal page in one database
+snapshot. The current state can be ahead of the activity ID while replaying
+history. Intermediate snapshots can coalesce. Activity entries retain their
+journal order. An authorized connection or resumption for a retired Run
+returns 404. An open connection closes when a poll observes retirement and
+may deliver a final `agent_http.not_found` error event.
 
 When unchanged, `: keep-alive` comments keep the connection active. Error frames
 also have no id. An SSE parser may inherit its last event ID on subsequent events;

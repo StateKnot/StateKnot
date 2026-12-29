@@ -267,15 +267,49 @@ instead of calling the provider again. A higher fence may recover an unfinished
 physical node attempt, but it cannot rewrite an already committed external
 result.
 
+Before executing a node, the Driver verifies the activation's complete history
+of up to 64 attempts and matches the current Start to the latest unfinished
+attempt. The execution context carries the result of that check. A history
+read failure, preparation timeout or preparation panic returns
+`GraphDriverError::DirectUsageEvidence`, leaving the current attempt unfinished
+without recording a zero-usage Failed completion.
+
+In the experimental schema 39 path, a failed Provider Native Tools node can
+commit a receipt identifying every fully priced Tool terminal included in its
+DIRECT usage. On cold recovery, the Driver checks receipts for this activation.
+The executor reuses each original Tool result and skips pricing a previously
+charged terminal. A fully priced terminal with no charge in a complete history
+contributes its first charge to the recovering attempt. For example, if a
+failed attempt paid for Tool A and a later attempt stopped after reconciling
+Tool B, recovery charges only B. The Run still counts each physical Tool once.
+
+Older failures and custom executors can have aggregate-only completions. An
+exact receipt still proves a positive charge in mixed history. For other
+terminals, recovery retains the earlier replay rule for aggregate-only history.
+Upgrading does not reconstruct a historical invoice. Unknown outcomes and
+unpriced evidence retain their existing handling.
+
+Recovery checks the journal entry that started the exact physical Model call.
+A fully priced result recovered from an earlier attempt contributes its charge
+when every prior nonzero node completion predates that entry. For example,
+recovery records the charge if the first attempt failed with zero usage and a
+later attempt stopped after committing the Model response. A nonzero aggregate
+completion after the Model call started can already include the charge, so
+replay keeps the existing treatment in that case.
+
 Known failed tools remain ordered transcript outcomes. Their exact terminal
 revision is bound into the node result, and the next model turn receives the
 failure outcome without inventing success. An `Unknown` write outcome is never
 retried as an ordinary business call. When both the immutable descriptor and
 the exact installed provider enable reconciliation, the Tool node runs one
-bounded probe for the original physical attempt. Authoritative evidence is
-committed atomically; `Pending` becomes a durable `SafeAfter` node retry under a
-later lease. Otherwise the run remains blocked for explicit manual
-reconciliation.
+bounded probe for the original physical attempt. Before querying the provider,
+the executor checks ownership in a PostgreSQL snapshot and lease expiry
+against the database clock. If another worker takes over after that snapshot,
+the resolution transaction uses the current lease to decide which worker can
+commit evidence. Recovery reads an already durable terminal revision
+directly. A `Pending` observation becomes a durable `SafeAfter` node retry
+under a later lease. Without provider reconciliation, the run waits for
+explicit manual reconciliation.
 
 Each Tool plan derives its reconciliation audit `EventId` deterministically
 from already-persisted immutable identities. No new checkpoint field or state

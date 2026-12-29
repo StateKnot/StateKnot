@@ -1,18 +1,18 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{fmt, time::Duration};
+use std::{collections::BTreeMap, fmt, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use stateknot_core::{
-    AgentAdmission, ArtifactRef, Checkpoint, CheckpointHead, CheckpointId, CompiledGraph,
-    DeliveryFence, Digest, DurableTimer, DurableTimerRecord, DurableWait, FencingEpoch,
-    InterruptRecord, InterruptRequest, JournalEvent, JournalExpectation, JournalHead,
-    JournalPayload, ModelInvocation, NodeAttempt, OutboxAttempt, OutboxAttemptCompletion,
-    OutboxAttemptStart, OutboxDelivery, OutboxDestinationRef, PendingNodeResult,
-    PendingNodeResultHead, QuarantineId, RunFence, RunId, RunLease, RunLifecycle, RunRevision,
-    RunTransition, SchedulerReservationId, SchedulerShardId, Superstep, TenantId, Timestamp,
-    ToolInvocation,
+    AgentAdmission, ArtifactRef, AttemptId, BudgetUsage, Checkpoint, CheckpointHead, CheckpointId,
+    CompiledGraph, DeliveryFence, Digest, DurableTimer, DurableTimerRecord, DurableWait,
+    FencingEpoch, InterruptRecord, InterruptRequest, JournalEvent, JournalExpectation, JournalHead,
+    JournalPayload, ModelInvocation, NodeAttempt, NodeInvocationBinding, OutboxAttempt,
+    OutboxAttemptCompletion, OutboxAttemptStart, OutboxDelivery, OutboxDestinationRef,
+    PendingNodeResult, PendingNodeResultHead, QuarantineId, RunFence, RunId, RunLease,
+    RunLifecycle, RunRevision, RunTransition, SchedulerReservationId, SchedulerShardId, Superstep,
+    TenantId, Timestamp, ToolInvocation,
 };
 
 use crate::StoreError;
@@ -107,6 +107,25 @@ impl fmt::Debug for ArtifactStorageLocator {
             .field("has_object_version", &self.object_version.is_some())
             .field("has_object_etag", &self.object_etag.is_some())
             .finish_non_exhaustive()
+    }
+}
+
+/// Durable outcome of reserving a managed Artifact publication.
+#[derive(Clone, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ArtifactPublication {
+    /// A prior commit owns the exact private locator. Verify its bytes before replaying success.
+    Registered(Box<StoredArtifact>),
+    /// The current generation's private object key. Create it conditionally and verify the version.
+    Reserved(String),
+}
+
+impl fmt::Debug for ArtifactPublication {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registered(_) => formatter.write_str("ArtifactPublication::Registered"),
+            Self::Reserved(_) => formatter.write_str("ArtifactPublication::Reserved"),
+        }
     }
 }
 
@@ -1828,9 +1847,8 @@ pub struct NodeAttemptHistoryPageSize(u8);
 impl NodeAttemptHistoryPageSize {
     /// Largest page accepted by the provider.
     ///
-    /// A start and completion can occupy about 17 MiB together, so two
-    /// records cap provider-owned decoded page memory near 34 MiB before
-    /// driver overhead.
+    /// A start, completion and Tool receipt allow up to 18 MiB of canonical
+    /// bytes together. Two records bound the serialized payload to 36 MiB.
     pub const MAX: u8 = 2;
 
     /// Constructs a positive bounded history page size.
@@ -1858,9 +1876,20 @@ impl NodeAttemptHistoryPageSize {
 pub struct NodeAttemptHistoryPage {
     pub(crate) records: Vec<NodeAttempt>,
     pub(crate) has_more: bool,
+    pub(crate) tool_charges: BTreeMap<AttemptId, Vec<(NodeInvocationBinding, BudgetUsage)>>,
 }
 
 impl NodeAttemptHistoryPage {
+    /// Returns the fully verified priced terminal Tool charges for this attempt on this page.
+    /// A present empty slice is a receipt for zero usage. Legacy failures have no receipt.
+    #[must_use]
+    pub fn tool_charges(
+        &self,
+        attempt: AttemptId,
+    ) -> Option<&[(NodeInvocationBinding, BudgetUsage)]> {
+        self.tool_charges.get(&attempt).map(Vec::as_slice)
+    }
+
     /// Returns immutable physical attempts in ascending start order.
     #[must_use]
     pub fn records(&self) -> &[NodeAttempt] {

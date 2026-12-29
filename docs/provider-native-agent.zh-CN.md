@@ -226,12 +226,34 @@ Attempt 与 Turn。
 Terminal Ledger，而不是再次调用 Provider。更高 Fence 可以恢复未完成的 Physical Node
 Attempt，但不能改写已经提交的外部结果。
 
+Driver 在执行 Node 前核验同一 activation 的完整历史（最多 64 次尝试），并确认当前
+Start 是最新、尚未完成的一次尝试。执行 Context 携带核验结果。历史读取失败，或
+准备阶段超时、panic 时，返回 `GraphDriverError::DirectUsageEvidence`，当前 Attempt
+保持未完成，不写入零用量的 Failed completion。
+
+实验性 schema 39 支持在 Provider Native Tools 节点失败时，将本次 DIRECT 用量中每个
+已完整定价的工具终态随节点费用原子保存。冷恢复时，Driver 核对同一 activation 的凭据，
+执行器复用原工具结果；已收费的终态跳过定价，完整历史中尚未收费的终态首次计入当前
+尝试。例如，第一次尝试已为工具 A 付费，第二次尝试对账得到工具 B 的结果后进程退出，
+恢复后的节点只计 B，整次 Run 对每次实际工具调用各计一次。
+
+旧版本和自定义执行器可能只保存节点汇总费用。混合历史中的精确凭据仍能证明某笔费用
+已经入账，其余终态沿用汇总记录原有的重放规则。升级无法据此重建历史明细账。
+Unknown 和未定价记录沿用现有处理。
+
+冷恢复复用已完整定价的 Model 结果时，Driver 核对该次物理调用的启动 journal 记录。
+如果此前所有用量非零的节点完成记录都早于这条记录，恢复尝试就会计入该笔费用。
+例如，首次失败的用量为零，后续尝试提交 Model 结果后进程退出，冷恢复仍会计入该笔
+费用。调用启动后留下的非零汇总可能已包含该笔费用，这类历史继续沿用原有重放规则。
+
 已知失败的 Tool 会继续作为有序 Transcript Outcome；其精确 Terminal Revision 绑定到
 Node Result，下一轮 Model 会收到失败结果，而不是虚构 Success。Write Tool 的 `Unknown`
 Outcome 绝不会作为普通 Business Call 自动 Retry。当不可变 Descriptor 与精确安装的
 Provider 都启用 Reconciliation 时，Tool Node 会针对原 Physical Attempt 执行一次有界
-Probe；权威 Evidence 原子提交，`Pending` 则转换为后续 Lease 下的持久化 `SafeAfter`
-Node Retry。否则 Run 会保持阻塞，等待显式人工 Reconciliation。
+查询。执行器在请求提供方前从 PostgreSQL 快照核验租约归属，并用数据库时钟判断是否到期。
+如果另一 Worker 在快照之后接管，提交结果的事务依据当前租约决定谁可以写入证据。
+恢复可直接读取已持久化的终态版本。`Pending` 转换为后续租约下持久化的
+`SafeAfter` 节点重试。未启用提供方对账时，Run 等待显式人工对账。
 
 每个 Tool Plan 都从已经持久化的不可变 Identity 确定性派生 Reconciliation Audit
 `EventId`，不增加 Checkpoint 字段或 State Schema Version；升级前已经 Admission 的 Graph

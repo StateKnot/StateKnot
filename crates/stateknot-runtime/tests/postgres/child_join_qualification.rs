@@ -296,6 +296,7 @@ async fn child_join_real_child_success_is_published_from_its_own_driver_and_leas
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines)]
 async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cursor() {
     let _guard = DATABASE_TEST_MUTEX.lock().await;
     let Some(store) = test_store().await else {
@@ -359,6 +360,22 @@ async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cu
     assert_eq!(page.len(), 16);
     assert!(!page.contains(&unknown_request));
     let cursor = page.last().unwrap();
+    let pool = sql_pool().await;
+    let original: String = sqlx_core::query_scalar::query_scalar(
+        "SELECT queued_at::text FROM stateknot.child_run_joins
+         WHERE tenant_id=$1 AND parent_run_id=$2 AND request_digest=$3",
+    )
+    .bind(tenant.as_str())
+    .bind(*cursor.activation().run_id().as_uuid())
+    .bind(cursor.digest().as_bytes())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    set_join_queue_time(&pool, cursor, "10000-01-01 00:00:00+00").await;
+    let rejected = store.pending_child_joins_after(tenant, Some(cursor)).await;
+    set_join_queue_time(&pool, cursor, &original).await;
+    assert_eq!(rejected.unwrap_err().corrupt_record(), Some("timestamp"));
+    pool.close().await;
     store
         .publish_child_join(cursor, publish_append(&store, cursor).await)
         .await
@@ -392,6 +409,35 @@ async fn child_join_discovery_pages_past_unknown_cost_without_losing_retained_cu
             .is_none()
     );
     store.close().await;
+}
+
+async fn set_join_queue_time(
+    pool: &sqlx_postgres::PgPool,
+    request: &ChildRunJoinRequest,
+    value: &str,
+) {
+    let mut transaction = pool.begin().await.unwrap();
+    query("ALTER TABLE stateknot.child_run_joins DISABLE TRIGGER child_joins_immutable")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let changed = query(
+        "UPDATE stateknot.child_run_joins SET queued_at=$4::text::timestamptz
+         WHERE tenant_id=$1 AND parent_run_id=$2 AND request_digest=$3",
+    )
+    .bind(request.activation().tenant_id().as_str())
+    .bind(*request.activation().run_id().as_uuid())
+    .bind(request.digest().as_bytes())
+    .bind(value)
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    query("ALTER TABLE stateknot.child_run_joins ENABLE TRIGGER child_joins_immutable")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
 }
 
 #[tokio::test]
@@ -468,6 +514,12 @@ async fn child_join_populated_v21_upgrade_preserves_cancel_receipts_and_detects_
         .unwrap();
     for sql in [
         include_str!(
+            "../../../stateknot-store-postgres/tests/fixtures/revert_elapsed_graph_waits.sql"
+        ),
+        include_str!(
+            "../../../stateknot-store-postgres/tests/fixtures/revert_scoped_checkpoints.sql"
+        ),
+        include_str!(
             "../../../stateknot-store-postgres/tests/fixtures/revert_skill_activation_windows.sql"
         ),
         include_str!(
@@ -478,12 +530,13 @@ async fn child_join_populated_v21_upgrade_preserves_cancel_receipts_and_detects_
         ),
         include_str!("../../../stateknot-store-postgres/tests/fixtures/revert_agent_deadlines.sql"),
         include_str!("../../../stateknot-store-postgres/tests/fixtures/revert_child_joins.sql"),
-    ]
-    .into_iter()
-    .flat_map(|sql| sql.split(';'))
-    .filter(|sql| !sql.trim().is_empty())
-    {
-        query(sql).execute(&pool).await.unwrap();
+    ] {
+        // Execute the complete fixture so dollar-quoted function bodies retain
+        // their internal semicolons and the batch keeps its SQL transaction.
+        sqlx_core::raw_sql::raw_sql(sql)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     assert_eq!(
         query_scalar::<_, i64>("SELECT max(version) FROM _sqlx_migrations")
@@ -492,6 +545,10 @@ async fn child_join_populated_v21_upgrade_preserves_cancel_receipts_and_detects_
             .unwrap(),
         21
     );
+    assert!(matches!(
+        PostgresStore::connect(&url, options.clone()).await,
+        Err(StoreError::IncompatibleSchema)
+    ));
     PostgresStore::migrate_database(&url, options.clone())
         .await
         .unwrap();

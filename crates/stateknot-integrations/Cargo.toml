@@ -21,6 +21,13 @@ publish = ["crates-io"]
 targets = []
 rustdoc-args = ["-Dwarnings"]
 
+[features]
+experimental-mcp-stdio-linux-owner = ["dep:nix", "dep:rustix", "tokio/io-util", "tokio/process"]
+
+[[bin]]
+name = "stateknot-mcp-stdio-owner"
+required-features = ["experimental-mcp-stdio-linux-owner"]
+
 [dependencies]
 a2a.workspace = true
 a2a-server.workspace = true
@@ -28,7 +35,6 @@ async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
-chrono.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 http.workspace = true
@@ -47,10 +53,15 @@ sha2.workspace = true
 sse-stream.workspace = true
 stateknot-core = { version = "=0.1.0-alpha.1", path = "../stateknot-core" }
 thiserror.workspace = true
+time = { workspace = true, features = ["large-dates"] }
 tokio.workspace = true
 tokio-util.workspace = true
 tower-service.workspace = true
 zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { version = "=0.31.3", default-features = false, features = ["poll", "process"], optional = true }
+rustix = { version = "=1.1.6", features = ["fs", "net", "process", "time"], optional = true }
 
 [dev-dependencies]
 stateknot-runtime = { version = "=0.1.0-alpha.1", path = "../stateknot-runtime" }

@@ -86,8 +86,10 @@ mod a2a_client;
 mod a2a_contract;
 mod a2a_remote_agent;
 mod a2a_server;
+mod a2a_timestamp;
 mod adapter;
 mod anthropic;
+mod atomic_counter;
 mod credential;
 mod http;
 mod mcp;
@@ -96,6 +98,7 @@ mod mcp_client;
 mod mcp_oauth;
 mod mcp_server;
 mod mcp_server_app;
+mod mcp_server_bound_state;
 mod mcp_server_prompt;
 mod mcp_server_resource;
 mod mcp_server_skill;
@@ -139,6 +142,7 @@ pub use a2a_server::{
     A2aTaskService, A2aTaskServiceCapabilities, A2aTaskServiceError, AllowA2aServerAdmission,
     AllowA2aServerAuthorization,
 };
+pub use a2a_timestamp::A2aTimestamp;
 pub use adapter::ModelAdapterBuildError;
 pub use anthropic::AnthropicMessagesModel;
 pub use credential::{ApiKey, ApiKeyError, ApiKeyProvider, ApiKeyResolutionError, StaticApiKey};
@@ -153,6 +157,11 @@ pub use mcp::{
 pub use mcp_authorization::{
     McpToolApproval, McpToolAuthorizationRequest, McpToolAuthorizer, McpToolDigestError,
     mcp_tool_descriptor_digest,
+};
+#[cfg(all(target_os = "linux", feature = "experimental-mcp-stdio-linux-owner"))]
+pub use mcp_client::stdio::{
+    McpStdioClient, McpStdioCommand, McpStdioConfig, McpStdioError, McpStdioFailure,
+    McpStdioOwnerProfile, McpStdioSendPhase, McpStdioSession, McpStdioToolPin,
 };
 pub use mcp_client::{
     MCP_PROTOCOL_VERSION_2026_07_28, McpCachePolicy, McpClient, McpClientAuthorizationChallenge,
@@ -181,6 +190,10 @@ pub use mcp_server::{
 };
 pub use mcp_server_app::{
     McpServerApplication, McpServerApplicationBuildError, McpServerApplicationBuilder,
+};
+pub use mcp_server_bound_state::{
+    McpServerBoundStateProfile, McpServerBoundStateProfileError, McpServerHostBinding,
+    McpServerHostBindingError,
 };
 pub use mcp_server_prompt::{
     AllowMcpServerPromptAuthorization, McpServerCompletionError, McpServerCompletionProvider,
