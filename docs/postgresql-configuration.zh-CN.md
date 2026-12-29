@@ -239,11 +239,15 @@ Schema 迁移台账校验和与保留依据摘要均吻合。保留依据摘要�
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html) 和
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) 文档。
 
-恢复服务前，选取与退役 Run 同租户、正在等待审批的专用演练 Run。加载记录中的图版本、
-摘要以及部署为这一版本保留的执行器。在隔离恢复库核对原审批请求、Checkpoint 标识
-和 Journal head。使用获该 Run 授权的测试身份处理原审批，从恢复状态继续运行，
-核对只有后继节点执行。若备份还包含同一图的较新版本，加载两个版本及其执行器，核对后继
-Checkpoint 仍引用原图，且新版执行器调用次数为零。如果无法加载所绑定的图或执行器，恢复库继续隔离。
+恢复服务前，选取与退役 Run 同租户的[两个专用演练 Run](child-join-backup-restore-qualification.zh-CN.md)。
+在隔离恢复库对照源快照核对各自的 Checkpoint、中断历史和 Journal head。
+
+- **等待审批的 Run** 须拒绝工作进程领取租约。使用获该 Run 授权的测试身份处理原审批。
+- **已获批、尚无租约的活动 Run** 须保留原审批决定和完整 Journal，并处于可调度状态。不要再次提交审批。
+
+加载各自记录的图版本、摘要以及部署为该版本保留的执行器。若备份还包含同一图的较新版本，
+同时加载两个版本。为每个 Run 领取代次更高的新租约，核对只有原图后继执行一次，
+待提交的 Checkpoint 仍引用原图。若缺少所绑定的图或执行器，或任何核验失败，恢复库继续隔离。
 
 ### 读取备份快照中的 Artifact 注册清单
 

@@ -5,7 +5,7 @@
 
 use super::*;
 use stateknot_core::{
-    InterruptId, InterruptRequest, InterruptResolutionIntent, InterruptResolver, RunInterruptKind,
+    InterruptId, InterruptRecord, InterruptResolutionIntent, InterruptResolver, RunInterruptKind,
     ScopeSet,
 };
 
@@ -305,14 +305,14 @@ fn approver() -> PrincipalIdentity {
     )
 }
 
-pub(super) struct WaitingApproval {
+pub(super) struct ApprovalRecovery {
     checkpoint: Checkpoint,
-    request: InterruptRequest,
+    record: InterruptRecord,
     previous_fence: RunFence,
     newer_graph: GraphReference,
 }
 
-impl WaitingApproval {
+impl ApprovalRecovery {
     pub(super) fn run_id(&self) -> RunId {
         self.checkpoint.run_id()
     }
@@ -358,23 +358,39 @@ impl WaitingApproval {
             .unwrap();
         Self {
             checkpoint,
-            request,
+            record: InterruptRecord::unresolved(request),
             previous_fence,
             newer_graph,
         }
     }
 
+    pub(super) async fn approve(&mut self, store: &PostgresStore, tenant: &TenantId) {
+        let run = self.run_id();
+        let interrupt = self.record.request().intent().interrupt_id();
+        Box::pin(resolve(store, tenant, run, interrupt, approver())).await;
+        let record = store
+            .load_interrupt_record(tenant, run, interrupt)
+            .await
+            .unwrap();
+        assert_eq!(record.request(), self.record.request());
+        assert!(record.resolution().is_some());
+        self.record = record;
+        let ready = store.load_run(tenant, run).await.unwrap();
+        assert_eq!(ready.lifecycle().status(), RunStatus::Active);
+        assert_eq!(ready.unresolved_wait_count(), 0);
+        assert!(ready.lease().is_none());
+        assert!(ready.scheduler_ready_at().is_some());
+    }
+
     pub(super) async fn resume(&self, restored: &PostgresStore, tenant: &TenantId) {
         let run = self.run_id();
-        let interrupt = self.request.intent().interrupt_id();
+        let interrupt = self.record.request().intent().interrupt_id();
         let admission = restored
             .load_visible_agent_admission(tenant, run)
             .await
             .unwrap();
         assert_eq!(admission.checkpoint().graph(), self.checkpoint.graph());
         let saved = admission.run();
-        assert_eq!(saved.lifecycle().status(), RunStatus::Waiting);
-        assert_eq!(saved.unresolved_wait_count(), 1);
         assert!(saved.lease().is_none());
         assert_eq!(self.checkpoint.tenant_id(), tenant);
         assert_eq!(
@@ -387,17 +403,11 @@ impl WaitingApproval {
         );
         assert_eq!(
             restored
-                .load_interrupt_request(tenant, run, interrupt)
+                .load_interrupt_record(tenant, run, interrupt)
                 .await
                 .unwrap(),
-            self.request
+            self.record
         );
-        assert!(matches!(
-            restored
-                .claim_lease(tenant, run, AttemptId::generate())
-                .await,
-            Err(StoreError::RunNotRunnable)
-        ));
         assert!(matches!(
             restored
                 .load_run(&crate::tenant("unrelated-wait-restore"), run)
@@ -414,10 +424,21 @@ impl WaitingApproval {
         let rebuilt = interrupt_fixture(interrupt, &principal, Some((newer.graph(), &newer_calls)));
         assert!(rebuilt.registry.resolve(&self.newer_graph).is_some());
         assert_eq!(&rebuilt.graph.reference(), self.checkpoint.graph());
-        Box::pin(resolve(restored, tenant, run, interrupt, principal)).await;
+        if self.record.resolution().is_none() {
+            assert_eq!(saved.lifecycle().status(), RunStatus::Waiting);
+            assert_eq!(saved.unresolved_wait_count(), 1);
+            assert!(matches!(
+                restored
+                    .claim_lease(tenant, run, AttemptId::generate())
+                    .await,
+                Err(StoreError::RunNotRunnable)
+            ));
+            Box::pin(resolve(restored, tenant, run, interrupt, principal)).await;
+        }
         let ready = restored.load_run(tenant, run).await.unwrap();
         assert_eq!(ready.lifecycle().status(), RunStatus::Active);
         assert_eq!(ready.unresolved_wait_count(), 0);
+        assert!(ready.scheduler_ready_at().is_some());
         let lease = restored
             .claim_lease(tenant, run, AttemptId::generate())
             .await

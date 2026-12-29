@@ -301,17 +301,20 @@ resumable procedure. See the PostgreSQL
 [`pg_dump`](https://www.postgresql.org/docs/16/app-pgdump.html), and
 [`pg_restore`](https://www.postgresql.org/docs/16/app-pgrestore.html) documentation.
 
-Before restoring service, exercise a waiting Run in the same tenant as the
-retired Run. Use a designated test Run, its recorded graph version and digest,
-and the executors the deployment retains for that version. In the isolated
-restore, compare the pending approval and Checkpoint with their saved IDs and
-Journal head. Resolve the original approval using a test identity authorized
-for that Run. Drive the Run from the restored state and check that only the
-successor executes. If the backup also contains a newer version of the same graph, load
-both versions and their executors. Check the successor Checkpoint against the original
-graph reference and verify that the newer executors received zero calls. Keep the
-restore isolated if the pinned graph or executor
-is unavailable.
+Before restoring service, [exercise two test Runs](child-join-backup-restore-qualification.md)
+in the retired Run's tenant. Compare their restored Checkpoints, interrupt
+histories and Journal heads with the source snapshot.
+
+- **Waiting for approval**. Verify that the worker cannot claim a lease.
+  Resolve the original approval with a test identity authorized for that Run.
+- **Active after approval, without a lease**. Verify the original resolution,
+  the complete Journal and scheduler readiness. Do not submit a second approval.
+
+For both Runs, load the recorded graph version and digest and its retained
+executors. If a newer graph version is present, load both. Claim a new lease
+with a higher fencing epoch. Check that only the original successor runs once
+and the proposed Checkpoint references the original graph. Keep the restore
+isolated if a pinned executor or graph is unavailable or any check fails.
 
 ### Inventory registered Artifacts in the backup snapshot
 

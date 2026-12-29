@@ -1149,7 +1149,7 @@
       "source_step_sha256": "16a5cf71355c88693329f776302eefc8775b6df39998b73ca17a17ef96fd5b89",
       "shard": "process",
       "candidate_index": 22,
-      "equivalence": "original consumed Child Join and retired Run snapshot restore plus same-tenant pending approval recovery under the pinned graph; source_step_sha256 retains its historical identity"
+      "equivalence": "Preserves consumed Child Join and retired Run snapshot restore. Rejects retirement of waiting and active Runs in the same tenant and recovers both under their pinned graph. The original source step digest stays unchanged."
     },
     {
       "source_index": 27,
@@ -1424,7 +1424,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "c7966c80ed51f23a84815b6d1d0624f03df9b88519db919572f7e42e702d1856",
+  "current_candidate_workflow_sha256": "94ca0d9139a8d4c076f0d90f7476c141177727527a1fa0271ce5062f7d0ca716",
   "explicit_extra_steps": [
     {
       "shard": "native",
