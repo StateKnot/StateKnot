@@ -24,6 +24,8 @@ use stateknot_core::BoxFuture;
 use thiserror::Error;
 
 mod protocol;
+#[cfg(all(target_os = "linux", feature = "experimental-mcp-stdio-linux-owner"))]
+pub(crate) mod stdio;
 
 use protocol::{
     DecodedToolResult, ParsedMessage, allocate_client_binding_id, allocate_monotonic_id,

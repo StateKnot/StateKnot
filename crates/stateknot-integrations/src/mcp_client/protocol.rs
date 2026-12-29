@@ -34,7 +34,7 @@ pub(super) enum ParsedMessage {
     Notification(McpNotification),
 }
 
-// HTTP and future stdio callers bind continuation ownership after wire decoding.
+// HTTP binds continuation ownership after decoding. Stdio accepts only complete results.
 // This value contains no client, owner, credentials, or transport policy.
 pub(super) enum DecodedToolResult {
     Complete(McpCompleteToolResult),
