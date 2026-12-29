@@ -12,7 +12,7 @@ SPDX-License-Identifier: Apache-2.0
 - Supersedes: None
 - Superseded by: None
 - Review baseline: c7d8768356b30207cd637d81e406056b745d35ac
-- Note: implementation unavailable; public names remain provisional while Draft
+- Note: public names remain provisional while Draft
 - [中文对照](0024-owned-bounded-mcp-stdio.zh-CN.md)
 
 ## Summary
@@ -24,7 +24,11 @@ session; it has no independent OS-owner capability. Dropping a request never
 transfers process ownership to that caller. The modern protocol profile is MCP 2026-07-28. HTTP MCP retains
 its existing contract.
 
-This is a proposed contract, not implemented or Supported stdio functionality.
+The [experimental Linux systemd profile](../mcp-stdio-linux-owner.md) allows
+one active call and only complete Tool results. It shares the HTTP decoder
+and rejects interactive continuations. [PR #205](https://github.com/StateKnot/StateKnot/pull/205)
+proposes a narrower contract for review. The concurrent, interactive contract
+below remains a proposal. The experiment grants no Supported status.
 Acceptance requires resolving the platform owner and dependency questions
 below. Parser tests, an SDK child transport, and termination of the initial
 child alone cannot satisfy this RFC.

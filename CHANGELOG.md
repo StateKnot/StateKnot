@@ -162,6 +162,12 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Add an opt-in [Linux systemd MCP stdio session](docs/mcp-stdio-linux-owner.md)
+  for a pinned local Tool catalog. It accepts one call at a time, records
+  whether a failed call may have been sent and verifies process-tree cleanup.
+  The [standalone consumer](examples/mcp-stdio-consumer/Cargo.toml) pins the
+  experimental SDK by Git revision.
+
 - Exercise scoped Wait COMMIT request/response loss with real writer termination,
   authorized two-condition resolution and cold Driver continuation on PostgreSQL
   16/17, preserving the original Wait facts after Return. See the bounded

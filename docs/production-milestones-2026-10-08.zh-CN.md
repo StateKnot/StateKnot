@@ -253,9 +253,12 @@ token不fallback，Tool真实数值反例与Prompt字符串schema边界明确；
 
 [RFC-0024 草案](rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md)将 stdio 的完整 session
 Interface、目录准入、关联/聚合限额、逐调用发送阶段、取消及完整进程树清理、
-凭据作用域和不确定外部效果收口为独立提案。现有 HTTP 行为与拟议 stdio 映射的
-实际差别已明确；Linux 外层 owner、Windows 权限/Job owner、最终资源表示与可编译
-公开类型仍待选型及原生验证。草案不构成已实现 stdio 或 R1 关闭。
+凭据作用域和不确定外部效果收口为独立提案。当前候选已接入
+[实验性 Linux systemd 会话](mcp-stdio-linux-owner.zh-CN.md)和固定 SDK 提交的独立消费者。
+范围限于单个在途调用与完整 Tool 结果，交互式续接仍由 HTTP 处理。
+[PR #205](https://github.com/StateKnot/StateKnot/pull/205) 的范围调整仍待审阅。
+原草案中的并发、交互、Windows owner 和最终资源限额仍开放。原生验收以对应提交的
+实际工作流记录为准，R1 尚未关闭。
 
 ### 退出条件
 

@@ -12,14 +12,18 @@ SPDX-License-Identifier: Apache-2.0
 - 替代：无
 - 被替代：无
 - 审阅基准：c7d8768356b30207cd637d81e406056b745d35ac
-- 说明：尚无实现；公开名称在 Draft 阶段仍可修订。
+- 说明：公开名称在 Draft 阶段仍可修订。
 - [英文对照](0024-owned-bounded-mcp-stdio.md)
 
 ## 摘要
 
 新增一个拥有 MCP stdio 生命周期的 session：启动显式配置的 executable，完成整个有界工具目录的准入，关联并发请求，并负责整个受约束进程树的关闭。可 Clone 的 client 共享由 session 控制的准入状态，不持有独立 OS owner 能力；丢弃请求不会把进程所有权移交给调用者。协议固定为 modern MCP 2026-07-28，HTTP MCP 保留其现有契约。
 
-这是拟议契约，没有实现，也不是 Supported stdio 功能。接受前必须解决下述平台 owner 与依赖选型。parser 测试、SDK child transport 或仅终结初始 child 均不足以满足本 RFC。
+[实验性 Linux systemd 实现](../mcp-stdio-linux-owner.zh-CN.md)每次只允许一个调用，
+仅接收完整 Tool 结果。它与 HTTP 共享解码器，收到交互式续接要求时拒绝继续。
+[PR #205](https://github.com/StateKnot/StateKnot/pull/205) 提出的限定契约仍待审阅。
+下文的并发和交互能力仍属提案，实验实现尚未取得 Supported 资格。
+接受前必须解决下述平台 owner 与依赖选型。parser 测试、SDK child transport 或仅终结初始 child 均不足以满足本 RFC。
 
 ## 动机
 
