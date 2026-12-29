@@ -33,6 +33,7 @@ cargo run -p stateknot-core --example model_stream --locked
 cargo run -p stateknot-core --example protocol_adapter --locked
 cargo test -p stateknot-core --test dependency_boundary --locked
 cargo test -p stateknot-core --test fixture_catalog --locked
+cargo test -p stateknot-core --test child_account_upgrade --locked
 cargo test -p stateknot-core --test public_type_inventory --locked
 cargo test -p stateknot-core --test public_enum_variants --locked
 cargo test -p stateknot-core --test canonical_execution_wires --locked
@@ -50,7 +51,7 @@ core runtime-neutrality review is updated deliberately.
 
 ## Sealed compatibility fixture corpus
 
-The versioned `catalog-v1.json` closes the inventory around all 49 currently
+The versioned `catalog-v1.json` closes the inventory around all 50 currently
 committed Core compatibility fixture documents. Every entry binds the exact file
 bytes with SHA-256, including negative vectors that deliberately cannot be RFC
 8785 canonicalized. The catalog root separately binds the ordered path, schema,
@@ -80,6 +81,30 @@ explicitly; all 314 prior output pins and canonical wires remain exact. Use new
 immutable input schema/Tool versions and retain the matching old executable
 and registry for admitted work and rollback. Final-source qualification and
 acceptance remain pending.
+
+### Reading a child budget account across an upgrade
+
+The [upgrade test](../crates/stateknot-core/tests/child_account_upgrade.rs)
+reads a reservation and its settlement written by the published
+[`stateknot-core 0.1.0-alpha.1`](https://github.com/StateKnot/StateKnot/tree/9f697735b8a0164197bd06697d07d8c63d169b68/crates/stateknot-core).
+It pins both canonical byte streams. The reservation already matches
+`/children/accounts/1` in `core-admission-transcript-wires-v1.json`.
+The [settled snapshot](../crates/stateknot-core/tests/fixtures/core-child-account-alpha-v1.json)
+records a failed child. Applying the receipt before or after a restart charges
+seven input tokens and 11 micro-USD once. The child's peak fan-out stays local.
+Later parent usage can exhaust the remaining USD budget. Even one micro-USD
+over the limit stays recorded and blocks admission. The reader rejects
+conflicting receipts, unknown account versions and changed usage.
+
+To reproduce the snapshots, extract the published crate into an empty directory
+outside any workspace. Check the archive SHA-256 against
+`2c262ff26419879425dd7435107c128513e45f6ba763df5ce453605c35b3ac7e`.
+Append the [test-only exporter](qualification/child-account-alpha-writer.rs)
+to the extracted `src/child_run_budget_tests.rs`. In that copy run
+`cargo +1.88.0 test --locked --lib export_account_for_upgrade`.
+Compare the SHA-256 of `reserved.json` and `settled.json` with the two constants
+in the upgrade test. Both snapshots use account format v1. Database upgrades,
+process replacement and other release versions need their own evidence.
 
 ### Value-level fixture and property coverage
 

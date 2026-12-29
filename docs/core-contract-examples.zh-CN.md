@@ -30,6 +30,7 @@ cargo run -p stateknot-core --example model_stream --locked
 cargo run -p stateknot-core --example protocol_adapter --locked
 cargo test -p stateknot-core --test dependency_boundary --locked
 cargo test -p stateknot-core --test fixture_catalog --locked
+cargo test -p stateknot-core --test child_account_upgrade --locked
 cargo test -p stateknot-core --test public_type_inventory --locked
 cargo test -p stateknot-core --test public_enum_variants --locked
 cargo test -p stateknot-core --test canonical_execution_wires --locked
@@ -46,7 +47,7 @@ Metadata，并把全部直接普通依赖和开发依赖与已审查白名单比
 
 ## 封闭的兼容性 Fixture 语料库
 
-版本化的 `catalog-v1.json` 对当前提交的全部 49 份 Core 兼容性 Fixture
+版本化的 `catalog-v1.json` 对当前提交的全部 50 份 Core 兼容性 Fixture
 文档建立封闭清单。每个条目以 SHA-256 绑定文件的精确字节，其中包括刻意无法按
 RFC 8785 Canonicalize 的非法输入反例。目录根摘要则通过带 Domain Separation 的
 RFC 8785 Preimage，绑定有序的路径、Schema 与内容摘要记录。
@@ -70,6 +71,26 @@ schema，使其接受 reader 已支持并规范化的大小写混合名称。精
 原有 314 个输出 pin 和规范 wire 保持一致。使用新的不可变输入 schema/Tool 版本，
 为已准入工作和回滚保留匹配的原 executable 与 registry。最终源码验收及草案
 接受仍待完成。
+
+### 跨版本恢复子 Run 预算账户
+
+[升级测试](../crates/stateknot-core/tests/child_account_upgrade.rs)读取已发布的
+[`stateknot-core 0.1.0-alpha.1`](https://github.com/StateKnot/StateKnot/tree/9f697735b8a0164197bd06697d07d8c63d169b68/crates/stateknot-core)
+写出的预留和结算记录，并分别核对规范字节的摘要。预留记录与
+`core-admission-transcript-wires-v1.json` 的 `/children/accounts/1` 相同。
+[已结算快照](../crates/stateknot-core/tests/fixtures/core-child-account-alpha-v1.json)
+记录了一个失败的子 Run。无论从结算前还是结算后恢复，应用同一回执只计入
+7 个输入令牌和 11 微美元。子 Run 的扇出峰值留在子级。父 Run 后续用量可耗尽
+美元余额。即使只超出 1 微美元，账户也保留超额费用并阻止继续准入。
+测试还验证冲突回执、未知账户版本和用量损坏会被分别拒绝。
+
+复现时，在工作区外的空目录中解压已发布的 crate。先核对原包的 SHA-256 为
+`2c262ff26419879425dd7435107c128513e45f6ba763df5ce453605c35b3ac7e`。
+把[测试导出函数](qualification/child-account-alpha-writer.rs)追加到解压副本的
+`src/child_run_budget_tests.rs`，在副本内运行
+`cargo +1.88.0 test --locked --lib export_account_for_upgrade`。
+将 `reserved.json` 和 `settled.json` 的 SHA-256 与升级测试中的两个常量比对。
+这两份快照均使用账户格式 v1。数据库升级、进程替换和其他发布版本仍须分别验证。
 
 ### 值类型的 Fixture 与属性测试映射
 
