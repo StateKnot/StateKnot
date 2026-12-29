@@ -127,6 +127,37 @@ schema，使其接受 reader 已支持并规范化的大小写混合名称。精
 | 委托交集 | caller、grant、policy scope 与三方位集合交集一致，满足结合律且不能扩大任何参与方权限。已有两方交换律和幂等模型继续执行。 |
 | 扩展限制 | 完整 map 字节、单 key 字节和条目数接受精确边界，拒绝收窄一个单位；重复条目失败。独立嵌套树模型核对紧凑字节、深度、容器条目、排除 key 的值节点、解码字符串字节与 key 字节；raw/materialized 构造均符合收窄 profile，精确边界通过、减一拒绝，尾部空白命中 raw 字节门禁。Opaque/schema-bound 扩展的构造和收紧会重新验证原先较宽的值，不能绕过逐值限制。既有插入顺序/字节会计属性与硬限制确定性测试继续执行。 |
 
+### 子任务结算与恢复
+
+[子任务账户模型](../crates/stateknot-core/src/child_run_budget_tests.rs)在上述模型之外，
+分别检查尚未结算、已结算一个子任务和全部结算三个状态。两个子任务各预留四分之一容量，
+按生成的顺序结算。每次重新读取规范字节后，用独立计数核对父任务直接用量、已结算费用、
+输入令牌及美元和人民币剩余额度。未结算的预留占用容量，只有实际费用计入支出。
+已知超支必须保留，重放不能再次收费。该模型验证 Core 值，数据库事务和进程恢复另测。
+
+```sh
+PROPTEST_RNG_SEED=20261008 cargo test --locked -p stateknot-core --lib -- \
+  child_run_admission::tests::budget_account::sibling_account_recovers_spend_and_capacity_at_each_settlement --exact
+```
+
+### 三个验收场景的领域值映射
+
+以下按[场景工作流](scenarios/README.md)核对 RFC-0001 第 8 项。应用载荷须使用固定的
+`SchemaReference` 和有界数据。成功解码本身不授予权限。
+
+| 工作流 | 领域值与绑定 | Core 之外的责任 |
+| --- | --- | --- |
+| GS-001 提交与 SSE | `TenantId`、`AgentSubmissionKey` 和 `AgentAdmissionIntent` 标识请求。`AgentAdmissionAuthority` 记录主体、权限范围、策略身份、摘要和证据。`JournalHead` 将事件位置和摘要绑定到 Run。 | 宿主验证签发方、隔离租户、逐操作授权，包括重放。SSE 游标属于传输层。 |
+| GS-001 调查与报告 | `AgentRequest` 承载事件输入。`Message` 及 `ContentMetadata` 标注不可信内容。`ModelInvocation` 和 `ToolInvocation` 记录尝试与结果。`AgentResult` 承载结构化报告、制品、来源和用量。 | 报告 schema 必须限制证据引用、操作和剩余风险的大小。只有应用可提供受信的 `Instruction`。 |
+| GS-001 写入与 GS-002 审批 | `InterruptRequestIntent` 绑定租户、Run、中断 ID、动作摘要、主体要求、范围和到期时间。`InterruptResolutionIntent` 将审批人和决定绑定到原请求头。`ToolAuthorizationReceipt` 绑定描述符、输入、策略和物理尝试。 | 签发和核验审批令牌时，宿主须绑定工具版本、规范参数、风险、审批人、策略、一次性随机值和到期时间。参数改变后原回执不能授权。幂等工具从原 `InvocationId` 派生 `ToolIdempotencyKey`。凭据在持久化载荷之外解析。 |
+| GS-001/002 限额与失败 | `ResolvedBudget` 涵盖轮数、令牌数、调用、写入、截止时间、并发、字节与各币种上限。用 `BudgetUsage` 和 `ChildRunBudgetAccount` 核算。`RunFailure`、`RunCancellationRequest` 与 `RunLifecycle` 保留结果。 | 计价和审批策略来自固定部署。无法证明结果的写入保持 `Unknown`，直到可对原 `ToolInvocation` 对账。持久化的 `JournalEvent` 提供审计来源，导出归 R3。 |
+| GS-002 计划、挂起与灰度部署 | 固定请求中的目标、`ArtifactRef` 中的计划和 `Checkpoint` 中的图与状态 schema。`InterruptRecord` 和 `DurableTimerRecord` 保存等待。`RunLease` 与 `RunFence` 控制接管。`PendingNodeResult` 与 `CheckpointBarrier` 将已完成工作绑定到后继路由。 | 图须声明不同审批权限和灰度、二次审批、回退分支。Store 执行栅栏与保留规则。法律保全和归档证据独立于 `RetentionClass`。 |
+| GS-003 发现与委托 | 适配器核验 `A2aAgentCard`、`A2aAgentInterface` 和 `A2aSecurityScheme`。远端上下文、任务与消息 ID 独立于本地 `RunId` 和 `InvocationId`。发送前绑定本地权限、收窄后的 `ScopeSet`、截止时间、预算和允许的制品表示。 | 宿主控制目的地、凭据受众、扩展协商和数据释放。远端元数据不能扩大本地权限。 |
+| GS-003 回应、更新与取消 | `A2aMessage`、`A2aTask`、`A2aSendMessageResponse`、`A2aTaskStatus` 与 `A2aStreamEvent` 属于适配器。追加输入须绑定 `RunInterruptKind::Input` 并经过授权解决。本地取消请求不能证明远端已终止。 | R4 须持久化 ID 映射、事件游标及取消结果。`OutboxDeliveryIntent` 和 `DeliveryFence` 提供本地投递事实。目的地鉴权、重试到期和接收方去重须独立取证。 |
+| GS-001/002/003 制品交接 | `ArtifactIdentity` 限定租户与 ID。`ArtifactRepresentation` 绑定媒体类型、长度、摘要与可选 schema。`ArtifactProvenance` 关联主体、Run 与事件。`ContentMetadata` 记录信任、安全标签和脱敏状态。`ArtifactParents` 和 `RetentionClass` 保留来源关系及保留类别。 | 发布前核实实际字节和准确的存储版本。远端 URL 须经接收策略核验。对象生命周期验收归 R2。 |
+
+这些绑定说明各场景所需的领域值。完整审批服务、持久化 A2A 投影和三个场景的实测仍需独立证据。
+
 ### Graph 状态与 checkpoint 模型
 
 两个模型覆盖 [RFC-0002](rfcs/0002-deterministic-graph-and-scheduler.md) 当前根

@@ -788,6 +788,89 @@ fn terminal_admission_and_direct_evidence_must_obey_parent_time_and_scope() {
 
 proptest! {
     #[test]
+    fn sibling_account_recovers_spend_and_capacity_at_each_settlement(
+        direct in 0_u64..=1_000_000,
+        charges in proptest::array::uniform2(0_u64..=400_000),
+        tokens in proptest::array::uniform2(0_u64..=300_000),
+        first in 0_usize..2,
+    ) {
+        use crate::{BudgetEvaluationError, CumulativeBudgetReservationError};
+
+        // Each reservation occupies a quarter of the parent's two currency
+        // limits and token allowance. A known charge may exceed its reservation.
+        let (mut value, graph) = policy_fixture(true);
+        with_fraction(&mut value, 4);
+        let usd = "USD".parse().unwrap();
+        let cny = "CNY".parse().unwrap();
+        let usage = |amount, input, peak| BudgetUsage::builder()
+            .input_tokens(TokenCount::new(input))
+            .fan_out(ExecutionCount::new(peak))
+            .known_costs(KnownCosts::try_new([Money::new(usd, amount)]).unwrap())
+            .build()
+            .unwrap();
+        let mut ledger = account(&value, &graph);
+        let mut children = Vec::new();
+        for i in 0..2 {
+            if i == 1 {
+                next_candidate(&mut value, 82);
+            }
+            let intent = value.intent().unwrap();
+            ledger = ledger.reserve(&intent, &graph, now()).unwrap();
+            children.push((intent, settlement(&value, usage(charges[i], tokens[i], 9))));
+        }
+        let head = later_head(&ledger);
+        let parent = usage(direct, 1, 2);
+        ledger = ledger.observe_direct(head.clone(), parent.clone()).unwrap();
+        let mut spent = direct;
+        let mut used_tokens = 1;
+        let mut settled = [false; 2];
+        for (step, next) in [None, Some(first), Some(1 - first)].into_iter().enumerate() {
+            if let Some(i) = next {
+                let (intent, receipt) = &children[i];
+                ledger = ledger.settle(intent.key(), receipt.clone()).unwrap();
+                settled[i] = true;
+                spent += charges[i];
+                used_tokens += tokens[i];
+            }
+            let bytes = ledger.canonical_bytes().unwrap();
+            ledger = serde_json::from_slice(&bytes).unwrap();
+            ledger.validate_for(&value.parent, &graph).unwrap();
+            prop_assert_eq!(ledger.canonical_bytes().unwrap(), bytes);
+            prop_assert_eq!(ledger.accounted_usage().unwrap(), usage(spent, used_tokens, 2));
+
+            // Replaying every durable decision after a reload may neither
+            // recreate released reservations nor add a second terminal charge.
+            let mut retry = ledger.observe_direct(head.clone(), parent.clone()).unwrap();
+            for ((intent, receipt), done) in children.iter().zip(settled) {
+                retry = retry.reserve(intent, &graph, now()).unwrap();
+                let actual = ledger.entry(intent.key()).unwrap().settlement();
+                prop_assert_eq!(actual, done.then_some(receipt));
+                if done {
+                    retry = retry.settle(intent.key(), receipt.clone()).unwrap();
+                }
+            }
+            prop_assert_eq!(&retry, &ledger);
+            let pending = 2 - u64::try_from(step).unwrap();
+            let projected = spent + pending * 250_000;
+            let remaining = ledger.remaining(now());
+            if projected > 1_000_000 {
+                let error = BudgetEvaluationError::CostLimitExceeded {
+                    limit: Money::new(usd, 1_000_000),
+                    actual: Money::new(usd, projected),
+                };
+                prop_assert_eq!(remaining.unwrap_err(), ChildRunBudgetError::Reservation(
+                    CumulativeBudgetReservationError::Capacity(error)
+                ));
+            } else {
+                let available = remaining.unwrap();
+                prop_assert_eq!(available.costs().get(usd), Some(Money::new(usd, 1_000_000 - projected)));
+                prop_assert_eq!(available.costs().get(cny), Some(Money::new(cny, 7_000_000 - pending * 1_750_000)));
+                prop_assert_eq!(available.input_tokens(), TokenCount::new(1_000_000 - used_tokens - pending * 250_000));
+            }
+        }
+    }
+
+    #[test]
     fn repeated_settlement_never_double_charges(tokens in 0_u64..500, replays in 0_usize..12) {
         let (mut value, graph) = policy_fixture(true);
         with_fraction(&mut value, 2);
