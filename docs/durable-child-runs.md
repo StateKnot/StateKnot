@@ -78,17 +78,34 @@ Fresh quarantine, unresolved Tool/Model work, unpriced usage, unsettled children
 or another unfinished ordinary owner still reject closure. Failure-close keeps
 its original strict unfinished-work checks.
 
-Consumers of both closure event versions must register the v2 reference/document
-from `PostgresStore::graph_frame_join_stop_event_schema()` alongside the unchanged
-v1 `graph_frame_closure_event_schema()` document in the offline schema registry.
-Migration 37 and the matching schema-37 reader/writer and 54-table role profile
-are required; v1 bytes and digest domains are preserved. The
-[selected Store qualification record](qualification/experimental-scoped-join-owner-stop-2026-10-18.md)
-binds the actual source, executed cases and remaining gates. Broader cancellation
-and failure cases, Root ConfirmCancellation, nested Driver integration and full
-fault/compatibility/CI qualification remain separate requirements before this
-profile becomes Supported. The Driver continues to reject reachable scoped child
-declarations until that integration is complete.
+If cancellation arrives **after publication and before consumption**, the v3
+closure introduced in migration 38 also retains the original publication and
+its complete terminal binding. The parent can reach `Cancelled` with the owner
+still recorded as `Executing`. That history grants no permission to resume it.
+The Store verifies the closed frames and their account before following the
+Join back to the child and its original caller, in the same transaction.
+
+Use the matching [database deployment](postgresql-configuration.md) and register
+all three event schemas offline, using `PostgresStore::graph_frame_closure_event_schema()`,
+`graph_frame_join_stop_event_schema()` and `graph_frame_published_join_stop_event_schema()`.
+The [earlier v2 qualification](qualification/experimental-scoped-join-owner-stop-2026-10-18.md)
+applies to unpublished Joins only. The scoped Driver remains experimental.
+
+The [cancellation test](../crates/stateknot-runtime/tests/postgres/scoped_child_join_parent_terminal.rs)
+also runs a child whose Tool write reaches `Unknown`. It kills the writer and
+requires a replacement process to reconcile that same attempt before settlement.
+After publication, the parent cancels without consuming the Join. A fresh Store
+must recover one write and 25 micro-USD in total (two model turns at 7 each and
+one Tool at 11). These are fixture prices. The test uses a controlled receipt
+provider and makes no guarantee about an external provider's durability.
+
+Set `STATEKNOT_TEST_DATABASE_URL` to an isolated test database and run on each
+supported PostgreSQL major. Expect one `RECONCILED_CANCEL` record and a passing test.
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-runtime \
+  --test postgres -- published_unconsumed_scoped_join_cancellation --nocapture --test-threads=1
+```
 
 ## PostgreSQL transactional storage (migration 20)
 

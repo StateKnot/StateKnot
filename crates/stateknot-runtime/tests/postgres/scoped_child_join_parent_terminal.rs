@@ -982,24 +982,39 @@ impl GraphLifecycleEvidenceProvider for PublishedJoinCancellationEvidence {
 }
 
 #[tokio::test]
-#[allow(clippy::too_many_lines)]
 async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage_without_resume() {
-    use futures_util::FutureExt;
     let _guard = DATABASE_TEST_MUTEX.lock().await;
     let Some(store) = test_store().await else {
         return;
     };
-    let native = provider_native_fixture_with_budget(
-        store.clone(),
-        false,
-        false,
-        false,
-        None,
-        NativeBudgetMode::Durable,
-    );
+    for reconcile_tool in [false, true] {
+        Box::pin(qualify_published_cancellation(&store, reconcile_tool)).await;
+    }
+    store.close().await;
+}
+
+#[allow(clippy::too_many_lines)]
+async fn qualify_published_cancellation(store: &PostgresStore, reconcile_tool: bool) {
+    use futures_util::FutureExt;
+    let native = if reconcile_tool {
+        priced_fixture(store, true)
+    } else {
+        provider_native_fixture_with_budget(
+            store.clone(),
+            false,
+            false,
+            false,
+            None,
+            NativeBudgetMode::Durable,
+        )
+    };
     let (fixture, leaf) = fresh_graphs(native.definition.graph(), native.definition.descriptor());
     let schemas = fresh_schemas(&fixture, &leaf, &native);
-    let tenant = tenant("scoped-published-join-cancellation-red");
+    let tenant = tenant(if reconcile_tool {
+        "scoped-published-join-cancellation-reconciled"
+    } else {
+        "scoped-published-join-cancellation-red"
+    });
     let ids = AgentRunIds::generate();
     let run = ids.run_id();
     let request = durable_admission_request(
@@ -1050,7 +1065,7 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
         terminal_calls: Arc::new(AtomicUsize::new(0)),
     });
     let registry = fresh_registry(
-        &store,
+        store,
         &fixture,
         &leaf,
         &native,
@@ -1120,32 +1135,37 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
     assert!(original_join.binding().is_none());
     assert!(original_join.consumed().is_none());
     let child_run = child_intent.provenance().run_id();
-    let child_fence = store
-        .claim_lease(&tenant, child_run, AttemptId::generate())
-        .await
-        .unwrap()
-        .lease()
-        .fence()
-        .clone();
-    let child_loop = DurableAgentLoop::new(
-        store.clone(),
-        native.registry.clone(),
-        Arc::new(ProviderNativeAgentLifecycleEvidence::new(
-            native.definition.clone(),
-            store.clone(),
-        )),
-        DurableGraphDriverOptions::default(),
-        DurableGraphLifecycleOptions::default(),
-    )
-    .unwrap();
-    let child_result = child_loop
-        .run(child_fence, CancellationSignal::never())
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
         .await
         .unwrap();
-    assert!(matches!(
-        child_result.outcome(),
-        AgentLoopOutcome::Succeeded(BarrierCommitOutcome::Committed { .. })
-    ));
+    let replacement = if reconcile_tool {
+        Some(
+            Box::pin(replace_unresolved_child_writer(
+                store,
+                &pool,
+                &schemas,
+                &key,
+                original_join.registration(),
+            ))
+            .await,
+        )
+    } else {
+        let child_fence = store
+            .claim_lease(&tenant, child_run, AttemptId::generate())
+            .await
+            .unwrap()
+            .lease()
+            .fence()
+            .clone();
+        let child_result = Box::pin(run_native_child(store, &native, child_fence)).await;
+        assert!(matches!(
+            child_result.outcome(),
+            AgentLoopOutcome::Succeeded(BarrierCommitOutcome::Committed { .. })
+        ));
+        None
+    };
     let child = store.load_run(&tenant, child_run).await.unwrap();
     assert_eq!(child.lifecycle().status(), RunStatus::Succeeded);
     assert!(child.lease().is_none());
@@ -1153,7 +1173,20 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
     assert_eq!(child_usage.model_turns().get(), 2);
     assert_eq!(child_usage.tool_calls().get(), 1);
     assert_eq!(child_usage.unpriced_cost_events(), ExecutionCount::ZERO);
-    assert_eq!(application_calls(&counters, &native), [1, 0, 0, 0, 2, 1]);
+    // In the recovery case only the two child processes may contact providers.
+    let expected_calls = if reconcile_tool {
+        assert_eq!(child_usage.model_attempts(), ExecutionCount::new(2));
+        assert_eq!(child_usage.write_calls(), ExecutionCount::new(1));
+        let usd = "USD".parse().unwrap();
+        assert_eq!(
+            child_usage.known_costs().get(usd),
+            Some(Money::new(usd, 25))
+        );
+        [1, 0, 0, 0, 0, 0]
+    } else {
+        [1, 0, 0, 0, 2, 1]
+    };
+    assert_eq!(application_calls(&counters, &native), expected_calls);
     let reconciled = DurableChildReconciler::new(
         store.clone(),
         schemas.clone(),
@@ -1185,11 +1218,6 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
         published_join.binding().unwrap().terminals()[0].usage(),
         &child_usage
     );
-    let pool = PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&std::env::var(DATABASE_URL_ENV).unwrap())
-        .await
-        .unwrap();
     let settled_child = child_facts(snapshot(&pool, &tenant).await, child_run);
     let settled_account = store
         .load_child_budget_account(&tenant, run)
@@ -1322,8 +1350,7 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
         direct_calls: AtomicUsize::new(0),
         other_calls: AtomicUsize::new(0),
     });
-    // Validate the complete actual cancellation ledger before the expected RED
-    // boundary; an unavailable reader is not a valid RED for owner-stop support.
+    // Authenticate the complete cancellation ledger before claiming the parent.
     let cancellation_direct = cancellation_evidence
         .usage_at(&tenant, run, &request_event.head())
         .await
@@ -1346,7 +1373,7 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
         .fence()
         .clone();
     assert!(f2.epoch() > f1.epoch());
-    assert_eq!(application_calls(&counters, &native), [1, 0, 0, 0, 2, 1]);
+    assert_eq!(application_calls(&counters, &native), expected_calls);
     println!(
         "PUBLISHED_JOIN_CANCEL_SETUP status_before_request={:?} publication={} consumed={} owner={:?} child_model={} child_tool={} cancellation_bytes={}",
         before_request.lifecycle().status(),
@@ -1431,6 +1458,13 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
     let cold_closure = cold.load_graph_frame_closure(&tenant, run).await.unwrap();
     let cold_join = cold.load_child_join(key.parent()).await.unwrap().unwrap();
     let cold_run = cold.load_run(&tenant, run).await.unwrap();
+    let cold_account = cold
+        .load_child_budget_account(&tenant, run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cold_account, after_account);
+    assert_eq!(cold_account.accounted_usage().unwrap(), expected_usage);
     let callbacks = (
         cancellation_evidence.direct_calls.load(Ordering::SeqCst),
         cancellation_evidence.other_calls.load(Ordering::SeqCst),
@@ -1444,25 +1478,21 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
     );
     drop(cancelling_loop);
     drop(parent_loop);
-    drop(child_loop);
     drop(evidence);
     drop(cancellation_evidence);
     drop(direct);
     pool.close().await;
     cold.close().await;
-    store.close().await;
 
     assert!(
         claim_retired,
         "only the original claimed fence may be retired"
     );
-    // Expected current-profile RED site, after real publication/cancellation,
-    // complete original operation ACKs and all Store resources have retired.
     assert!(
         confirmed,
         "published unconsumed Join must close the whole frame and confirm Root cancellation; actual={observed}"
     );
-    assert_eq!(applications, [1, 0, 0, 0, 2, 1]);
+    assert_eq!(applications, expected_calls);
     assert_eq!(callbacks, (1, 0));
     assert_eq!(after_run.lifecycle().status(), RunStatus::Cancelled);
     assert!(after_run.lease().is_none());
@@ -1554,6 +1584,22 @@ async fn published_unconsumed_scoped_join_cancellation_preserves_owner_and_usage
         serde_json::to_value(after_run.lifecycle()).unwrap()
     );
     assert_eq!(cold_run.journal_head(), after_run.journal_head());
+    if let Some(process) = replacement {
+        assert_eq!(native.tool_probes.load(Ordering::SeqCst), 0);
+        let receipt = json!({
+            "writer_pid": process.writer_pid,
+            "recovery_pid": process.recovery_pid,
+            "observer_pid": std::process::id(),
+            "invocation": process.invocation,
+            "parent_run": run,
+            "child_run": child_run,
+            "tool_writes": expected_usage.write_calls().get(),
+            "usd_micros": expected_usage.known_costs().get("USD".parse().unwrap()).unwrap().micro_units(),
+            "cancelled": after_run.lifecycle().status() == RunStatus::Cancelled,
+            "consumed": cold_join.consumed().is_some(),
+        });
+        writeln!(std::io::stderr().lock(), "RECONCILED_CANCEL {receipt}").unwrap();
+    }
 }
 
 // The older v1/v2 fault campaigns above remain byte-for-byte intact. These

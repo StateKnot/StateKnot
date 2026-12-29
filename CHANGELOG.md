@@ -12,6 +12,11 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix a stack overflow when cancelling a parent after its scoped Join has
+  been published and before the parent consumes it. The Store verifies the
+  closed frames and the Join in separate steps within the same transaction.
+  The wire format, accounting rules and database schema are unchanged.
+
 - Fix a PostgreSQL shutdown race where a connection returning during
   `PostgresStore::close()` could keep an idle session open until the last
   Store handle was dropped. The public API and schema are unchanged.

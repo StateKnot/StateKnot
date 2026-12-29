@@ -1004,7 +1004,6 @@ async fn anchored_record(
     Ok(record)
 }
 
-#[allow(clippy::too_many_lines)]
 pub(super) fn verified_record<'a>(
     tx: &'a mut Transaction<'_, Postgres>,
     stored: &'a StoredRun,
@@ -1012,6 +1011,28 @@ pub(super) fn verified_record<'a>(
 ) -> stateknot_core::BoxFuture<'a, Result<StoredGraphFrameClosure, StoreError>> {
     Box::pin(async move {
         let record = Box::pin(anchored_record(tx, row)).await?;
+        // Both the account and Join reads follow children back through their
+        // original callers to this closure's anchor. Release the frame verifier's
+        // stack before either read, in both fresh and replay transactions.
+        verify_closed_frames(tx, stored, &record).await?;
+        let intent = &record.intent;
+        verify_account(tx, intent).await?;
+        if let Some(stop) = &record.stopped_join {
+            verify_stopped_work(tx, intent, stop).await?;
+        } else {
+            ensure_settled_work(tx, intent.root.tenant_id(), intent.root.run_id()).await?;
+        }
+        Ok(record)
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn verify_closed_frames<'a>(
+    tx: &'a mut Transaction<'_, Postgres>,
+    stored: &'a StoredRun,
+    record: &'a StoredGraphFrameClosure,
+) -> stateknot_core::BoxFuture<'a, Result<(), StoreError>> {
+    Box::pin(async move {
         let intent = &record.intent;
         let tenant = intent.root.tenant_id();
         let run = intent.root.run_id();
@@ -1150,15 +1171,10 @@ pub(super) fn verified_record<'a>(
                 return Err(StoreError::corrupt("closed caller double completion"));
             }
         }
-        verify_account(tx, intent).await?;
-        if let Some(stop) = &record.stopped_join {
-            verify_stopped_work(tx, intent, stop).await?;
-        } else {
-            ensure_settled_work(tx, tenant, run).await?;
-        }
-        Ok(record)
+        Ok(())
     })
 }
+
 async fn verify_decision(
     tx: &mut Transaction<'_, Postgres>,
     stored: &StoredRun,
