@@ -114,6 +114,9 @@ schema，使其接受 reader 已支持并规范化的大小写混合名称。精
 输入令牌及美元和人民币剩余额度。未结算的预留占用容量，只有实际费用计入支出。
 已知超支必须保留，重放不能再次收费。该模型验证 Core 值，数据库事务和进程恢复另测。
 
+这个模型位于 Core 的库内测试中。Quality 任务使用下方固定种子单独运行它，
+并核对指定名称的测试确实通过。完整工作区测试另用随机种子运行该模型。
+
 ```sh
 PROPTEST_RNG_SEED=20261008 cargo test --locked -p stateknot-core --lib -- \
   child_run_admission::tests::budget_account::sibling_account_recovers_spend_and_capacity_at_each_settlement --exact
