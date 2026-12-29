@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # R1 核心契约验收缺口清单
 
-核对日期：2026-10-09。基线为 R0 JWT/JWKS 的已验证源码
+初次核对日期：2026-10-09。初始基线为 R0 JWT/JWKS 的已验证源码
 `8c57db8cbff754428a2e876b98f7c2b6c3ef8edd`。
 本清单逐条对应 RFC 的验收项，记录已有证据、仍需实现或验证的边界及负责阶段。
 “已有证据”表示限定路径存在可执行验证，不表示对应完整条目或 RFC 已验收。
@@ -21,13 +21,39 @@ RFC-0001 至 RFC-0004 继续保持 Draft。
 | --- | --- | --- | --- |
 | C1 | 四个公开契约示例、MSRV CI、`dependency_boundary` 检查；原 RFC 已记录本项完成 | 后续修改继续保留这三个门禁 | R1 回归 |
 | C2 | 44 个 fixture 的封闭目录、内容摘要和 catalog root；38 个公开值类型逐型正/负规范往返；全部 18 个宏生成 UUIDv7 类型有闭合源码清单门禁；另有 67 个执行/持久化类型的 104 个完整正向 wire 映射、错误形状/重复键/未知字段及 32 个摘要字段替换/遗漏拒绝，八个原有构造族保留旧摘要与完整 wire 对照；Tool/Skill 授权证据等类型族已覆盖。570 个根导出项已有完整分类和编译器门禁：307 个 reader/writer 的规范 wire、308 个输入/default 及 308 个输出 schema pin、两个仅输出生产者和 246 个 Rust-only 代表实例；准入/子 Run/Join/续写完整载荷由六个原有构造族复现。RFC-0021 为全部 181 个封闭对象增加流式 map 门禁，文本/Value 拒绝完整、空、截短及扩展数组；嵌套 schema 和真实 Tool 零调用路径有回归，原 fixture/wire/双向 pin 保持一致。另有编译器核对的 71 枚举/298 替代分支、73 项规范 wire/digest 与错误形状/原始重复键检查；28 个原缺失分支由公开构造器补齐，43 份原文档保持精确字节。 | 当前根类型基准映射已补齐；继续变体组合与嵌套负向审查，复用 C3/C4/C6 的独立交付；文件数量不能代替覆盖率 | R1 |
-| C3 | 中英 Core guide 已映射五类要求；累计 44 个属性测试，每个 256 个有界样例，固定种子 CI 和普通随机运行；budget、reservation、scope、extension 等既有 proptest 保留；嵌套 JSON 的六维独立会计、精确/减一/随机收窄、UTF-16 规范树及宽值进入扩展时的重新收紧均有模型；另有七个复合预算模型，以独立宽整数会计和币种 map 核对所有用量字段、峰值、限制交集、收窄、预留及剩余容量，容量样例包含成功路径，逐维溢出/未列明币种有确定性拒绝；两个 Graph/checkpoint 模型的独立规范字节与摘要核对见 G2 | 已补齐标量构造/精度、Unicode 规范顺序、三方委托交集、嵌套 JSON/扩展逐值资源及纯预算组合模型；持久化 child account 和 uncertain effect 的端到端组合仍须独立验证；其他复合类型及完整变体审查继续开放 | R1 |
+| C3 | 中英 Core guide 已映射五类要求；原有 44 个属性测试，每个 256 个有界样例，固定种子 CI 和普通随机运行；budget、reservation、scope、extension 等既有 proptest 保留；嵌套 JSON 的六维独立会计、精确/减一/随机收窄、UTF-16 规范树及宽值进入扩展时的重新收紧均有模型；另有七个复合预算模型，以独立宽整数会计和币种 map 核对所有用量字段、峰值、限制交集、收窄、预留及剩余容量，容量样例包含成功路径，逐维溢出/未列明币种有确定性拒绝；两个 Graph/checkpoint 模型的独立规范字节与摘要核对见 G2 | 已补齐标量构造/精度、Unicode 规范顺序、三方委托交集、嵌套 JSON/扩展逐值资源及纯预算组合模型；另有[双子任务账户模型](core-contract-examples.zh-CN.md#子任务结算与恢复)核对两种结算顺序下的规范字节恢复、超支和幂等重放。数据库与不确定写入组合见 C9 和 D3，其他复合类型及完整变体审查继续开放 | R1 |
 | C4 | 三个固定 ASan/libFuzzer 入口覆盖严格有界 JSON/JCS、全部 307 个 reader、全部 298 个枚举替代分支和实际离线 schema 注册表；逐一重放固定语料后有限变异，保留未知字段、重复键、畸形 Unicode、深层/超大结构、可选输出及对象形状反例；输入 schema oracle 在实际 reader 接受后执行，输出 oracle 保留；源快照、锁文件、引擎、进程生命周期与资源有显式门禁，CI 保留失败和覆盖语料。见 [fuzz 指南](../fuzz/README.md)。 | [#160](https://github.com/StateKnot/StateKnot/pull/160) 最终源码通过全部 14 项 CI；本地与 CI 均重放 2,241 个种子并各目标执行 10,000 次变异，源快照及两份锁保持一致，合并 tree 与验收 tree 一致。本条有限资格门禁已补齐，后续新增反例继续回归；不替代穷尽覆盖、真实历史版本或 R7 独立安全评审 | R1 合并门禁；后续回归 |
 | C5 | 18 个第一方临时 context/key/credential/carrier 的序列化拒绝及构造对照；typed Tool 输入/输出缺少 JsonSchema 的完整编译失败实现；真实离线注册表拒绝非法 schema、非对象输入、缺失/替换 pin 及变化后的 descriptor，拒绝路径检查零应用调用 | 本轮补齐当前列举类型与 typed adapter 的证据；方向性 schema 修正属于 RFC-0019 已接受的限定源码契约，可选生产者 schema 由 RFC-0020 接受限定源码契约，新增类型继续纳入同样门禁；自定义 Serde 正确性仍须审查，SDK OAuth store records 只允许受信加密存储 | R1 回归 |
 | C6 | 当前格式的负向 fixture 和显式版本检查 | 支持窗口内 N-1/N-2 的真实历史 fixture、向前迁移、新版本拒绝与损坏拒绝；不能生成虚假的历史版本 | R1 契约；R6 升级 |
-| C7 | `dependency_boundary` 检查限定 core 的直接依赖；core 无 Tokio/provider/数据库依赖 | 保留传递依赖审查和最终不可变版本的依赖政策证据 | R1；R7 最终复核 |
-| C8 | 三个 GS 场景的规范文本、多个缩减 runtime/Host fixture | 逐值映射场景需要的身份、预算、消息、结果、恢复和审计值；完整场景运行另有门禁 | R1 映射；R6 运行 |
-| C9 | 脱敏诊断、跨租户、descriptor 替换、授权和未知结果等分散安全测试 | 按原 RFC 七类威胁整理审查记录并补漏；最终独立安全评审属于 R7 | R1；R7 |
+| C7 | `dependency_boundary` 固定直接依赖，当前锁文件的普通及构建依赖复核见下文 | 依赖变更时重查，发布时复核最终锁文件 | R1；R7 |
+| C8 | [三个 GS 场景的逐步映射](core-contract-examples.zh-CN.md#三个验收场景的领域值映射)覆盖身份、预算、消息、审批、恢复、审计和制品，并区分宿主与适配器责任 | 维护者核对映射；完整场景运行另行验收 | R1 映射；R6 运行 |
+| C9 | 下表按 RFC 的七项逐一列出可复查的测试、约束及适用边界 | 维护者审阅，独立安全评审另行验收 | R1；R7 |
+
+### 2026-12-29 Core 依赖与行为核对
+
+基于 `69ab27f` 的锁文件，运行
+`cargo tree -p stateknot-core --locked --edges normal,build --target all --prefix none --no-dedupe | sort -u`。
+去掉 Core 自身后，44 个不同的依赖包版本涵盖标识符、时间、编码、摘要、schema、
+派生宏及平台支持。异步接口只用 `futures-core`，未引入执行器、模型提供方、
+协议适配器、数据库、HTTP 服务端或遥测导出器。此项不涵盖测试依赖和其他 crate。
+
+下表列出可按名称复跑的回归。Core 单元测试使用 `cargo test -p stateknot-core --lib --locked`。
+外部测试须选择对应测试目标。最后一项须在隔离数据库设置 `STATEKNOT_TEST_DATABASE_URL`
+和 `STATEKNOT_REQUIRE_POSTGRES_TESTS=1`，并检查实际执行记录。
+
+| RFC-0001 第 9 项 | 可执行检查 | 仍需由部署或调用者保证 |
+| --- | --- | --- |
+| 指令提升 | `instructions_reject_untrusted_text_digest_tampering_and_unknown_fields` 拒绝不可信文本和摘要不符的指令 | 指令发布者身份由宿主验证 |
+| 描述符替换 | Runtime 的 `tool_registration` 测试 `changed_descriptor_cannot_resolve_an_existing_executable_binding` 拒绝变更描述符复用旧绑定 | 注册表与实际实现来源须可信 |
+| 跨租户 ID | `cross_tenant_parent_id_reuse_and_graph_substitution_fail_closed` 拒绝跨租户父 ID 和图替换 | 每次读取和恢复仍需验证调用方租户 |
+| 扩展越权 | `extension_values_have_closed_explicit_trust_modes` 和 `wire_duplicates_and_entry_overflow_stop_before_values_are_traversed` 检查信任模式、重复键和条目数 | 使用扩展前校验本地 schema 及权限 |
+| 私密数据格式化 | `sink_error_public_views_redact_private_source` 和 `recovery_handles_are_bounded_redacted_and_only_bind_unknown_outcomes` 核对公开诊断 | 受信代码不得把私有来源或句柄写入日志 |
+| 资源耗尽 | Core 的 `nested_json_properties` 测试 `exact_nested_limits_reject_every_one_byte_or_count_tightening` 检查多维限额 | 传输层需另限帧、并发和总时长 |
+| 外部写入结果不明 | Runtime 的 `postgres` 测试 `failure_close_real_tool_unknown_preserves_parent_and_child_account_until_authorized_reconciliation` 要求原尝试对账后才允许完成结算 | 对账回执来源和当前授权必须可验证，无证据时保留 `Unknown` |
+
+最后一项在 PostgreSQL 16.15 和 17.11 上分别运行，父写入和子写入两种情况均重建
+Store 与 Runtime。每版一条 `STATEKNOT_FAILURE_CLOSE_REAL_TOOL_UNKNOWN_EVIDENCE`
+记录，两个 profile 共 58 项检查通过。该用例使用受控工具，未替换操作系统进程。
 
 规范化/schema 的实现依赖选择仍需 GS-001 事件率下的测量，归 R6。
 后续 C4 回归保留了一个嵌套时间戳反例，修复校验前求值导致的算术 panic；
