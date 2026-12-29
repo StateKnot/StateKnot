@@ -154,6 +154,10 @@ settlement order. Pending reservations consume capacity. Only actual charges
 count as spend. Known overruns survive and replay cannot double-charge.
 Database transactions and process recovery require separate tests.
 
+This model lives in the Core library test suite. The Quality job runs it
+separately with the seed below and checks that the named test actually passed.
+The full workspace run also exercises it with a random seed.
+
 ```sh
 PROPTEST_RNG_SEED=20261008 cargo test --locked -p stateknot-core --lib -- \
   child_run_admission::tests::budget_account::sibling_account_recovers_spend_and_capacity_at_each_settlement --exact

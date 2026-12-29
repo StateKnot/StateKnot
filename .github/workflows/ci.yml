@@ -120,6 +120,16 @@ jobs:
           PROPTEST_RNG_SEED: "20261008"
         run: cargo test -p stateknot-core --test canonical_values --test value_properties --test nested_json_properties --test budget_composite_properties --test graph_state_properties --test graph_frame_contracts --test graph_frame_calls --test graph_frame_barriers --locked
 
+      - name: Replay the sibling settlement model with a fixed seed
+        env:
+          PROPTEST_RNG_SEED: "20261008"
+        run: |
+          set -euo pipefail
+          model=child_run_admission::tests::budget_account::sibling_account_recovers_spend_and_capacity_at_each_settlement
+          cargo test -p stateknot-core --lib --locked -- "$model" --exact | tee "$RUNNER_TEMP/sibling-settlement.log"
+          # An exact filter that no longer matches also exits successfully.
+          grep -Fxq "test $model ... ok" "$RUNNER_TEMP/sibling-settlement.log"
+
       - name: Verify optimized timestamp rejection with overflow checks
         env:
           RUSTFLAGS: "-C overflow-checks=on"
