@@ -452,3 +452,26 @@ appenders do not mean 100 concurrent locked database transactions. It does not
 qualify reference-topology throughput, fencing trials, failover or soak; those
 remain R6 requirements. Missing test database configuration is a hard failure
 when `STATEKNOT_REQUIRE_POSTGRES_TESTS=1`.
+
+## Atomic outbox enqueue under writer loss
+
+Use a disposable PostgreSQL 16 or 17 database with migration and test DDL
+permissions. Set `STATEKNOT_TEST_DATABASE_URL` to that database. This
+[test](../crates/stateknot-store-postgres/tests/postgres/outbox_interruption.rs)
+installs short-lived row triggers scoped to a fresh Run. Each trigger terminates
+only the database backend executing the test append.
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-store-postgres \
+  --test postgres -- outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent \
+  --exact --nocapture --test-threads=1
+```
+
+Expect nine `OUTBOX_WRITER_LOSS` records and one passing test. Interruptions
+occur before and after the journal insert, each of two delivery inserts and
+the Run head update, then once during deferred commit checks. Each must report
+SQLSTATE `57P01` at the expected Store operation and preserve the entire Run
+row with no events or deliveries. Retrying the same IDs must commit one event
+and two deliveries. Replaying the request must return the identical records.
+This covers rollback and local idempotency. A receiver still needs to deduplicate
+external delivery attempts.

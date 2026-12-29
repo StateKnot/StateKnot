@@ -363,3 +363,21 @@ sequence 及完整前序摘要链。Run 的投影 head 必须等于最后事件�
 pool；100 个并发应用 appender 不等于 100 个同时持有锁的数据库事务。参考拓扑
 吞吐、fencing 竞态、failover 和 soak 仍归 R6 验收。设置
 `STATEKNOT_REQUIRE_POSTGRES_TESTS=1` 后，缺少测试数据库配置会直接失败。
+
+## 写入连接中断时的 Outbox 原子入队
+
+将 `STATEKNOT_TEST_DATABASE_URL` 指向具有迁移和测试 DDL 权限的一次性 PostgreSQL 16
+或 17 数据库。[测试](../crates/stateknot-store-postgres/tests/postgres/outbox_interruption.rs)
+会短暂安装只匹配新建 Run 的行触发器，仅终止正在执行测试写入的数据库后端。
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-store-postgres \
+  --test postgres -- outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent \
+  --exact --nocapture --test-threads=1
+```
+
+应看到九条 `OUTBOX_WRITER_LOSS` 记录及一个通过的测试。中断点分别位于日志插入、
+两条投递记录各自插入、Run 头更新的前后，以及提交时的延迟检查。每次中断都须在
+预期 Store 操作上返回 SQLSTATE `57P01`，完整 Run 行不变，事件和投递记录均为空。
+同一组 ID 重试后只提交一个事件和两条投递记录，再次重放返回完全相同的记录。
+此项覆盖本地回滚与幂等性，外部接收方仍须对投递尝试去重。
