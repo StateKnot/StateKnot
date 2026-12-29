@@ -158,6 +158,14 @@ the advertised metadata. The successful case checks that interleaved progress
 notifications stay associated with the right request. Each case runs in a
 fresh generation and checks retirement of the observed process tree.
 
+Four dispatch faults exercise the same public consumer. The fixture writes
+two replies for one ID in a single pipe write, stops reading after a prefix
+of a request larger than the pipe, exceeds the 256 KiB stderr allowance by
+one byte, or exits while its descendant still holds the pipes. All four
+require `MayHaveBeenSent` and verified retirement. A retained client must
+then refuse a new call with `Closed` and `NotSent`. A host must reconcile
+the original effect before considering another write.
+
 ## Standalone qualification
 
 `record-generation <control-directory>` is for independently started
