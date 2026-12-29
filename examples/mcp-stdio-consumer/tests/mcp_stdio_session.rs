@@ -73,7 +73,7 @@ while not Path("observed").is_file():
     assert time.monotonic() < observe_deadline, "root observer acknowledgement did not arrive"
     time.sleep(0.01)
 
-messages = ["external-cancel-canary" if case == "cancelled" else "from consumer"]
+messages = ["external-cancel-canary" if case in ("cancelled", "shutdown-in-flight") else "from consumer"]
 if case == "happy":
     messages.extend(["business failure", "rpc failure", "after errors"])
 expected = iter(["server/discover", "tools/list"] + ["tools/call"] * len(messages))
@@ -102,6 +102,9 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
                           }
                       })
     elif method == "tools/list":
+        if case == "changed-pin":
+            tool["description"] = "Revised echo."
+            witness("fault.json", {"id": request_id, "description": tool["description"]})
         result["tools"] = [tool]
         if case == "partial-write":
             # The client cannot start its Tool request until we publish this catalog.
@@ -132,7 +135,7 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
             print(json.dumps({"jsonrpc": "2.0", "id": request_id,
                               "error": {"code": -32602, "message": "invalid parameters"}}), flush=True)
             continue
-        if case == "cancelled":
+        if case in ("cancelled", "shutdown-in-flight"):
             witness("request.json", {"id": request_id, "method": method,
                                      "nonce": params["arguments"]["message"]})
             idle()
@@ -148,6 +151,10 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
             idle()
         if case == "malformed":
             print('{"jsonrpc":"2.0","id":', flush=True)
+            idle()
+        if case == "stdout-log":
+            witness("fault.json", {"id": request_id, "line": "fixture log"})
+            print("fixture log", flush=True)
             idle()
         if case == "target-exit":
             witness("fault.json", {"id": request_id, "exit": 17})
@@ -351,9 +358,10 @@ async fn owned_session_discovers_calls_and_retires() {
     let case = env::var("STATEKNOT_STDIO_TEST_CASE").expect("native fixture case");
     let start_failure = match case.as_str() {
         "handshake-timeout" => Some(Deadline),
-        "wrong-version" => Some(Admission),
+        "wrong-version" | "changed-pin" => Some(Admission),
         "happy" | "malformed" | "oversized" | "wrong-id" | "input-required" | "cancelled"
-        | "duplicate-reply" | "partial-write" | "stderr-limit" | "target-exit" => None,
+        | "duplicate-reply" | "partial-write" | "stderr-limit" | "target-exit" | "stdout-log"
+        | "shutdown-in-flight" => None,
         _ => panic!("unknown native fixture case: {case}"),
     };
     let mut session = configured_session(&work, &case);
@@ -376,7 +384,7 @@ async fn owned_session_discovers_calls_and_retires() {
         assert_eq!(client.catalog().tools().len(), 1);
         let tool = client.catalog().find("echo").unwrap();
 
-        if case == "cancelled" {
+        if matches!(case.as_str(), "cancelled" | "shutdown-in-flight") {
             let witness = work.join("witness/request.json");
             assert!(!witness.try_exists().unwrap());
             let mut call =
@@ -391,12 +399,21 @@ async fn owned_session_discovers_calls_and_retires() {
                 .await
                 .expect_err("the witnessed request must still hold the dispatch slot");
             assert_fault(busy, Busy, NotSent);
-            drop(call);
+            if case == "shutdown-in-flight" {
+                session.begin_shutdown();
+                assert!(session.client().is_none());
+                let error = call
+                    .await
+                    .expect_err("shutdown must interrupt the pending call");
+                assert_fault(error, Closed, MayHaveBeenSent);
+            } else {
+                drop(call);
+            }
             assert!(session.client().is_none());
             session
                 .wait()
                 .await
-                .expect("verified retirement after dropped dispatched call");
+                .expect("verified retirement after interrupted dispatch");
             let (retired_identity, request) = read_witness(&witness);
             assert_eq!(retired_identity, identity);
             assert_eq!(
@@ -446,7 +463,8 @@ async fn owned_session_discovers_calls_and_retires() {
             } else {
                 let error = response.expect_err("the dispatched Tool request must fail");
                 let expected: &[McpStdioFailure] = match case.as_str() {
-                    "malformed" | "wrong-id" | "input-required" | "duplicate-reply" => &[Protocol],
+                    "malformed" | "wrong-id" | "input-required" | "duplicate-reply"
+                    | "stdout-log" => &[Protocol],
                     "partial-write" => &[Deadline],
                     "stderr-limit" => &[Closed],
                     // Loss of the owner or the application pipe can be observed first.
