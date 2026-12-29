@@ -58,6 +58,11 @@
       "content_digest": "sha256:4d6f7058329ae7a3cfa08fb1e23640b938fe9df5d718f630428e644c779eedc0"
     },
     {
+      "path": "core-child-account-alpha-v1.json",
+      "schema": "https://stateknot.github.io/schema/test-fixture/core-child-account-alpha/1.0.0",
+      "content_digest": "sha256:b975f1f174c4541b02704f20ec0d17c079de19e920499a48d24b39bf897bc35f"
+    },
+    {
       "path": "core-content-v1.json",
       "schema": "https://stateknot.github.io/schema/test-fixture/core-content/1.0.0",
       "content_digest": "sha256:7ad42f572b5d6786277d858862ddfda3723d60ae58c7fbb1b0f933c36baff3ac"
@@ -248,5 +253,5 @@
       "content_digest": "sha256:009dd22d4deeb72b6129bc42d863e0191ad1a804479fa5f6833d0002336ad20d"
     }
   ],
-  "root_digest": "sha256:04290f33bf571d66cb9104884580f9adaa72cf114dce1a5b19def24f4a146172"
+  "root_digest": "sha256:89693496a2a25001d1cdd1e7dde89c0a716f069ad636f714272a4c018e0f8ad9"
 }
