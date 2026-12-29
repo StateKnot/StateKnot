@@ -247,8 +247,9 @@ jobs:
           consumer_exit = None
           consumer_qualified = False
           consumer_cases = ["happy", "handshake-timeout", "malformed", "oversized",
-                            "wrong-version", "wrong-id", "input-required", "cancelled",
-                            "duplicate-reply", "partial-write", "stderr-limit", "target-exit"]
+                            "wrong-version", "wrong-id", "input-required", "cancelled", "shutdown-in-flight",
+                            "duplicate-reply", "partial-write", "stderr-limit", "target-exit",
+                            "changed-pin", "stdout-log"]
           if qualified:
               # Stage verified copies on a root-owned path. Execute the test
               # binary directly so the privileged step never invokes Cargo.
@@ -271,9 +272,11 @@ jobs:
               "partial-write": {"id": 3, "pipe_bytes": 4096, "read_bytes": 1024},
               "stderr-limit": {"id": 3, "stderr_before_last_byte": 262144},
               "target-exit": {"id": 3, "exit": 17},
+              "changed-pin": {"id": 2, "description": "Revised echo."},
+              "stdout-log": {"id": 3, "line": "fixture log"},
           }
           cases = ("happy", "handshake-timeout", "malformed", "oversized",
-                   "wrong-version", "wrong-id", "input-required", "cancelled", *fault_witnesses)
+                   "wrong-version", "wrong-id", "input-required", "cancelled", "shutdown-in-flight", *fault_witnesses)
           os.umask(0o022)
           staging = Path(tempfile.mkdtemp(prefix="stateknot-stdio-test-", dir="/run"))
           staging.chmod(0o755)
@@ -439,16 +442,16 @@ jobs:
                           "requestState": "resume-token",
                       }}, "expected an interactive Tool response to the admitted call")
                       save(directory / "protocol-witness.json", observed_response)
-                  elif case == "cancelled":
+                  elif case in ("cancelled", "shutdown-in-flight"):
                       observed_request = read_witness(witness / "request.json")
                       require(observed_request == {"id": 3, "method": "tools/call",
                                                   "nonce": "external-cancel-canary"},
-                              "cancelled case did not observe the exact outstanding Tool request")
+                              "interrupted case did not observe the exact outstanding Tool request")
                       save(directory / "protocol-witness.json", observed_request)
                   elif case in fault_witnesses:
                       observed_fault = read_witness(witness / "fault.json")
                       require(observed_fault == fault_witnesses[case],
-                              "consumer did not reach the expected Tool dispatch fault")
+                              "consumer did not reach the expected protocol fault")
                       save(directory / "protocol-witness.json", observed_fault)
                   wait_for(lambda: all(identity.exited_and_reaped() for identity in identities), (), 5,
                            "original consumer init or target tree remains live or zombie")

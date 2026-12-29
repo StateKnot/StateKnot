@@ -130,6 +130,12 @@ cargo +1.88.0 test --locked --manifest-path examples/mcp-stdio-consumer/Cargo.to
 原调用均须返回 `MayHaveBeenSent` 并核实进程树回收。保留的客户端再次调用时
 须返回 `Closed` 和 `NotSent`。宿主必须先核对原调用的外部结果，再决定是否再次写入。
 
+另有三个用例区分准入关闭的时机。只改变 Tool 描述也须在启动时返回
+`Admission` 和 `NotSent`。调用过程中 stdout 出现普通日志行须返回
+`Protocol` 和 `MayHaveBeenSent`。宿主调用 `begin_shutdown()` 后可继续轮询在途
+调用。服务端已观测到请求时，该调用须返回 `Closed` 和 `MayHaveBeenSent`。
+调用方仍须等待 `wait()` 核实回收。直接丢弃调用的情况由独立用例验证。
+
 ## 独立验收
 
 `record-generation <控制目录>` 用于独立启动的验收单元，要求恢复目录位于

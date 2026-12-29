@@ -166,6 +166,14 @@ require `MayHaveBeenSent` and verified retirement. A retained client must
 then refuse a new call with `Closed` and `NotSent`. A host must reconcile
 the original effect before considering another write.
 
+Three additional cases distinguish when admission closes. Changing only the
+Tool description must fail startup with `Admission` and `NotSent`. A plain log
+line on stdout during a call must fail with `Protocol` and `MayHaveBeenSent`.
+To stop a pending call, the host can invoke `begin_shutdown()` and continue
+polling the call. Once the server has observed the request, the interrupted
+call returns `Closed` and `MayHaveBeenSent`. The caller still needs to await
+`wait()` to verify retirement. Dropping the call is tested separately.
+
 ## Standalone qualification
 
 `record-generation <control-directory>` is for independently started
