@@ -164,8 +164,29 @@ python3 scripts/verify-postgres-growth.py --max-database-bytes "$database_limit"
 超出预算，即使排空后已经回落。退出码 2 表示样本无法比较。另行核对时间戳与计划中的
 开始、负载和排空时点。各节点分别留存序列，恢复、主备切换或部署变化后重新建立基线。
 
+#### 同时采集本机 WAL 目录大小
+
+使用已获准执行 [`pg_catalog.pg_ls_waldir()`](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-GENFILE)
+的监测账号。默认的数据库采样无需这项权限。若要同时核对 WAL，在上面的**每次**采样命令中
+加入 `--set=include_wal=1`。`psql` 报错时停止并丢弃该次输出。用同版本校验程序核对演练前
+批准的两项 WAL 字节预算。
+
+```sh
+python3 scripts/verify-postgres-growth.py --max-database-bytes "$database_limit" \
+  --max-growth-bytes "$growth_limit" --max-gap-seconds "$gap_limit" \
+  --max-wal-directory-bytes "$wal_limit" --max-wal-growth-bytes "$wal_growth_limit" \
+  "$baseline" "$under_load" "$drained"
+```
+
+`wal_directory_bytes` 汇总整个节点的 `pg_wal` 目录中该函数返回的普通文件大小，
+包括回收后复用的段。同一节点上多个数据库共享这部分空间，按节点计一次。
+文件大小可能与期间生成的 WAL 字节数、文件系统实际分配量不同。
+程序分别核对数据库和 WAL 目录的采样峰值及相对基线的最大增量。任一超限返回 1。
+预算缺失、混用两种样本或[服务启动时间](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-INFO-SESSION)
+发生变化时返回 2。重启后须重新采集基线。
+
 数据库总量包含整个数据库。StateKnot 关系占用已包含索引和 TOAST，也已计入数据库总量。
-另行记录数据、表空间和 WAL 所在卷的最低可用空间、备库空间、保留的 WAL 和备份占用。
+另行记录数据、表空间和 WAL 所在卷的最低可用空间、备库空间、保留及归档的 WAL 和备份占用。
 采样可能漏过两次观测之间的峰值。持续写入和无限期保全会持续占用容量。将结论限定在实测
 工作量与窗口内，并结合对象桶数据验收。[Artifact 存储手册](artifact-storage.zh-CN.md) ·
 [PostgreSQL 大小函数](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE)

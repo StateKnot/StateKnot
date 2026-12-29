@@ -1079,6 +1079,17 @@ jobs:
               and (.server_version_num / 10000 | floor) == $major
               and ([.database_oid, .relation_count, .database_bytes, .stateknot_relation_bytes] | all(positive_integer))
               and ([.started_at, .sampled_at] | all(type == "string" and length > 0)))' postgres-storage-growth.json
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -w -U postgres -d stateknot_test \
+            --set=deployment_id="$deployment" --set=include_wal=1 --file=- \
+            < crates/stateknot-store-postgres/ops/storage-growth.psql > postgres-wal-growth.json
+          jq -es '
+            length == 2 and (.[0] | has("wal_directory_bytes") | not)
+              and .[0].database_oid == .[1].database_oid
+              and .[0].deployment_id == .[1].deployment_id
+              and (.[1].wal_directory_bytes | type == "number" and floor == . and . > 0)
+              and (.[1].postmaster_started_at | type == "string" and length > 0)
+          ' postgres-storage-growth.json postgres-wal-growth.json
+          echo "WAL_DIRECTORY_SAMPLE=$(cat postgres-wal-growth.json)"
 
   postgres-protocol:
     name: PostgreSQL Protocol qualification (${{ matrix.version }})

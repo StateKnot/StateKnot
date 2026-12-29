@@ -23,8 +23,13 @@ def sample(second, size):
     }
 
 
+def with_wal(second, size):
+    return {**sample(second, 100), "wal_directory_bytes": size,
+            "postmaster_started_at": "2026-12-12T09:00:00+00:00"}
+
+
 class PostgresStorageGrowthTests(unittest.TestCase):
-    def run_cli(self, samples, capacity=110, growth=10, gap=10):
+    def run_cli(self, samples, capacity=110, growth=10, gap=10, extra=()):
         with tempfile.TemporaryDirectory() as directory:
             paths = []
             for i, record in enumerate(samples):
@@ -33,7 +38,8 @@ class PostgresStorageGrowthTests(unittest.TestCase):
                 paths.append(path)
             return subprocess.run(
                 [sys.executable, str(CLI), "--max-database-bytes", str(capacity),
-                 "--max-growth-bytes", str(growth), "--max-gap-seconds", str(gap), *paths],
+                 "--max-growth-bytes", str(growth), "--max-gap-seconds", str(gap),
+                 *extra, *paths],
                 text=True, capture_output=True, check=False,
             )
 
@@ -44,6 +50,53 @@ class PostgresStorageGrowthTests(unittest.TestCase):
         self.assertIs(report["passed"], True)
         self.assertEqual(report["peak_sampled_database_bytes"], 110)
         self.assertEqual(report["peak_growth_bytes"], 10)
+        self.assertNotIn("wal_passed", report)
+
+    def test_wal_peak_is_independent_of_database_growth_and_drain(self):
+        records = [with_wal(0, 1000), with_wal(10, 1100), with_wal(20, 900)]
+        for limit, growth, expected in [(1100, 100, 0), (1099, 100, 1), (1100, 99, 1)]:
+            with self.subTest(limit=limit, growth=growth):
+                result = self.run_cli(records, extra=("--max-wal-directory-bytes", str(limit),
+                                                      "--max-wal-growth-bytes", str(growth)))
+                self.assertEqual(result.returncode, expected, result.stderr)
+                report = json.loads(result.stdout)
+                self.assertIs(report["database_passed"], True)
+                self.assertIs(report["wal_passed"], expected == 0)
+                self.assertIs(report["passed"], expected == 0)
+                self.assertEqual(report["baseline_wal_directory_bytes"], 1000)
+                self.assertEqual(report["peak_sampled_wal_directory_bytes"], 1100)
+                self.assertEqual(report["drained_wal_directory_bytes"], 900)
+                self.assertEqual(report["peak_wal_growth_bytes"], 100)
+
+    def test_wal_pass_does_not_mask_database_failure(self):
+        records = [with_wal(0, 1000), with_wal(10, 1000), with_wal(20, 1000)]
+        result = self.run_cli(records, capacity=99, extra=(
+            "--max-wal-directory-bytes", "1000", "--max-wal-growth-bytes", "0"))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIs(report["database_passed"], False)
+        self.assertIs(report["wal_passed"], True)
+        self.assertIs(report["passed"], False)
+
+    def test_wal_samples_require_both_budgets_and_one_server_lifetime(self):
+        records = [with_wal(0, 1000), with_wal(10, 1000), with_wal(20, 1000)]
+        budgets = ("--max-wal-directory-bytes", "1000", "--max-wal-growth-bytes", "0")
+        for flags in ((), budgets[:2], budgets[2:], (*budgets[:3], "-1")):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.run_cli(records, extra=flags).returncode, 2)
+        invalid = [
+            sample(10, 100),
+            {**sample(10, 100), "wal_directory_bytes": 1000},
+            {**records[1], "postmaster_started_at": "2026-12-12T10:00:05Z"},
+            {**records[1], "postmaster_started_at": "2026-12-12T10:00:11Z"},
+        ]
+        invalid.extend({**records[1], "wal_directory_bytes": n}
+                       for n in (0, -1, None, True, "1000", 1.5))
+        for replacement in invalid:
+            with self.subTest(replacement=replacement):
+                result = self.run_cli([records[0], replacement, records[2]], extra=budgets)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(result.stdout, "")
 
     def test_postgres_fractional_seconds_with_trailing_zeroes_omitted(self):
         records = [sample(0, 100), sample(10, 110), sample(20, 100)]
