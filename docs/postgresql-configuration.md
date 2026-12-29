@@ -208,9 +208,34 @@ smaller final sample. Exit 2 means the samples cannot be compared. Check the tim
 against the planned start, workload and drain boundaries. Keep separate series for
 each node. Start a new baseline after a restore, failover or deployment change.
 
+#### Include the local WAL directory
+
+Use a monitoring login already authorized to execute
+[`pg_catalog.pg_ls_waldir()`](https://www.postgresql.org/docs/17/functions-admin.html#FUNCTIONS-ADMIN-GENFILE).
+The default database sample needs no such permission. For the combined check,
+add `--set=include_wal=1` to **every** sampling command above. Stop on any
+`psql` error and discard the failed sample. Use the matching verifier with
+both additional byte budgets approved before the drill.
+
+```sh
+python3 scripts/verify-postgres-growth.py --max-database-bytes "$database_limit" \
+  --max-growth-bytes "$growth_limit" --max-gap-seconds "$gap_limit" \
+  --max-wal-directory-bytes "$wal_limit" --max-wal-growth-bytes "$wal_growth_limit" \
+  "$baseline" "$under_load" "$drained"
+```
+
+`wal_directory_bytes` sums the sizes of ordinary files reported for the
+whole node's `pg_wal`, including recycled segments. Count it once per node,
+even when several databases share the server. It measures file sizes, which
+can differ from bytes generated or filesystem blocks in use. The report
+checks the peak and growth from baseline separately for each series.
+Either failure gives exit 1. Missing budgets, mixed samples or a changed
+[server start time](https://www.postgresql.org/docs/17/functions-info.html#FUNCTIONS-INFO-SESSION)
+give exit 2. Restart sampling from a new baseline after a server restart.
+
 Database bytes cover the whole database. StateKnot relation bytes include indexes and
 TOAST and are already part of that total. Record the free-space low-water mark on the
-actual data, tablespace and WAL volumes, standby space, retained WAL and backup storage
+actual data, tablespace and WAL volumes, standby space, retained and archived WAL, and backup storage
 independently. Sampling can miss peaks between observations. Continued writes and
 indefinite holds require capacity to keep growing. Use this result only for the measured
 workload and window. Pair it with the bucket observations in the

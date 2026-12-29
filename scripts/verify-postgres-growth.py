@@ -30,6 +30,10 @@ def utc(value):
 def verify(args):
     limit = integer(args.max_database_bytes, "max-database-bytes")
     growth_limit = integer(args.max_growth_bytes, "max-growth-bytes")
+    include_wal = args.max_wal_directory_bytes is not None or args.max_wal_growth_bytes is not None
+    if include_wal:
+        wal_limit = integer(args.max_wal_directory_bytes, "max-wal-directory-bytes")
+        wal_growth_limit = integer(args.max_wal_growth_bytes, "max-wal-growth-bytes")
     if args.max_gap_seconds <= 0:
         raise ValueError("max-gap-seconds must be positive")
     if len(args.samples) < 3:
@@ -54,6 +58,18 @@ def verify(args):
                 raise ValueError(f"{path}: missing {field}")
         identity = (sample["deployment_id"], sample["database"], oid, version, sample["in_recovery"])
         start, end = utc(sample["started_at"]), utc(sample["sampled_at"])
+        if include_wal:
+            wal_bytes = integer(sample["wal_directory_bytes"], "wal_directory_bytes")
+            boot = utc(sample["postmaster_started_at"])
+            if not wal_bytes or boot > start:
+                raise ValueError(f"{path}: invalid WAL directory sample or server start time")
+            identity += (boot,)
+            if scope is None:
+                wal_baseline = wal_peak = wal_bytes
+            else:
+                wal_peak = max(wal_peak, wal_bytes)
+        elif "wal_directory_bytes" in sample or "postmaster_started_at" in sample:
+            raise ValueError(f"{path}: supply both WAL budgets for samples that include WAL")
         if end < start or (last_end is not None and start <= last_end):
             raise ValueError(f"{path}: overlapping or unordered samples")
         if previous_start is not None and (start - previous_start).total_seconds() > args.max_gap_seconds:
@@ -61,7 +77,7 @@ def verify(args):
         if scope is None:
             scope, baseline, peak, first = identity, observed, observed, start
         elif identity != scope:
-            raise ValueError(f"{path}: database, node role or server version changed")
+            raise ValueError(f"{path}: database, node role, server version or start time changed")
         peak = max(peak, observed)
         previous_start, last_end = start, end
     passed = peak <= limit and peak - baseline <= growth_limit
@@ -83,14 +99,32 @@ def verify(args):
         "max_growth_bytes": growth_limit,
         "passed": passed,
     }
+    if include_wal:
+        wal_passed = wal_peak <= wal_limit and wal_peak - wal_baseline <= wal_growth_limit
+        report.update({
+            "postmaster_started_at": boot.isoformat(),
+            "baseline_wal_directory_bytes": wal_baseline,
+            "peak_sampled_wal_directory_bytes": wal_peak,
+            "drained_wal_directory_bytes": wal_bytes,
+            "peak_wal_growth_bytes": wal_peak - wal_baseline,
+            "max_wal_directory_bytes": wal_limit,
+            "max_wal_growth_bytes": wal_growth_limit,
+            "database_passed": passed,
+            "wal_passed": wal_passed,
+            "passed": passed and wal_passed,
+        })
     print(json.dumps(report))
-    return 0 if passed else 1
+    return 0 if report["passed"] else 1
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--max-database-bytes", type=int, required=True)
     parser.add_argument("--max-growth-bytes", type=int, required=True)
+    parser.add_argument("--max-wal-directory-bytes", type=int,
+                        help="peak local WAL directory size (requires --max-wal-growth-bytes)")
+    parser.add_argument("--max-wal-growth-bytes", type=int,
+                        help="peak WAL directory growth from baseline (requires --max-wal-directory-bytes)")
     parser.add_argument("--max-gap-seconds", type=int, required=True)
     parser.add_argument("samples", nargs="+", type=Path, help="JSON files in collection order")
     try:

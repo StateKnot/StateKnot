@@ -1,6 +1,7 @@
 -- Copyright 2026 StateKnot contributors
 -- SPDX-License-Identifier: Apache-2.0
 -- Run with psql -X -v deployment_id=... -f storage-growth.psql on the designated database.
+-- Add -v include_wal=1 only with a monitoring login allowed to execute pg_ls_waldir().
 -- Select an authenticated endpoint for this deployment. File sizes are sampled over
 -- the interval below; the SQL snapshot does not freeze concurrent file growth.
 \set ON_ERROR_STOP on
@@ -42,8 +43,20 @@ SELECT json_build_object(
     'database_bytes', totals.database_bytes,
     'relation_count', totals.relations,
     'stateknot_relation_bytes', totals.relation_bytes
+\if :{?include_wal}
+    , 'wal_directory_bytes', wal.bytes
+    , 'postmaster_started_at', pg_postmaster_start_time()
+\endif
 ) AS sample
 FROM totals CROSS JOIN migrations CROSS JOIN pg_database d
+\if :{?include_wal}
+-- Count ordinary files across this whole server, including recycled segments.
+-- Do not expose their names or require this privilege for database-only reports.
+CROSS JOIN (
+    SELECT sum(size)::bigint AS bytes FROM pg_ls_waldir()
+    HAVING :'include_wal' = '1' AND count(*) = count(size) AND sum(size) > 0
+) AS wal
+\endif
 WHERE d.datname = current_database()
   AND :'deployment_id' COLLATE "C" ~ '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
   AND current_setting('server_version_num')::integer / 10000 IN (16,17)

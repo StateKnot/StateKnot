@@ -17,7 +17,8 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
   Store handle was dropped. The public API and schema are unchanged.
 
 - Measure retention storage growth against operator budgets. PostgreSQL 16/17
-  reports sampled database peaks. The S3 check verifies the observed storage
+  reports sampled database peaks and optionally checks separate limits on
+  local WAL directory size and growth. The S3 check verifies the observed storage
   tiers and compares each day's bytes and object count with the baseline.
   [PostgreSQL guide](docs/postgresql-configuration.md#measure-database-growth-during-a-retention-workload) ·
   [S3 guide](docs/artifact-storage.md#measure-daily-s3-storage-growth).
