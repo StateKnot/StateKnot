@@ -12,6 +12,10 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Fix a PostgreSQL shutdown race where a connection returning during
+  `PostgresStore::close()` could keep an idle session open until the last
+  Store handle was dropped. The public API and schema are unchanged.
+
 - Measure retention storage growth against operator budgets. PostgreSQL 16/17
   reports sampled database peaks. The S3 check verifies the observed storage
   tiers and compares each day's bytes and object count with the baseline.

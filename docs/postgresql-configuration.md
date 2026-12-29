@@ -67,6 +67,13 @@ let store = PostgresStore::connect_config(config).await?;
 fully explicit deployment sequence. The configuration object exists to remove
 application boilerplate, not to merge privilege boundaries.
 
+Before taking a database offline, stop new work, drain the workers and
+finish all transactions, including exported backup snapshots.
+Call `store.close().await` once per independent Store pool. Cloned handles
+share that shutdown. Check `pg_stat_activity` from a separate administration
+database for remaining sessions on the target before proceeding. PostgreSQL
+can finish backend shutdown after the client has closed the connection.
+
 ## Upgrading to schema 39 and recovering from interruption
 
 The offline rehearsal covered the released `v0.1.0-alpha.1` (schema 26) and the

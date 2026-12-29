@@ -3756,9 +3756,17 @@ impl PostgresStore {
         from_database_time(observed_at)
     }
 
-    /// Gracefully closes the shared connection pool.
+    /// Gracefully closes the shared connection pool, waiting for its connections
+    /// to finish returning. Finish outstanding transactions before awaiting this.
     pub async fn close(&self) {
         self.pool.close().await;
+        // SQLx 0.8.6 can finish its idle drain while a connection is still
+        // in its return ping. That connection can rejoin the closed pool.
+        // Let pending returns progress between drains until the pool is empty.
+        while self.pool.size() != 0 {
+            sqlx_core::rt::sleep(Duration::from_millis(10)).await;
+            self.pool.close().await;
+        }
     }
 
     /// Reserves the final managed object key before publication I/O.

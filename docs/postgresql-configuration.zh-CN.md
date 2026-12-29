@@ -62,6 +62,12 @@ let store = PostgresStore::connect_config(config).await?;
 `PostgresStore::migrate_database(migration_url, options)` 仍是最明确的部署方式。
 配置对象用于减少应用样板代码，不会合并权限边界。
 
+数据库下线前，停止接收新任务并排空工作进程，结束所有事务，包括导出备份快照的事务。
+对每个独立连接池执行一次
+`store.close().await`，同一 Store 的克隆共享关闭结果。客户端关闭连接后，
+PostgreSQL 后端进程可能仍在退出。继续操作前，从另一个管理数据库查询
+`pg_stat_activity`，确认目标库的剩余会话。
+
 ## 升级到 schema 39 并处理中断
 
 PostgreSQL 16 和 17 的离线演练覆盖已发布的 `v0.1.0-alpha.1`（schema 26）
