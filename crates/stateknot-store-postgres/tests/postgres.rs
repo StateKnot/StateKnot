@@ -33,6 +33,8 @@ mod frame_scope;
 mod frame_transactions;
 #[path = "postgres/frame_waits.rs"]
 mod frame_waits;
+#[path = "postgres/outbox_interruption.rs"]
+mod outbox_interruption;
 #[path = "postgres/proof_base_reuse.rs"]
 mod proof_base_reuse;
 #[path = "postgres/result_namespace_corruption.rs"]
@@ -5258,6 +5260,13 @@ async fn outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent() 
             11,
         )
     };
+    outbox_interruption::verify_rollback(
+        &administration,
+        &store,
+        enqueue(),
+        [first_intent.clone(), second_intent.clone()],
+    )
+    .await;
     let committed = store
         .append_control_plane_with_outbox(
             enqueue(),

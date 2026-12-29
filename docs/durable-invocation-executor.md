@@ -226,6 +226,32 @@ but before terminal persistence is recovered from the durable executing ledger:
 write tools require reconciliation, while model retry policy remains an
 application decision based on the persisted model failure/retry contract.
 
+### Recover a retained ambiguous tool error after writer loss
+
+Read the invocation under its original tenant, run and invocation ID before
+contacting a provider. If it is already `Unknown`, skip the error write. If it
+is still `Executing`, lease expiry alone says nothing about the external effect.
+Keep the attempt open and escalate unless a trusted host independently retained
+the exact `ToolError` and its original executing head. Never reconstruct a
+terminal handoff or send the business request again.
+
+1. Verify the source and integrity of the evidence. Require current host approval
+   for the exact executing head, full error with `Unknown` effect, live worker
+   fence and one stable recovery event ID. Audit that decision separately.
+2. For an unchanged journal, use a worker `JournalAppend` with the exact head,
+   a schema-validated `tool-error-committed` event and
+   `PostgresStore::advance_tool_invocation` with `RecordError`. Keep the error
+   out of the journal payload and logs. On a lost acknowledgement, replay the
+   identical append, expected invocation head and transition. On conflict,
+   reload and reassess before any new mutation.
+3. Reload the resulting `Unknown`. Obtain separate current permission to query
+   the original provider receipt through `reconcile_tool`. Without permission
+   or conclusive evidence, leave the outcome unresolved.
+
+The [PostgreSQL process-loss test](../crates/stateknot-runtime/tests/postgres/failure_close_tool_unknown_transition_commit_loss.rs)
+uses a controller holding the fixture error and receipt. Deployments must supply
+their own trusted evidence retention and authorization.
+
 ## Budget and deadline ownership
 
 `InvocationBudgetProvider::remaining` must reload the admitted run's immutable

@@ -60,6 +60,7 @@
         "Verify every public Core enum wire alternative",
         "Verify typed durable Core execution wires",
         "Verify typed Core value fixtures and reproducible property models",
+        "Replay the sibling settlement model with a fixed seed",
         "Verify optimized timestamp rejection with overflow checks",
         "Run Clippy",
         "Run tests",
@@ -1424,7 +1425,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "539921832dcd798ced74e8ae5439ecd12082f7171fee91c09dda184c3bd32209",
+  "current_candidate_workflow_sha256": "e354ff8d1e1a961381625becdb01df015a2eeb4030aa9698697b05f685a13b6c",
   "explicit_extra_steps": [
     {
       "shard": "native",

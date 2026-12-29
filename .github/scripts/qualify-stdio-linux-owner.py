@@ -524,13 +524,13 @@ def validate_lease_expiry(observation, peer_eof, terminal):
 def validate_manager_exit(final, invocation, pid, case, fault_ns):
     # ExecMainCode uses Linux si_code (CLD_EXITED=1, CLD_KILLED=2).
     # systemd-run propagates exit-code status, returns 1 for watchdog and 255 for signal.
-    require(case in CASES, "unknown native owner case")
+    require(case in CASES or case == "target-exit", "unknown native owner case")
     if case == "P4":
         result, code, status, launcher = "watchdog", 2, signal.SIGKILL, 1
     elif case in ("P5", "C2"):
         result, code, status, launcher = "signal", 2, signal.SIGKILL, 255
     else:
-        if case in ("C0", "C1"):
+        if case in ("C0", "C1", "target-exit"):
             status = 1
         else:
             status = REJECT_FIXTURE_EXIT if case == "P0" else SUCCESS_FIXTURE_EXIT

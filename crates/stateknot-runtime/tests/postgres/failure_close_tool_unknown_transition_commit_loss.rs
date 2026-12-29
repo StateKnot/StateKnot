@@ -1,15 +1,17 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Real Tool outcome COMMIT cuts. Before stays Executing; it is never fabricated
-//! into Unknown. The controller retains fixture facts, not an external backend.
+//! Both cold reads precede any host intervention. Only the controller retains
+//! the actual fixture error and receipt. No external backend durability is assumed.
 
 use super::*;
 use crate::process_harness::publish_ready;
-use stateknot_core::ToolInvocationRevision;
+use stateknot_core::{ToolInvocationHead, ToolInvocationRevision, ToolInvocationTransition};
 use stateknot_runtime::{
     ToolAttemptExecutionError, ToolAttemptStartOutcome, ToolReconciliationAttemptHandoffError,
+    standard_invocation_execution_event_schema,
 };
+use stateknot_store_postgres::ToolInvocationCommitOutcome;
 
 const OUTCOME_WORKER: &str = "child_admission::ownership::failure_close::real_unknown_finalizer_faults::unresolved_unknown_faults::outcome_commit_faults::tool_unknown_outcome_commit_worker";
 
@@ -529,7 +531,163 @@ fn outcome_delta(before: &TenantSnapshot, after: &TenantSnapshot, original: &Too
     assert_eq!(revision["journal_event_id"], event["event_id"]);
 }
 
-async fn reconcile_after_committed_cut(
+// The controller acts as the trusted host. This approval is scoped to recording
+// one retained failure. It cannot authorize a provider query or a business call.
+struct ErrorApproval<'a> {
+    executing: ToolInvocationHead,
+    retained: &'a Value,
+    fence: &'a RunFence,
+    event: EventId,
+}
+
+fn approved_failure(
+    approval: Option<&ErrorApproval<'_>>,
+    executing: &ToolInvocation,
+    fence: &RunFence,
+    error: &ToolError,
+) -> Option<(JournalAppend, ToolInvocationTransition)> {
+    let approval = approval?;
+    if !matches!(executing.state(), ToolInvocationState::Executing { .. })
+        || executing.head() != approval.executing
+        || fence != approval.fence
+        || error.external_effect() != ToolExternalEffect::Unknown
+        || &json!(error) != approval.retained
+    {
+        return None;
+    }
+    let intent = executing.intent();
+    let digest = intent.intent_digest().to_string();
+    let data = BoundedJson::try_from_value(json!({
+        "operation": "tool_error_committed",
+        "binding_kind": "tool",
+        "invocation_id": intent.invocation_id(),
+        "attempt_id": executing.attempt_id()?,
+        "intent_digest": digest.strip_prefix("sha256:")?,
+    }))
+    .unwrap();
+    let (schema, _) = standard_invocation_execution_event_schema().unwrap();
+    invocation_schema_registry()
+        .validate_bounded(&schema, &data)
+        .unwrap();
+    let payload = JournalPayload::new(
+        schema,
+        JournalEventKind::new("tool-error-committed").unwrap(),
+        data,
+    )
+    .unwrap();
+    let append = JournalAppend::new(
+        JournalExpectation::exact(executing.journal_head().clone()),
+        JournalEventIntent::worker(
+            intent.tenant_id().clone(),
+            intent.run_id(),
+            approval.event,
+            fence.clone(),
+            payload,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    Some((
+        append,
+        ToolInvocationTransition::RecordError {
+            error: error.clone(),
+        },
+    ))
+}
+
+async fn record_retained_failure(
+    store: &PostgresStore,
+    pool: &PgPool,
+    original: &ToolInvocation,
+    fence: &RunFence,
+    prior: &RunFence,
+    ready: &Value,
+) -> (ToolInvocation, JournalEvent) {
+    let captured: ToolInvocation = serde_json::from_value(ready["executing"].clone()).unwrap();
+    let error: ToolError = serde_json::from_value(ready["actual_error"].clone()).unwrap();
+    let mut other = ready["actual_error"].clone();
+    other["failure"]["id"] = json!(FailureId::generate());
+    let changed: ToolError = serde_json::from_value(other).unwrap();
+    let before = close_unknown_snapshot(pool, fence.tenant_id()).await;
+    assert!(approved_failure(None, original, fence, &error).is_none());
+    let approval = ErrorApproval {
+        executing: captured.head(),
+        retained: &ready["actual_error"],
+        fence,
+        event: EventId::generate(),
+    };
+    assert!(approved_failure(Some(&approval), original, fence, &changed).is_none());
+    assert!(approved_failure(Some(&approval), original, prior, &error).is_none());
+    // Even an otherwise exact approval issued under a retired lease cannot write.
+    let retired = ErrorApproval {
+        executing: approval.executing.clone(),
+        fence: prior,
+        ..approval
+    };
+    let (stale, transition) = approved_failure(Some(&retired), original, prior, &error).unwrap();
+    let head = original.head();
+    assert!(matches!(
+        store
+            .advance_tool_invocation(stale, &head, transition)
+            .await,
+        Err(StoreError::StaleFence)
+    ));
+    assert_eq!(
+        close_unknown_snapshot(pool, fence.tenant_id()).await,
+        before
+    );
+
+    let (append, transition) = approved_failure(Some(&approval), original, fence, &error).unwrap();
+    let ToolInvocationCommitOutcome::Committed { event, invocation } = store
+        .advance_tool_invocation(append.clone(), &head, transition.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected one new error record")
+    };
+    assert_eq!(event.event_id(), approval.event);
+    assert_eq!(invocation.previous(), Some(&head));
+    assert!(
+        matches!(invocation.state(), ToolInvocationState::Unknown { error }
+        if json!(error) == ready["actual_error"])
+    );
+    let after = close_unknown_snapshot(pool, fence.tenant_id()).await;
+    outcome_delta(&before, &after, &invocation);
+    let replay = store
+        .advance_tool_invocation(append.clone(), &head, transition)
+        .await
+        .unwrap();
+    assert!(matches!(
+        replay,
+        ToolInvocationCommitOutcome::Idempotent { .. }
+    ));
+    assert_eq!(replay.event(), &event);
+    assert_eq!(json!(replay.invocation()), json!(invocation));
+    assert!(matches!(
+        store
+            .advance_tool_invocation(
+                append,
+                &head,
+                ToolInvocationTransition::RecordError { error: changed }
+            )
+            .await,
+        Err(StoreError::ToolInvocationCommitConflict)
+    ));
+    let current = store
+        .load_tool_invocation(
+            fence.tenant_id(),
+            fence.run_id(),
+            original.intent().invocation_id(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(json!(current), json!(invocation));
+    assert!(approved_failure(Some(&approval), &current, fence, &error).is_none());
+    assert_eq!(close_unknown_snapshot(pool, fence.tenant_id()).await, after);
+    (current, event)
+}
+
+async fn reconcile_after_cut(
     store: &PostgresStore,
     pool: &PgPool,
     key: &ChildRunKey,
@@ -541,19 +699,38 @@ async fn reconcile_after_committed_cut(
     let fence = close_unknown_claim(store, key.tenant_id(), child).await;
     let prior: RunFence = serde_json::from_value(observed["cold_fence"].clone()).unwrap();
     assert!(fence.epoch() > prior.epoch());
+    let disposition = match original.state() {
+        ToolInvocationState::Executing { .. } => Some(
+            Box::pin(record_retained_failure(
+                store, pool, original, &fence, &prior, ready,
+            ))
+            .await,
+        ),
+        ToolInvocationState::Unknown { .. } => None,
+        _ => panic!("unexpected state after COMMIT cut"),
+    };
+    let unknown = disposition.as_ref().map_or(original, |(record, _)| record);
     let captured: CapturedReceipt =
         serde_json::from_value(ready["actual_receipt"].clone()).unwrap();
-    let tool = restore_receipt(captured, original);
-    let ack = Box::pin(reconcile_original(store, pool, &fence, original, &tool)).await;
+    let tool = restore_receipt(captured, unknown);
+    let ack = Box::pin(reconcile_original(store, pool, &fence, unknown, &tool)).await;
     let resolved = store
         .load_tool_invocation(key.tenant_id(), child, original.intent().invocation_id())
         .await
         .unwrap();
+    assert_eq!(resolved.revision().get(), 3);
+    assert_eq!(resolved.previous(), Some(&unknown.head()));
+    assert_eq!(resolved.journal_head(), &ack.head());
+    assert!(matches!(
+        resolved.state(),
+        ToolInvocationState::Committed { .. }
+    ));
     let settled = store.load_child_run(key).await.unwrap();
     assert!(settled.settlement().is_none());
     assert!(settled.child().run().lifecycle().terminal_usage().is_none());
     store.release_lease(&fence).await.unwrap();
-    json!({"ack":ack,"record":resolved,"recovery_sends":0,"probes":2,"denied":1})
+    json!({"ack":ack,"record":resolved,"recovery_sends":0,"probes":2,"denied":1,
+        "host_disposition":disposition.map(|(record, event)| json!({"record":record,"ack":event}))})
 }
 
 async fn prove_cold_outcome(
@@ -652,17 +829,17 @@ async fn run_outcome_cut(
     let facts = Box::pin(owning_facts(store, &identity)).await;
     let history = complete_history(store, &original).await;
     let observed = Box::pin(prove_cold_outcome(store, pool, &identity, &facts)).await;
-    let reconciliation = if cut == Cut::CommitResponse {
-        Box::pin(reconcile_after_committed_cut(
-            store, pool, key, child, &original, &observed, &ready,
-        ))
-        .await
-    } else {
-        Value::Null
-    };
+    let reconciliation = Box::pin(reconcile_after_cut(
+        store, pool, key, child, &original, &observed, &ready,
+    ))
+    .await;
+    assert_eq!(
+        reconciliation["host_disposition"].is_object(),
+        cut == Cut::BeforeCommit
+    );
     let final_snapshot = close_unknown_snapshot(pool, key.tenant_id()).await;
     assert_eq!(complete_history(store, &original).await, history);
-    // For After, original history is still addressable after authorized resolution.
+    // Both original histories remain addressable after authorized resolution.
     assert_eq!(
         close_unknown_snapshot(pool, key.tenant_id()).await,
         final_snapshot
@@ -728,7 +905,7 @@ async fn tool_unknown_transition_commit_cuts_preserve_executing_or_original_unkn
     eprintln!(
         "STATEKNOT_TOOL_UNKNOWN_TRANSITION_COMMIT_EVIDENCE={}",
         json!({
-        "profile":"tool-unknown-transition-commit-v1","cuts":cuts,
+        "profile":"tool-unknown-transition-commit-v2","cuts":cuts,
         "lease30_ready90_default_stack":true,"os":std::env::consts::OS,"arch":std::env::consts::ARCH,
         "qualification_awarded":false})
     );

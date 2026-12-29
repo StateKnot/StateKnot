@@ -33,6 +33,7 @@ cargo run -p stateknot-core --example model_stream --locked
 cargo run -p stateknot-core --example protocol_adapter --locked
 cargo test -p stateknot-core --test dependency_boundary --locked
 cargo test -p stateknot-core --test fixture_catalog --locked
+cargo test -p stateknot-core --test child_account_upgrade --locked
 cargo test -p stateknot-core --test public_type_inventory --locked
 cargo test -p stateknot-core --test public_enum_variants --locked
 cargo test -p stateknot-core --test canonical_execution_wires --locked
@@ -50,7 +51,7 @@ core runtime-neutrality review is updated deliberately.
 
 ## Sealed compatibility fixture corpus
 
-The versioned `catalog-v1.json` closes the inventory around all 49 currently
+The versioned `catalog-v1.json` closes the inventory around all 50 currently
 committed Core compatibility fixture documents. Every entry binds the exact file
 bytes with SHA-256, including negative vectors that deliberately cannot be RFC
 8785 canonicalized. The catalog root separately binds the ordered path, schema,
@@ -80,6 +81,30 @@ explicitly; all 314 prior output pins and canonical wires remain exact. Use new
 immutable input schema/Tool versions and retain the matching old executable
 and registry for admitted work and rollback. Final-source qualification and
 acceptance remain pending.
+
+### Reading a child budget account across an upgrade
+
+The [upgrade test](../crates/stateknot-core/tests/child_account_upgrade.rs)
+reads a reservation and its settlement written by the published
+[`stateknot-core 0.1.0-alpha.1`](https://github.com/StateKnot/StateKnot/tree/9f697735b8a0164197bd06697d07d8c63d169b68/crates/stateknot-core).
+It pins both canonical byte streams. The reservation already matches
+`/children/accounts/1` in `core-admission-transcript-wires-v1.json`.
+The [settled snapshot](../crates/stateknot-core/tests/fixtures/core-child-account-alpha-v1.json)
+records a failed child. Applying the receipt before or after a restart charges
+seven input tokens and 11 micro-USD once. The child's peak fan-out stays local.
+Later parent usage can exhaust the remaining USD budget. Even one micro-USD
+over the limit stays recorded and blocks admission. The reader rejects
+conflicting receipts, unknown account versions and changed usage.
+
+To reproduce the snapshots, extract the published crate into an empty directory
+outside any workspace. Check the archive SHA-256 against
+`2c262ff26419879425dd7435107c128513e45f6ba763df5ce453605c35b3ac7e`.
+Append the [test-only exporter](qualification/child-account-alpha-writer.rs)
+to the extracted `src/child_run_budget_tests.rs`. In that copy run
+`cargo +1.88.0 test --locked --lib export_account_for_upgrade`.
+Compare the SHA-256 of `reserved.json` and `settled.json` with the two constants
+in the upgrade test. Both snapshots use account format v1. Database upgrades,
+process replacement and other release versions need their own evidence.
 
 ### Value-level fixture and property coverage
 
@@ -118,6 +143,45 @@ workspace tests also execute the ordinary random-seed run.
 | Budget arithmetic | All three count types and Money match checked `u64` addition, subtraction and multiplication; cross-currency operations fail. Duration arithmetic matches nonnegative `i64`. Seven composite models independently check all 20 usage fields, 19 finite scalar ceilings, three topology peaks, partial-layer intersections and 16 currency ceilings with `u128` arithmetic and currency maps. They verify accumulation, valid/invalid cumulative residuals, narrowing, deadline equality, direct-plus-child reservations and remaining-capacity deductions. Every generated capacity case also exercises a successful path; a deterministic matrix rejects overflow in each cumulative field/currency and a seventeenth currency. Existing `budget.rs`, `budget_reservation_tests.rs` and `child_run_budget_tests.rs` retain their narrower properties and settlement checks. |
 | Delegation intersection | Caller, grant and policy scopes match the three-way bit-set intersection, remain associative and cannot widen any participant. The existing two-party commutativity/idempotence model remains required. |
 | Extension limits | Complete-map bytes, per-key bytes and entry count accept the exact boundary and reject a one-unit narrowing; duplicate entries fail. Independent nested-tree accounting checks compact bytes, depth, container entries, value nodes excluding keys, decoded string bytes and decoded key bytes. Both raw/materialized constructors agree with narrowed profiles; exact limits pass, one-unit tightenings fail, and trailing whitespace hits the raw byte gate. Opaque/schema-bound extension construction and restriction enforce the same per-value limits on previously wider values. The existing insertion-order/accounting property and deterministic hard-limit tests remain required. |
+
+### Child settlement and recovery
+
+The additional [child account model](../crates/stateknot-core/src/child_run_budget_tests.rs)
+checks zero, one and two settlements. Each sibling reserves a quarter of capacity.
+After each canonical reload, independent counters check direct usage, terminal
+charges, input tokens and remaining USD and CNY capacity in the generated
+settlement order. Pending reservations consume capacity. Only actual charges
+count as spend. Known overruns survive and replay cannot double-charge.
+Database transactions and process recovery require separate tests.
+
+This model lives in the Core library test suite. The Quality job runs it
+separately with the seed below and checks that the named test actually passed.
+The full workspace run also exercises it with a random seed.
+
+```sh
+PROPTEST_RNG_SEED=20261008 cargo test --locked -p stateknot-core --lib -- \
+  child_run_admission::tests::budget_account::sibling_account_recovers_spend_and_capacity_at_each_settlement --exact
+```
+
+### Domain values in the three qualification scenarios
+
+This maps RFC-0001 item 8 to the [scenario workflows](scenarios/README.md).
+Each application payload needs a pinned `SchemaReference` and a bounded value.
+A successful decode alone grants no authority.
+
+| Workflow | Domain values and binding | What remains outside Core |
+| --- | --- | --- |
+| GS-001 submission and SSE | `TenantId`, `AgentSubmissionKey` and `AgentAdmissionIntent` identify the request. `AgentAdmissionAuthority` records the principal, scopes, policy identity, digest and evidence. `JournalHead` binds event position and digest to a Run. | The host verifies the issuer, isolates tenants and authorizes each operation, including replay. The SSE cursor belongs to the transport. |
+| GS-001 investigation and report | Use `AgentRequest` for the incident, `Message` with `ContentMetadata` for untrusted content, and `ModelInvocation` and `ToolInvocation` for attempts and outcomes. `AgentResult` carries the typed report, artifacts, provenance and usage. | The report schema must bound references, actions and remaining risks. Only the application supplies trusted `Instruction` values. |
+| GS-001 write and GS-002 approvals | `InterruptRequestIntent` binds tenant, Run, interrupt ID, action digest, principal requirement, scopes and expiry. `InterruptResolutionIntent` binds the resolver and decision to the original request head. `ToolAuthorizationReceipt` binds descriptor, input, policy and physical attempt. | The host must bind the tool version, canonical arguments, risk, approver, policy, nonce and expiry when issuing and checking an approval token. A receipt cannot authorize changed arguments. For idempotent tools derive the `ToolIdempotencyKey` from the original `InvocationId`. Resolve credentials outside persisted payloads. |
+| GS-001/002 limits and failures | `ResolvedBudget` covers turns, tokens, calls, writes, deadline, concurrency, bytes and currency ceilings. Compare `BudgetUsage` and `ChildRunBudgetAccount` against them. `RunFailure`, `RunCancellationRequest` and `RunLifecycle` retain the outcome. | Pricing and approval policy come from the pinned deployment. An unproven write stays `Unknown` until the original `ToolInvocation` can be reconciled. Persisted `JournalEvent` values supply audit facts for R3 export. |
+| GS-002 plan, suspension and canary | Pin the rollout target in the request, the plan in an `ArtifactRef`, and the graph and state schema in the `Checkpoint`. `InterruptRecord` and `DurableTimerRecord` retain waits. `RunLease` and `RunFence` control replacement. `PendingNodeResult` and `CheckpointBarrier` bind completed work to the next route. | The graph declares distinct approver scopes and canary, second approval and rollback routes. The Store enforces fencing and retention. Legal holds and archive evidence remain separate from `RetentionClass`. |
+| GS-003 discovery and delegation | The adapter checks `A2aAgentCard`, `A2aAgentInterface` and `A2aSecurityScheme`. Keep remote context, task and message IDs separate from local `RunId` and `InvocationId`. Bind local authority, a narrowed `ScopeSet`, deadline, budget and allowed representations before sending. | The host controls destinations, credential audience, extension negotiation and data release. Remote metadata cannot expand local permissions. |
+| GS-003 replies, updates and cancellation | `A2aMessage`, `A2aTask`, `A2aSendMessageResponse`, `A2aTaskStatus` and `A2aStreamEvent` are adapter values. Additional input requires a bound `RunInterruptKind::Input` and an authorized resolution. A local cancellation request cannot prove remote termination. | R4 must persist the ID mapping, event cursor and cancellation outcome. `OutboxDeliveryIntent` and `DeliveryFence` supply local delivery facts. Destination authentication, retry expiry and receiver deduplication need separate evidence. |
+| GS-001/002/003 artifact handoff | `ArtifactIdentity` scopes the ID. `ArtifactRepresentation` binds media type, length, digest and optional schema. `ArtifactProvenance` links principal, Run and event. `ContentMetadata` records trust, security label and redaction. `ArtifactParents` and `RetentionClass` preserve lineage and class. | Verify actual bytes and the exact stored version before publication. Remote URLs are inputs to the ingestion policy. Object lifecycle qualification belongs to R2. |
+
+These bindings describe the required values. A complete approval service, persistent
+A2A projections and the three measured scenario runs still need independent evidence.
 
 ### Graph state and checkpoint models
 

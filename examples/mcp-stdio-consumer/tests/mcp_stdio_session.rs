@@ -31,6 +31,7 @@ const MAX_WITNESS_BYTES: u64 = 256;
 const WITNESS_UID: u32 = 65534;
 
 const TEST_SERVER: &str = r#"
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -72,7 +73,7 @@ while not Path("observed").is_file():
     assert time.monotonic() < observe_deadline, "root observer acknowledgement did not arrive"
     time.sleep(0.01)
 
-messages = ["external-cancel-canary" if case == "cancelled" else "from consumer"]
+messages = ["external-cancel-canary" if case in ("cancelled", "shutdown-in-flight") else "from consumer"]
 if case == "happy":
     messages.extend(["business failure", "rpc failure", "after errors"])
 expected = iter(["server/discover", "tools/list"] + ["tools/call"] * len(messages))
@@ -101,7 +102,27 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
                           }
                       })
     elif method == "tools/list":
+        if case == "changed-pin":
+            tool["description"] = "Revised echo."
+            witness("fault.json", {"id": request_id, "description": tool["description"]})
         result["tools"] = [tool]
+        if case == "partial-write":
+            # The client cannot start its Tool request until we publish this catalog.
+            capacity = fcntl.fcntl(0, fcntl.F_SETPIPE_SZ, 4096)
+            assert capacity == 4096
+            print(json.dumps(response), flush=True)
+            prefix = b""
+            while len(prefix) < 1024:
+                chunk = os.read(0, 1024 - len(prefix))
+                assert chunk
+                prefix += chunk
+            assert b"\n" not in prefix
+            assert b'"id":3,' in prefix and b'"method":"tools/call"' in prefix
+            assert b'"message":"' + b"x" * 64 in prefix
+            # Consume no more stdin. Even one whole pipe plus the prefix is
+            # smaller than the argument alone, so write_all cannot finish.
+            witness("fault.json", {"id": 3, "pipe_bytes": capacity, "read_bytes": len(prefix)})
+            idle()
     else:
         params = request["params"]
         message = messages[request_id - 3]
@@ -114,7 +135,7 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
             print(json.dumps({"jsonrpc": "2.0", "id": request_id,
                               "error": {"code": -32602, "message": "invalid parameters"}}), flush=True)
             continue
-        if case == "cancelled":
+        if case in ("cancelled", "shutdown-in-flight"):
             witness("request.json", {"id": request_id, "method": method,
                                      "nonce": params["arguments"]["message"]})
             idle()
@@ -131,8 +152,29 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
         if case == "malformed":
             print('{"jsonrpc":"2.0","id":', flush=True)
             idle()
+        if case == "stdout-log":
+            witness("fault.json", {"id": request_id, "line": "fixture log"})
+            print("fixture log", flush=True)
+            idle()
+        if case == "target-exit":
+            witness("fault.json", {"id": request_id, "exit": 17})
+            os._exit(17)
+        if case == "stderr-limit":
+            payload = b"e" * (256 * 1024)
+            assert sys.stderr.buffer.write(payload) == len(payload)
+            sys.stderr.buffer.flush()
+            witness("fault.json", {"id": request_id, "stderr_before_last_byte": len(payload)})
+            assert os.write(2, b"!") == 1
+            idle()
         result.update(content=[{"type": "text", "text": message}],
                       structuredContent={"echo": message}, isError=False)
+        if case == "duplicate-reply":
+            frame = (json.dumps(response) + "\n").encode()
+            pair = frame + frame
+            assert len(pair) <= os.fpathconf(1, "PC_PIPE_BUF")
+            witness("fault.json", {"id": request_id, "replies": 2})
+            assert os.write(1, pair) == len(pair)
+            idle()
         if case == "oversized":
             # One byte past the frame bound, with otherwise valid JSON and strings.
             maximum_frame = 256 * 1024
@@ -316,8 +358,10 @@ async fn owned_session_discovers_calls_and_retires() {
     let case = env::var("STATEKNOT_STDIO_TEST_CASE").expect("native fixture case");
     let start_failure = match case.as_str() {
         "handshake-timeout" => Some(Deadline),
-        "wrong-version" => Some(Admission),
-        "happy" | "malformed" | "oversized" | "wrong-id" | "input-required" | "cancelled" => None,
+        "wrong-version" | "changed-pin" => Some(Admission),
+        "happy" | "malformed" | "oversized" | "wrong-id" | "input-required" | "cancelled"
+        | "duplicate-reply" | "partial-write" | "stderr-limit" | "target-exit" | "stdout-log"
+        | "shutdown-in-flight" => None,
         _ => panic!("unknown native fixture case: {case}"),
     };
     let mut session = configured_session(&work, &case);
@@ -340,7 +384,7 @@ async fn owned_session_discovers_calls_and_retires() {
         assert_eq!(client.catalog().tools().len(), 1);
         let tool = client.catalog().find("echo").unwrap();
 
-        if case == "cancelled" {
+        if matches!(case.as_str(), "cancelled" | "shutdown-in-flight") {
             let witness = work.join("witness/request.json");
             assert!(!witness.try_exists().unwrap());
             let mut call =
@@ -355,12 +399,21 @@ async fn owned_session_discovers_calls_and_retires() {
                 .await
                 .expect_err("the witnessed request must still hold the dispatch slot");
             assert_fault(busy, Busy, NotSent);
-            drop(call);
+            if case == "shutdown-in-flight" {
+                session.begin_shutdown();
+                assert!(session.client().is_none());
+                let error = call
+                    .await
+                    .expect_err("shutdown must interrupt the pending call");
+                assert_fault(error, Closed, MayHaveBeenSent);
+            } else {
+                drop(call);
+            }
             assert!(session.client().is_none());
             session
                 .wait()
                 .await
-                .expect("verified retirement after dropped dispatched call");
+                .expect("verified retirement after interrupted dispatch");
             let (retired_identity, request) = read_witness(&witness);
             assert_eq!(retired_identity, identity);
             assert_eq!(
@@ -375,9 +428,12 @@ async fn owned_session_discovers_calls_and_retires() {
                     .expect_err("the local input schema must reject before dispatch");
                 assert_fault(rejected, Input, NotSent);
             }
-            let response = client
-                .call_tool(tool, json!({"message": "from consumer"}))
-                .await;
+            let message = if case == "partial-write" {
+                "x".repeat(32 * 1024)
+            } else {
+                "from consumer".to_owned()
+            };
+            let response = client.call_tool(tool, json!({"message": message})).await;
             if case == "happy" {
                 let response = response.expect("successful Tool call");
                 let McpToolCall::Complete(result) = response.outcome() else {
@@ -405,16 +461,19 @@ async fn owned_session_discovers_calls_and_retires() {
                     .await
                     .expect("verified generation retirement");
             } else {
-                let failure = match case.as_str() {
-                    "malformed" | "wrong-id" | "input-required" => Protocol,
-                    "oversized" => Limit,
+                let error = response.expect_err("the dispatched Tool request must fail");
+                let expected: &[McpStdioFailure] = match case.as_str() {
+                    "malformed" | "wrong-id" | "input-required" | "duplicate-reply"
+                    | "stdout-log" => &[Protocol],
+                    "partial-write" => &[Deadline],
+                    "stderr-limit" => &[Closed],
+                    // Loss of the owner or the application pipe can be observed first.
+                    "target-exit" => &[Closed, McpStdioFailure::Transport],
+                    "oversized" => &[Limit],
                     _ => unreachable!("validated Tool response case"),
                 };
-                assert_fault(
-                    response.expect_err("the dispatched Tool request must fail"),
-                    failure,
-                    MayHaveBeenSent,
-                );
+                assert!(expected.contains(&error.failure()), "{case}: {error:?}");
+                assert_eq!(error.send_phase(), MayHaveBeenSent);
                 assert!(session.client().is_none());
                 session
                     .wait()
