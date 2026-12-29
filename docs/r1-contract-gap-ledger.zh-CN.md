@@ -25,13 +25,13 @@ RFC-0001 至 RFC-0004 继续保持 Draft。
 | C4 | 三个固定 ASan/libFuzzer 入口覆盖严格有界 JSON/JCS、全部 307 个 reader、全部 298 个枚举替代分支和实际离线 schema 注册表；逐一重放固定语料后有限变异，保留未知字段、重复键、畸形 Unicode、深层/超大结构、可选输出及对象形状反例；输入 schema oracle 在实际 reader 接受后执行，输出 oracle 保留；源快照、锁文件、引擎、进程生命周期与资源有显式门禁，CI 保留失败和覆盖语料。见 [fuzz 指南](../fuzz/README.md)。 | [#160](https://github.com/StateKnot/StateKnot/pull/160) 最终源码通过全部 14 项 CI；本地与 CI 均重放 2,241 个种子并各目标执行 10,000 次变异，源快照及两份锁保持一致，合并 tree 与验收 tree 一致。本条有限资格门禁已补齐，后续新增反例继续回归；不替代穷尽覆盖、真实历史版本或 R7 独立安全评审 | R1 合并门禁；后续回归 |
 | C5 | 18 个第一方临时 context/key/credential/carrier 的序列化拒绝及构造对照；typed Tool 输入/输出缺少 JsonSchema 的完整编译失败实现；真实离线注册表拒绝非法 schema、非对象输入、缺失/替换 pin 及变化后的 descriptor，拒绝路径检查零应用调用 | 本轮补齐当前列举类型与 typed adapter 的证据；方向性 schema 修正属于 RFC-0019 已接受的限定源码契约，可选生产者 schema 由 RFC-0020 接受限定源码契约，新增类型继续纳入同样门禁；自定义 Serde 正确性仍须审查，SDK OAuth store records 只允许受信加密存储 | R1 回归 |
 | C6 | [已发布 alpha.1 的子 Run 预算账户](core-contract-examples.zh-CN.md#跨版本恢复子-run-预算账户)已覆盖预留和结算两侧的 v1 读取、精确重试、冲突回执、未知版本和用量损坏拒绝 | 继续核对其他持久记录和支持窗口内的真实 N-1/N-2 升级。当前仅有一个预览发布，保留两次发布之间的格式迁移验收要求 | R1 契约与 R6 升级 |
-| C7 | `dependency_boundary` 固定直接依赖，当前锁文件的普通及构建依赖复核见下文 | 依赖变更时重查，发布时复核最终锁文件 | R1；R7 |
+| C7 | `dependency_boundary` 检查限定 core 的直接依赖；core 无 Tokio/provider/数据库依赖 | 保留传递依赖审查和最终不可变版本的依赖政策证据 | R1；R7 最终复核 |
 | C8 | [三个 GS 场景的逐步映射](core-contract-examples.zh-CN.md#三个验收场景的领域值映射)覆盖身份、预算、消息、审批、恢复、审计和制品，并区分宿主与适配器责任 | 维护者核对映射；完整场景运行另行验收 | R1 映射；R6 运行 |
 | C9 | 下表按 RFC 的七项逐一列出可复查的测试、约束及适用边界 | 维护者审阅，独立安全评审另行验收 | R1；R7 |
 
 ### 2026-12-29 Core 依赖与行为核对
 
-基于 `69ab27f` 的锁文件，运行
+C7 的直接依赖由 `dependency_boundary` 测试固定。复核传递依赖时，基于 `69ab27f` 的锁文件运行
 `cargo tree -p stateknot-core --locked --edges normal,build --target all --prefix none --no-dedupe | sort -u`。
 去掉 Core 自身后，44 个不同的依赖包版本涵盖标识符、时间、编码、摘要、schema、
 派生宏及平台支持。异步接口只用 `futures-core`，未引入执行器、模型提供方、
