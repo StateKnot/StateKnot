@@ -58,14 +58,30 @@ owner 精确对应已注册、未发布的 Join，且整个 Root 绑定子账户
 未定价用量、未结算子级或第二个未完成普通 owner 仍拒绝关闭；失败关闭继续使用
 原有严格的未完成工作检查。
 
-消费两版关闭事件时，须将 `PostgresStore::graph_frame_join_stop_event_schema()` 返回的
-v2 reference/document 与原 `graph_frame_closure_event_schema()` 的 v1 文档一起注册到
-离线 schema registry。部署须完成迁移37并使用匹配的 schema37 reader/writer 与
-54表角色配置；既有 v1 字节和 digest domain 保留。
-[选中 Store 资格记录](qualification/experimental-scoped-join-owner-stop-2026-10-18.zh-CN.md)
-绑定实际源码、执行用例和剩余门禁。其他取消/失败分支、Root ConfirmCancellation、
-嵌套 Driver 集成及完整故障/兼容/CI 验收仍须分别完成后才可声明 Supported；
-在集成完成前 Driver 继续拒绝可达的 scoped 子 Run 声明。
+如果取消请求发生在 **Join 已发布、尚未消费** 时，迁移 38 引入的 v3 关闭记录
+还会保留原发布记录及完整的子任务终态绑定。父 Run 可进入 `Cancelled`，原节点尝试
+仍记录为 `Executing`，这条历史记录不授予恢复执行的权限。Store 在同一事务内
+先核对已关闭的帧和账户，再沿 Join 核对子 Run 及原调用者。
+
+请使用与当前版本匹配的[数据库部署配置](postgresql-configuration.zh-CN.md)，在离线
+注册表中同时注册 `PostgresStore::graph_frame_closure_event_schema()`、
+`graph_frame_join_stop_event_schema()` 和 `graph_frame_published_join_stop_event_schema()`
+返回的三版事件 schema。[早期 v2 验收](qualification/experimental-scoped-join-owner-stop-2026-10-18.zh-CN.md)
+只涵盖未发布的 Join。帧内子 Run 驱动仍为实验性功能。
+
+[取消测试](../crates/stateknot-runtime/tests/postgres/scoped_child_join_parent_terminal.rs)
+还会让子 Run 的 Tool 写入进入 `Unknown`，终止执行进程，再由替代进程对原尝试完成
+对账后结算。Join 发布后，父 Run 取消且不消费结果。重新连接的 Store 必须读到
+一次写入和总计 25 微美元的费用。测试中两次模型调用各计 7 微美元，Tool 计 11 微美元。
+对账使用受控回执，不能据此推断外部服务商的持久性。
+
+将 `STATEKNOT_TEST_DATABASE_URL` 指向隔离测试库，在两个受支持的 PostgreSQL
+主版本上分别运行。每次应有一条 `RECONCILED_CANCEL` 记录且测试通过。
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-runtime \
+  --test postgres -- published_unconsumed_scoped_join_cancellation --nocapture --test-threads=1
+```
 
 ## PostgreSQL 事务存储（迁移 20）
 
