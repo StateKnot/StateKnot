@@ -1,10 +1,10 @@
 // Copyright 2026 StateKnot contributors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Isolated logical backup/restore drill for a consumed child Join and a retired Run.
+//! Isolated restore of a consumed child Join and a tenant's retired and suspended Runs.
 
 use super::*;
-use crate::commit_proxy::loopback_target;
+use crate::{commit_proxy::loopback_target, root_driver_recovery::WaitingApproval};
 use sqlx_core::{connection::ConnectOptions, query::query, query_scalar::query_scalar};
 use sqlx_postgres::{PgConnectOptions, PgPool, PgPoolOptions};
 use stateknot_core::ChildRunKey;
@@ -468,6 +468,8 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
         "backup-restore-retired-run",
     ))
     .await;
+    let waiting = Box::pin(WaitingApproval::park(&source, &tenant_id)).await;
+    assert_ne!(waiting.run_id(), run_id);
     let original_journal = journal(&source, &tenant_id, run_id).await;
     let maximum_records = NonZeroU32::new(100).unwrap();
     assert!(matches!(
@@ -534,6 +536,7 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
         Err(StoreError::RunNotFound)
     ));
     Box::pin(replay_consumed_join(&restored, &key)).await;
+    Box::pin(waiting.resume(&restored, &tenant_id)).await;
     Box::pin(verify_retired_restore(
         &restored,
         &retired_evidence,
@@ -583,6 +586,8 @@ async fn consumed_child_join_survives_isolated_backup_restore() {
             "exported_snapshot_verified": true,
             "later_legal_hold_excluded": true,
             "invalid_evidence_rejected": true,
+            "same_tenant_wait_checkpoint_and_interrupt_restored": true,
+            "same_tenant_wait_driver_resumed": true,
             "postgres": version
         })
     );

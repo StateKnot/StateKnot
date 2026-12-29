@@ -865,7 +865,9 @@ jobs:
             --exact child_admission::ownership::join::backup_restore::consumed_child_join_survives_isolated_backup_restore \
             --nocapture --test-threads=1 | tee child-join-backup-restore.log
           test "$(grep -c '^STATEKNOT_CHILD_JOIN_BACKUP_RESTORE_EVIDENCE=' child-join-backup-restore.log)" = 1
-          test "$(grep -c '^STATEKNOT_RETIRED_RUN_BACKUP_RESTORE_EVIDENCE=' child-join-backup-restore.log)" = 1
+          sed -n 's/^STATEKNOT_RETIRED_RUN_BACKUP_RESTORE_EVIDENCE=//p' child-join-backup-restore.log |
+            jq -es 'length == 1 and (.[0] | .exported_snapshot_verified == true and
+              .same_tenant_wait_checkpoint_and_interrupt_restored == true and .same_tenant_wait_driver_resumed == true)'
 
       - name: Upload child-join logical restore evidence
         if: always()
@@ -1056,6 +1058,26 @@ jobs:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           EXPECTED_POSTGRES_MAJOR: ${{ matrix.version }}
         run: bash .github/scripts/tests/fixtures/artifact-deletion-dispatch/verify.sh "$POSTGRES_CONTAINER" "$EXPECTED_POSTGRES_MAJOR"
+
+      - name: Verify storage growth sampling and budget controls
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+          EXPECTED_POSTGRES_MAJOR: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/tests/test_postgres_storage_growth.py -v
+          python3 .github/scripts/tests/test_s3_storage_growth.py -v
+          deployment="ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$EXPECTED_POSTGRES_MAJOR"
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -w -U postgres -d stateknot_test \
+            --set=deployment_id="$deployment" --file=- \
+            < crates/stateknot-store-postgres/ops/storage-growth.psql | tee postgres-storage-growth.json
+          jq -es --arg id "$deployment" --argjson major "$EXPECTED_POSTGRES_MAJOR" '
+            def positive_integer: type == "number" and floor == . and . > 0;
+            length == 1 and (.[0] | .deployment_id == $id and .database == "stateknot_test"
+              and .schema_version == 47 and .in_recovery == false
+              and (.server_version_num / 10000 | floor) == $major
+              and ([.database_oid, .relation_count, .database_bytes, .stateknot_relation_bytes] | all(positive_integer))
+              and ([.started_at, .sampled_at] | all(type == "string" and length > 0)))' postgres-storage-growth.json
 
   postgres-protocol:
     name: PostgreSQL Protocol qualification (${{ matrix.version }})

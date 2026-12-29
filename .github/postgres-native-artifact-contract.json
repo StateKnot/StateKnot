@@ -197,7 +197,8 @@
         "Upload trusted SQL role evidence",
         "Qualify owned Agent maintenance",
         "Upload owned maintenance evidence",
-        "Qualify Artifact deletion dispatch recovery"
+        "Qualify Artifact deletion dispatch recovery",
+        "Verify storage growth sampling and budget controls"
       ]
     },
     "postgres-protocol": {
@@ -1148,7 +1149,7 @@
       "source_step_sha256": "16a5cf71355c88693329f776302eefc8775b6df39998b73ca17a17ef96fd5b89",
       "shard": "process",
       "candidate_index": 22,
-      "equivalence": "original consumed Child Join logical restore plus exact retired Run exported-snapshot restore marker; source_step_sha256 retains its historical identity"
+      "equivalence": "original consumed Child Join and retired Run snapshot restore plus same-tenant pending approval recovery under the pinned graph; source_step_sha256 retains its historical identity"
     },
     {
       "source_index": 27,
@@ -1423,7 +1424,7 @@
       "equivalence": "exact original step object and run body"
     }
   ],
-  "current_candidate_workflow_sha256": "1112b121527e339510fe79d5bb1a8a98c2eef350bd4cf847930efe2657b5017d",
+  "current_candidate_workflow_sha256": "c7966c80ed51f23a84815b6d1d0624f03df9b88519db919572f7e42e702d1856",
   "explicit_extra_steps": [
     {
       "shard": "native",
@@ -1525,6 +1526,11 @@
       "shard": "process",
       "candidate_index": 34,
       "kind": "artifact-deletion-dispatch-qualification"
+    },
+    {
+      "shard": "process",
+      "candidate_index": 35,
+      "kind": "storage-growth-sampling-and-budget-controls"
     }
   ],
   "producer_artifact_rejection_unit_cases": 6,
