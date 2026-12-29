@@ -175,6 +175,26 @@ match executor.execute_model(handoff).await {
 
 Terminal Recovery Payload 含应用数据，因此有意不支持序列化或打印。只在可信进程内存中保留，并在有界 Lease Recovery Workflow 内立即重试。若进程在外部完成后、Terminal 持久化前崩溃，恢复从持久化 Executing Ledger 开始：Write Tool 必须 Reconcile；Model 是否可重新尝试由应用根据持久化 Retry Contract 决定。
 
+### 写入进程退出后，如何处置已留存的工具错误
+
+先按原租户、Run 和调用 ID 重读记录。若已是 `Unknown`，跳过错误写入。若仍为
+`Executing`，租约过期无法证明外部操作的结果。只有可信宿主独立留存了原始
+`ToolError` 及其对应的执行记录头，才可继续以下步骤。否则保留原状态，转交人工核查。
+禁止重建私有 Terminal Handoff 或重发业务请求。
+
+1. 核验证据来源和完整性。宿主的当前授权必须绑定原执行记录头、外部效果为
+   `Unknown` 的完整错误、当前有效的 Worker Fence 和唯一且固定的恢复事件 ID。
+   单独审计这次授权。
+2. 在日志头未变化的情况下，构造精确匹配该头的 Worker `JournalAppend`，
+   使用通过 Schema 校验的 `tool-error-committed` 事件，以 `RecordError` 调用
+   `PostgresStore::advance_tool_invocation`。错误内容不得进入事件载荷或日志。
+   若确认丢失，原样重放追加请求、预期调用头与状态转换。若发生冲突，先重读并重新评估。
+3. 重读已持久化的 `Unknown`，再单独取得当前查询授权，通过 `reconcile_tool`
+   核对原始回执。没有授权或证据不足时，保持结果未决。
+
+[PostgreSQL 进程中断测试](../crates/stateknot-runtime/tests/postgres/failure_close_tool_unknown_transition_commit_loss.rs)
+由测试控制进程保管夹具的原始错误和回执。实际部署须自行提供可信的证据保管和授权机制。
+
 ## Budget 与 Deadline 所有权
 
 `InvocationBudgetProvider::remaining` 必须重新加载已 Admission Run
