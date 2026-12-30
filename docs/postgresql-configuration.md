@@ -457,17 +457,27 @@ when `STATEKNOT_REQUIRE_POSTGRES_TESTS=1`.
 
 Use a disposable PostgreSQL 16 or 17 database with migration and test DDL
 permissions. Set `STATEKNOT_TEST_DATABASE_URL` to that database. This
-[test](../crates/stateknot-store-postgres/tests/postgres/outbox_interruption.rs)
+[test](../crates/stateknot-store-postgres/tests/postgres/append_interruption.rs)
 installs short-lived row triggers scoped to a fresh Run. Each trigger terminates
 only the database backend executing the test append.
 
 ```sh
 STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-store-postgres \
-  --test postgres -- outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent \
+  --test postgres -- migrations_admission_projection_idempotency_and_pages \
+  outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent \
   --exact --nocapture --test-threads=1
 ```
 
-Expect nine `OUTBOX_WRITER_LOSS` records and one passing test. Interruptions
+Expect both tests to pass. The first emits five `PROJECTION_WRITER_LOSS`
+records, before and after inserting the event, before and after updating
+the Run and during deferred commit checks. The update triggers fire only for
+Active revision 1 with sequence 1 and the original event ID in the same row.
+Each interruption must report `57P01` at the expected operation and preserve
+the entire Pending row and empty journal. Retry and replay with the original
+ID check the full event, lifecycle bytes and journal head. This test does
+not drop a network reply after a successful commit.
+
+The second emits nine `OUTBOX_WRITER_LOSS` records. Interruptions
 occur before and after the journal insert, each of two delivery inserts and
 the Run head update, then once during deferred commit checks. Each must report
 SQLSTATE `57P01` at the expected Store operation and preserve the entire Run

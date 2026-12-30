@@ -367,16 +367,23 @@ pool；100 个并发应用 appender 不等于 100 个同时持有锁的数据库
 ## 写入连接中断时的 Outbox 原子入队
 
 将 `STATEKNOT_TEST_DATABASE_URL` 指向具有迁移和测试 DDL 权限的一次性 PostgreSQL 16
-或 17 数据库。[测试](../crates/stateknot-store-postgres/tests/postgres/outbox_interruption.rs)
+或 17 数据库。[测试](../crates/stateknot-store-postgres/tests/postgres/append_interruption.rs)
 会短暂安装只匹配新建 Run 的行触发器，仅终止正在执行测试写入的数据库后端。
 
 ```sh
 STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-store-postgres \
-  --test postgres -- outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent \
+  --test postgres -- migrations_admission_projection_idempotency_and_pages \
+  outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent \
   --exact --nocapture --test-threads=1
 ```
 
-应看到九条 `OUTBOX_WRITER_LOSS` 记录及一个通过的测试。中断点分别位于日志插入、
+两项测试都应通过。第一项产生五条 `PROJECTION_WRITER_LOSS` 记录。测试分别在
+事件插入前后、更新 Run 行前后及提交时的延迟检查中中断写入。更新必须同时写入
+Active 状态、生命周期版本 1、日志序号 1 和原事件 ID 才会触发中断。每次均须
+收到对应操作的 `57P01`，并保留原 Pending 行和空日志。使用原 ID 重试及重放后，
+核对完整事件、生命周期字节和日志头。此项没有模拟提交成功后丢失网络响应。
+
+第二项产生九条 `OUTBOX_WRITER_LOSS` 记录。中断点分别位于日志插入、
 两条投递记录各自插入、Run 头更新的前后，以及提交时的延迟检查。每次中断都须在
 预期 Store 操作上返回 SQLSTATE `57P01`，完整 Run 行不变，事件和投递记录均为空。
 同一组 ID 重试后只提交一个事件和两条投递记录，再次重放返回完全相同的记录。
