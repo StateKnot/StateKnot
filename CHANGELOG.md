@@ -12,6 +12,11 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Bind automatic Linux MCP stdio recovery to the session's confirmed
+  invocation. Reject competing launches and calls too close to the
+  generation deadline. Preflight failures no longer require cleanup of a
+  process that never started. See the [operator guide](docs/mcp-stdio-linux-owner.md).
+
 - Align `TextContent` input schemas with the existing reader for
   `"language": null`. Serializers continue to omit absent language tags.
   Version affected input schemas and Tools before upgrading. See

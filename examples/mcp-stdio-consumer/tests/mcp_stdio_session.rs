@@ -388,6 +388,8 @@ async fn owned_session_discovers_calls_and_retires() {
         _ => panic!("unknown native fixture case: {case}"),
     };
     let mut session = configured_session(&work, &case);
+    // Prepare both configurations before the original target reads the fixture.
+    let duplicate = (case == "happy").then(|| configured_session(&work, &case));
     assert!(session.client().is_none());
     let start = session.start().await;
     if !start_failures.is_empty() {
@@ -413,6 +415,22 @@ async fn owned_session_discovers_calls_and_retires() {
         }
     } else {
         start.expect("start and admit the fixture");
+        if let Some(mut rejected) = duplicate {
+            assert_fault(
+                rejected
+                    .start()
+                    .await
+                    .expect_err("generation is already owned"),
+                McpStdioFailure::Owner,
+                NotSent,
+            );
+            assert!(rejected.client().is_none());
+            rejected
+                .shutdown()
+                .await
+                .expect("nothing launched by this session");
+            // The original owner must still discover and complete all four calls.
+        }
         let client = session.client().expect("admitted session");
         assert_eq!(client.catalog().tools().len(), 1);
         let tool = client.catalog().find("echo").unwrap();

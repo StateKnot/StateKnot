@@ -32,15 +32,18 @@ use serde_json::{Value, json};
 mod broker;
 #[path = "linux/launch.rs"]
 mod launch;
+#[path = "../../mcp_client/stdio/lifetime.rs"]
+mod lifetime;
 #[path = "linux/recovery.rs"]
 mod recovery;
+
+use lifetime::MAX_GENERATION;
 
 type Result<T> = std::result::Result<T, Fault>;
 
 const SETPRIV: &str = "/usr/bin/setpriv";
 const STARTUP: Duration = Duration::from_secs(12);
 const LEASE: Duration = Duration::from_secs(5);
-const MAX_GENERATION: Duration = Duration::from_secs(35);
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(1);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 

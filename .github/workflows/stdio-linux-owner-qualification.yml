@@ -115,6 +115,7 @@ jobs:
           if not owner_sources:
               raise ValueError("Rust owner source inventory is empty")
           for path in (script_path, workflow_path, "Cargo.toml", "Cargo.lock",
+                       "crates/stateknot-integrations/src/mcp_client/stdio/lifetime.rs",
                        "crates/stateknot-integrations/Cargo.toml", *owner_sources,
                        *(f"{example}/{name}" for name in consumer_files)):
               raw = (workspace / path).read_bytes()
@@ -161,7 +162,7 @@ jobs:
                   or root["name"] != "stateknot-mcp-stdio-consumer"
                   or root["manifest_path"] != str(staged / "Cargo.toml") or root["source"] is not None):
               raise ValueError("consumer metadata does not identify the staged standalone crate")
-          revision = "817fee441d04a090a518c7c3c1bbb9387f3933b9"
+          revision = "3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c"
           source = f"git+https://github.com/StateKnot/StateKnot.git?rev={revision}#{revision}"
           stateknot_names = {"stateknot-core", "stateknot-integrations", "stateknot-runtime"}
           nodes = {node["id"]: node for node in resolve["nodes"]}

@@ -93,6 +93,17 @@ launcher 和上述预配代际。通过显式命令、预期服务端身份、�
 安全范围使用独立 Session。调用失败会标记是否尝试过写入。在再次发起写操作前先核实
 不确定的外部结果。若关闭返回待核验，保留原代际并按上节流程恢复。
 
+此配置适合短会话。**代际最长 35 秒**，续租只延长 5 秒控制租约。
+客户端从启动前开始保守计时，剩余时间不足或等于 10 秒时，
+新调用返回 `Deadline` 和 `NotSent`，会话开始清退。
+新工作需等待关闭后重新准入新代际。达到调用期限时，完整响应和
+JSON-RPC 错误均不能使会话继续接收请求。已尝试派发时仍保留 `MayHaveBeenSent`。
+
+客户端同时锁定控制目录和恢复目录。预检被拒绝或创建进程失败时，
+本会话没有待回收的进程，关闭成功只涉及本次尝试。启动后，只有通过
+本会话控制连接核实的 invocation 才能自动恢复。缺少证据时保留记录，
+按原代际核查 `CleanupPending`，不可仅凭共享目录里存在记录就认定归属。
+
 Tool 拒绝业务操作时，调用可返回 `Ok`，完整结果的 `is_error()` 为真，可从
 `content()` 读取工具给出的诊断。对端为当前调用返回合法 JSON-RPC 错误时，调用返回
 `McpStdioFailure::Remote`，发送阶段为 `MayHaveBeenSent`。两种情况下，会话均可接收
@@ -105,7 +116,7 @@ Tool 拒绝业务操作时，调用可返回 `Ok`，完整结果的 `is_error()`
 ### 复现独立 Cargo 消费者
 
 [消费者清单](../examples/mcp-stdio-consumer/Cargo.toml) 将 StateKnot 固定到 Git 提交
-`817fee441d04a090a518c7c3c1bbb9387f3933b9`。
+`3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c`。
 独立的[锁文件](../examples/mcp-stdio-consumer/Cargo.lock)固定解析后的依赖。在 Linux 上，
 以普通用户身份从仓库根目录编译测试。
 
@@ -121,6 +132,8 @@ cargo +1.88.0 test --locked --manifest-path examples/mcp-stdio-consumer/Cargo.to
 
 Rust 宿主收到一个仅供父进程使用的测试变量。服务端检查该变量没有传入，
 带空格及 shell 特殊字符的参数保持原样，末尾的空参数也完整保留。
+正常调用用例还会尝试重复启动同一代际。第二个会话被拒绝并关闭后，
+原会话仍须完成四次调用并回收进程树。
 `startup-exit` 用例显式传入一个变量，服务端核实其值后在
 `server/discover` 阶段退出，后代仍持有管道。客户端不得暴露工具目录，
 Tool 派发阶段必须为 `NotSent`，核实回收后须拒绝再次启动。同样的退出发生在

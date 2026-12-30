@@ -3,6 +3,7 @@
 
 //! Experimental owned Linux MCP session.
 
+mod lifetime;
 mod owner;
 mod wire;
 
@@ -35,7 +36,7 @@ use super::{
     parse_discovery, parse_tool_page,
 };
 use crate::mcp_tool_descriptor_digest;
-use owner::Owner;
+use owner::{Owner, OwnerError};
 use wire::{Wire, WireError};
 
 const STARTUP: Duration = Duration::from_secs(10);
@@ -369,6 +370,9 @@ impl McpStdioSession {
             .ok_or_else(|| failure(McpStdioFailure::Closed))?;
         let mut cancel = StopOnDrop(Some(self.stop.clone()));
         let deadline = Instant::now() + STARTUP;
+        // Start conservatively before namespace init. Use the host clock, not
+        // a possibly paused Tokio clock, for the independent owner's lifetime.
+        let generation_end = std::time::Instant::now() + lifetime::MAX_GENERATION;
         let profile = &config.profile;
         let (owner, stdin, stdout, stderr) = Owner::spawn(
             &profile.helper,
@@ -377,7 +381,11 @@ impl McpStdioSession {
             &profile.generation,
             self.stop.clone(),
         )
-        .map_err(|_| failure(McpStdioFailure::Owner))?;
+        .map_err(|error| {
+            // Only a failed preflight or spawn proves we never owned a child.
+            self.clean = matches!(error, OwnerError::Configuration | OwnerError::Launch);
+            failure(McpStdioFailure::Owner)
+        })?;
         self.owner = Some(owner);
         self.stderr = Some(tokio::spawn(drain_stderr(stderr, self.stop.clone())));
         let mut pipe = self
@@ -410,6 +418,7 @@ impl McpStdioSession {
         }
         drop(pipe);
         self.client = Some(McpStdioClient(Arc::new(Client {
+            generation_end,
             identity: config.identity,
             catalog,
             pins: config.pins,
@@ -501,6 +510,26 @@ impl Drop for McpStdioSession {
 }
 
 struct StopOnDrop(Option<CancellationToken>);
+
+impl StopOnDrop {
+    fn for_call(stop: &CancellationToken, generation_end: std::time::Instant) -> Result<Self> {
+        if std::time::Instant::now() + CALL >= generation_end {
+            stop.cancel();
+            return Err(failure(McpStdioFailure::Deadline));
+        }
+        Ok(Self(Some(stop.clone())))
+    }
+
+    // Tokio can return a ready future on the deadline poll. Both a complete
+    // Tool result and a remote RPC error must finish inside the same budget.
+    fn finish(mut self, end: Instant, sent: bool) -> Result<()> {
+        if Instant::now() >= end {
+            return Err(McpStdioError::new(McpStdioFailure::Deadline, sent));
+        }
+        self.0 = None;
+        Ok(())
+    }
+}
 
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
@@ -647,6 +676,7 @@ fn verify_pin(
 }
 
 struct Client {
+    generation_end: std::time::Instant,
     identity: McpClientIdentity,
     catalog: McpToolCatalog,
     pins: Vec<McpStdioToolPin>,
@@ -666,6 +696,7 @@ impl McpStdioClient {
     }
 
     /// Dispatches one Tool call. A busy caller is refused before dispatch.
+    /// If the remaining generation cannot fit a full call, retire it without writing.
     pub async fn call_tool(&self, tool: &McpTool, arguments: Value) -> Result<McpToolCallResponse> {
         let end = Instant::now() + CALL;
         let input_error = || failure(McpStdioFailure::Input);
@@ -701,7 +732,7 @@ impl McpStdioClient {
         if Instant::now() >= end {
             return Err(failure(McpStdioFailure::Deadline));
         }
-        let mut guard = StopOnDrop(Some(inner.stop.clone()));
+        let guard = StopOnDrop::for_call(&inner.stop, inner.generation_end)?;
         let mut sent = false;
         let mut params = Map::new();
         params.insert("name".into(), Value::String(tool.name().to_owned()));
@@ -714,7 +745,8 @@ impl McpStdioClient {
             }
         };
         if matches!(result, Err(McpStdioFailure::Remote)) {
-            guard.0 = None;
+            guard.finish(end, sent)?;
+            return Err(McpStdioError::new(McpStdioFailure::Remote, sent));
         }
         let (response, notifications) = result.map_err(|kind| McpStdioError::new(kind, sent))?;
         let protocol = || McpStdioError::new(McpStdioFailure::Protocol, sent);
@@ -732,13 +764,81 @@ impl McpStdioClient {
                 .validate(schema, &output)
                 .map_err(|_| protocol())?;
         }
-        if Instant::now() >= end {
-            return Err(McpStdioError::new(McpStdioFailure::Deadline, sent));
-        }
-        guard.0 = None;
+        guard.finish(end, sent)?;
         Ok(McpToolCallResponse {
             outcome: McpToolCall::Complete(outcome),
             notifications,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stateknot_core::Version;
+    use stateknot_runtime::JsonSchemaRegistryBuilder;
+
+    #[test]
+    fn retiring_generation_refuses_dispatch_before_the_first_byte() {
+        let stop = CancellationToken::new();
+        let result = StopOnDrop::for_call(&stop, std::time::Instant::now() + CALL);
+        assert_eq!(result.err(), Some(failure(McpStdioFailure::Deadline)));
+        assert!(stop.is_cancelled());
+    }
+
+    #[test]
+    fn only_a_timely_reply_keeps_the_generation_open() {
+        let stop = CancellationToken::new();
+        let generation_end = std::time::Instant::now() + lifetime::MAX_GENERATION;
+        let on_time = StopOnDrop::for_call(&stop, generation_end).unwrap();
+        on_time.finish(Instant::now() + CALL, true).unwrap();
+        assert!(!stop.is_cancelled());
+        let late = StopOnDrop::for_call(&stop, generation_end).unwrap();
+        assert_eq!(
+            late.finish(Instant::now(), true),
+            Err(McpStdioError::new(McpStdioFailure::Deadline, true))
+        );
+        assert!(stop.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn rejected_owner_preflight_does_not_require_generation_recovery() {
+        let profile = McpStdioOwnerProfile::new(
+            PathBuf::from("/dev/null/missing-owner"),
+            PathBuf::from("/dev/null/control"),
+            "a".repeat(32),
+        )
+        .unwrap();
+        let command = McpStdioCommand::new(
+            Path::new("/bin/false"),
+            Path::new("/"),
+            &[],
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let doc = serde_json::json!({"$id":"https://example.com/in","$schema":"https://json-schema.org/draft/2020-12/schema","type":"object"});
+        let digest = Digest::sha256(serde_json_canonicalizer::to_vec(&doc).unwrap());
+        let schema = SchemaReference::new(
+            "https://example.com/in".parse().unwrap(),
+            Version::new(1, 0, 0),
+            digest,
+        );
+        let mut schemas = JsonSchemaRegistryBuilder::with_default_limits();
+        schemas.register(schema.clone(), doc).unwrap();
+        let config = McpStdioConfig::new(
+            profile,
+            command,
+            McpClientIdentity::new("test", "1").unwrap(),
+            McpClientIdentity::new("fixture", "1").unwrap(),
+            vec![McpStdioToolPin::new("echo".into(), digest, schema, None).unwrap()],
+            Arc::new(schemas.build().unwrap()),
+        )
+        .unwrap();
+        let mut session = McpStdioSession::new(config);
+        assert_eq!(session.start().await, Err(failure(McpStdioFailure::Owner)));
+        assert!(session.client().is_none());
+        assert_eq!(session.wait().await, Ok(()));
+        assert_eq!(session.shutdown().await, Ok(()));
+        assert_eq!(session.start().await, Err(failure(McpStdioFailure::Closed)));
     }
 }
