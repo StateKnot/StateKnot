@@ -251,14 +251,13 @@ token不fallback，Tool真实数值反例与Prompt字符串schema边界明确；
 精确参数绑定，历史证据保留。完整tuple/generation/scopes指纹与十owned入口仍不替代
 宿主当前映射核验，不扩大显式Public内容保密或stdio支持；完整CI/部署/R1/RFC继续开放。
 
-[RFC-0024 草案](rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md)将 stdio 的完整 session
-Interface、目录准入、关联/聚合限额、逐调用发送阶段、取消及完整进程树清理、
-凭据作用域和不确定外部效果收口为独立提案。当前候选已接入
-[实验性 Linux systemd 会话](mcp-stdio-linux-owner.zh-CN.md)和固定 SDK 提交的独立消费者。
-范围限于单个在途调用与完整 Tool 结果，交互式续接仍由 HTTP 处理。
-[PR #205](https://github.com/StateKnot/StateKnot/pull/205) 的限定契约仍为草案，待独立审阅。
-原草案中的并发、交互、Windows owner 和最终资源限额仍开放。原生验收以对应提交的
-实际工作流记录为准，R1 尚未关闭。
+2026-12-30，[RFC-0024](rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md) 已接受
+[实验性 Linux systemd 会话](mcp-stdio-linux-owner.zh-CN.md)的限定设计。
+单个在途调用、完整 Tool 结果和按代际回收经[固定 SDK 消费者及原生测试](https://github.com/StateKnot/StateKnot/actions/runs/52691782043)
+验证。并发、交互续接、其他平台、持久化对账和部署容量另行验收。
+[RFC-0026](rfcs/0026-a2a-timestamp.md) 仅接受下一预览版的时间类型迁移。
+两项设计均按项目负责人授权由维护者换位自审，不计作发布所需的独立评审。
+[R1 缺口清单](r1-contract-gap-ledger.zh-CN.md)继续跟踪身份映射、嵌套恢复和子任务会计。
 
 ### 退出条件
 

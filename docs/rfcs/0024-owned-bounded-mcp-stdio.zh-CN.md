@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # RFC-0024：拥有生命周期且有界的 MCP stdio session
 
-- 状态：Draft
+- 状态：Accepted
+- 接受日期：2026-12-30（仅限实验性 Linux 配置）
 - 作者：StateKnot contributors
 - 创建日期：2026-10-15
 - 跟踪 Issue：[#140](https://github.com/StateKnot/StateKnot/issues/140)
@@ -15,8 +16,8 @@ SPDX-License-Identifier: Apache-2.0
 
 ## 摘要
 
-提议一个按需启用的 Linux MCP stdio Session。它启动显式配置的可执行文件，负责可验证地
-清理目标进程树，并在完整审核有界工具目录后开放调用。可克隆的 Client 使用当前代际的
+按需启用的 Linux MCP stdio Session 启动显式配置的可执行文件，负责核实目标进程树已清退。
+会话在完整审核有界工具目录后开放调用。可克隆的 Client 使用当前代际的
 授权，每次处理一个请求，失败时报告发送阶段。首个协议范围是 MCP 2026-07-28 的完整
 Tool 结果。
 
@@ -29,11 +30,11 @@ JiaClaw 需要使用字面参数和显式环境发现并调用本地已安装的
 
 ## 面向调用者的设计
 
-候选版在 Linux feature `experimental-mcp-stdio-linux-owner` 下导出 `McpStdioSession`、
+此配置在 Linux feature `experimental-mcp-stdio-linux-owner` 下导出 `McpStdioSession`、
 `McpStdioClient`、`McpStdioOwnerProfile`、`McpStdioCommand`、`McpStdioConfig`、
 `McpStdioToolPin` 和类型化错误。宿主配置 owner 启动器、新代际、绝对可执行文件及工作
 目录、字面 Unix 参数、显式环境、预期服务端名称与版本、本地 schema registry 和已审核的
-Tool pin。配置在启动前校验。候选版的 `McpStdioError` 单独报告错误种类和发送阶段，
+Tool pin。配置在启动前校验。`McpStdioError` 单独报告错误种类和发送阶段，
 默认诊断不携带原始数据。
 
 控制端创建 Session 并等待 `start()`。整个目录准入成功后，才通过 `client()` 获取接口，
@@ -53,6 +54,14 @@ Session 在发送和收取结果期间独占一个调用位置。并发调用直
 `NotSent`，不进入队列。已发送调用被取消或丢弃、交换超时、部分写入或致命协议违规
 时，启动代际清理。 `begin_shutdown()` 同步关闭准入，停止流程无需占用调用位置。
 丢弃清理等待仍保留所有权。重新开始必须使用新代际、新配置和新准入。
+
+启动检查前同时锁定控制目录和代际目录。进程替换后仍由持久化启动意图保留代际。
+预检被拒绝或创建进程失败时没有启动子进程，此时清理成功仅涉及本次会话。
+启动后，自动恢复要求当前控制连接核实过的精确 invocation，缺少证据时保持待清理。
+
+控制端在启动前就开始计算 35 秒，早于命名空间 init。续租只延长 5 秒控制租约。
+剩余时间不足或等于 10 秒时清退会话，新调用返回 `Deadline` 和 `NotSent`。
+达到调用期限后，完整结果或远端 RPC 错误均不能使会话继续开放，须保留发送阶段。
 
 代际已启动时，在线关闭成功要求确认原代际退役、回收启动器并观察 stdout 和 stderr
 的 EOF。期限到达或缺少证明时返回 `CleanupPending`。宿主分别保留调用和清理结果，再
@@ -83,9 +92,9 @@ MCP 2026-07-28、Tools 能力与配置的服务端身份。名称和版本由服
 
 ### 参考限额
 
-以下为当前候选版常量。容量等级与其他部署 profile 需要各自的证据。
+以下为本配置的固定限额。容量等级与其他部署 profile 需要各自的证据。
 
-| 资源 | 候选版上限 |
+| 资源 | 当前上限 |
 |---|---:|
 | 启动与发现 | 10 秒 |
 | Tool 调用 | 10 秒 |
@@ -203,14 +212,29 @@ HTTP 有独立的接口和失败映射，包括已有的交互续接。新增平
 依赖策略全部通过。
 [消费者验收](https://github.com/StateKnot/StateKnot/pull/203) · [标准 CI](https://github.com/StateKnot/StateKnot/actions/runs/45927194040) · [依赖策略](https://github.com/StateKnot/StateKnot/actions/runs/45927193997)
 
-采用前评审限额、授权隔离、固定工具和实际部署方式。审核恢复证据，并覆盖剩余故障切点，
-包括部分写入、owner 或宿主替换、过期代际及最终目标权限策略下的约束。对实际采用的
-固定源码复测 Tool 发送和退役、运行必需 CI，保存不可变的部署和消费者证据。持久
-stdio 适配器须另行验证 Unknown 和对账。支持声明只覆盖已接受且已验证的运行 profile。
+## 实验性配置的维护者决策
+
+项目负责人授权本草案的 R1 决策采用维护者换位自审，取代草案原拟的外部评审。
+维护者参与了实现，本次自审不计作独立批准、部署验收或发布许可。
+
+- **接入方**只需发现工具并完成调用。保留单个在途请求和完整结果，交互续接沿用
+  HTTP。暂不增加第二套续接逻辑、自动安装或通用传输接口。
+- **运维方**需要在调用者退出后回收后代。为此接受 root 预配、非 root 目标和
+  systemd 对可部署平台的限制。缺少回收证据时保留待清理状态，新代际不能判定原写入结果。
+- **限额**作为短会话的资源上限保留。为避免硬截止打断临近到期的写入，客户端先核对
+  完整调用窗口。这些上限不构成生产容量承诺。
+
+[#254](https://github.com/StateKnot/StateKnot/pull/254) 修正启动竞争、启动前清理误报和
+期限判断。[Ubuntu 26.04 原生测试](https://github.com/StateKnot/StateKnot/actions/runs/52691782043)
+覆盖 10 个所有者和 16 个外部消费者场景，包含拒绝重复启动后原会话继续完成四次调用。
+核实 79 个原进程已回收。[固定 SDK](https://github.com/StateKnot/StateKnot/commit/3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c)
+与[本次 CI](https://github.com/StateKnot/StateKnot/actions/runs/52691782170)的产品源码一致。
+[早期一次启动失败](https://github.com/StateKnot/StateKnot/actions/runs/52630638531/job/162867827656)
+在本次验收中未复现，根因尚未确定。
 
 ## 未决问题
 
-- Linux owner、权限策略、公开接口、限额和恢复行为仍待独立评审及接受。
+- 持久化 stdio 适配器需要单独的 Unknown 和对账验证。实际部署须另验目标权限与恢复。
 - 最终发布集成。[#191](https://github.com/StateKnot/StateKnot/pull/191) 提供实现。
   [#203](https://github.com/StateKnot/StateKnot/pull/203) 集成独立的
   [RFC-0026](https://github.com/StateKnot/StateKnot/pull/200)，验证了依赖门禁修正。

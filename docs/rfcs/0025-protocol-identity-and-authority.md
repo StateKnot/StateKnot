@@ -25,7 +25,7 @@ Inbound credentials are not forwarded as outbound credentials. Recovery needs
 its own current authorization and the original frozen durable identity.
 
 This Draft is independent of RFC-0004's child-Run contract and RFC-0024's
-proposed stdio owner. It does not turn the existing policy traits into a bundled
+experimental Linux stdio owner. It does not turn the existing policy traits into a bundled
 identity provider or the A2A conformance fixture into a durable task backend.
 Acceptance requires the concrete identity/policy composition and evidence below.
 
@@ -37,7 +37,7 @@ Acceptance requires the concrete identity/policy composition and evidence below.
 | A2A ingress | `A2aServerPrincipal` carries a `TenantId`, complete `PrincipalIdentity` and scopes; `A2aServerAuthorizer` runs before backend lookup | Verify identity and the trusted tenant binding; implement resource policy, shared admission and durable `A2aTaskService` |
 | MCP durable HTTP egress | `connect_authorized` pins the complete raw descriptor and calls `McpToolAuthorizer` after the durable attempt start | Bind discovery credentials to this configured endpoint; authorize actual input, trusted Run identity and destination on every new attempt |
 | A2A egress | The immutable client pins discovery/interface/security; the token provider receives operation, card digest, binding, remote tenant/task, required scopes and optional local attempt tuple | Bind the provider to the exact configured endpoint and resolve current principal/consent from host-owned provenance |
-| MCP stdio | RFC-0024 is Draft; no session Implementation exists | Select and prove the OS owner and frozen local process security scope before publishing Tools |
+| MCP stdio | RFC-0024 covers the experimental Linux session | Select and prove the OS owner and frozen local process security scope before publishing Tools |
 
 These are observations at the fixed baseline, not a statement that arbitrary
 custom trait implementations satisfy this RFC. Existing API compatibility paths
@@ -172,7 +172,7 @@ outcomes and A2A ambiguous post-send outcomes retain their existing Unknown
 handling. MCP ReadOnly instead uses NotApplicable: protocol loss has
 SafeAfter(250ms), while incomplete/isError use Never; it is not an uncertain write.
 The current MCP HTTP malformed-complete-result write path instead records
-`Applied + Never`; RFC-0024 proposes `Unknown + ReconcileFirst` for stdio.
+`Applied + Never`; RFC-0024 requires `Unknown + ReconcileFirst` for a future durable stdio adapter.
 This Draft records that difference and changes neither path. Acceptance must
 explicitly review it; a shared helper cannot silently select another mapping.
 
@@ -209,8 +209,8 @@ Audit bounded local decision/evidence identifiers, exact reviewed binding and
 policy generation, operation, disposition and recovery result. Restrict access
 to identity-bearing audit data and define its retention. Ordinary metrics/logs
 must omit credentials, argument/result bodies, request state and remote error
-text. Existing MCP raw-response Debug derives are not already payload-free;
-RFC-0024's proposed Debug change needs actual implementation and regression.
+text. The [MCP response regression](../../crates/stateknot-integrations/tests/mcp_client_contract.rs)
+checks that Debug omits payloads. Raw getters still expose those values.
 Readiness must include the deployed verifier, fresh tenant/resource policy,
 shared quota and durable backend; a successful discovery probe is insufficient.
 
@@ -369,6 +369,33 @@ disconnect-detection latency or durable backend guarantee follows. See the
 [server contract](../a2a-server.md#request-preparation-deadline). This narrows an
 unbounded preparation path without accepting RFC25, deployment or R1.
 
+## Two-replica deployment check, 2026-12-30
+
+Two fresh deployments used [4b8d8dc](https://github.com/StateKnot/StateKnot/commit/4b8d8dc3e42ceaaefa9f3e0ad1c3047cdc3a6fa5)
+with a test application on one Linux host. Both replicas used Keycloak
+introspection with separate audiences and scopes, a read-only OpenBao KV
+policy and a restricted PostgreSQL 17.11 login with full TLS verification.
+Each HTTPS endpoint terminated TLS in its own replica.
+
+- A private MCP cursor and a Tool continuation worked across replicas.
+  Both were refused after tenant remapping and again after restoring the
+  original tenant at a new generation. Revoking A2A access on both replicas
+  left the business rows unchanged.
+- Two concurrent A2A task reads competed for one remaining slot. One returned
+  the caller's projection. The other returned the REST binding's explicit
+  rate-limit error (HTTP 500). The shared budget reached zero with one lookup.
+  HTTP 429 is used for the separate process-local request limit.
+- Restoring the test schema, rotating the login password and codec key, and
+  recreating both replicas preserved the recorded observations. A pending
+  continuation under the retired key failed. A new continuation succeeded.
+
+The private operator record retains the source, binary and both
+`STATEKNOT_R1_AUTHORITY_OK` markers. Each run recorded two completed MCP calls,
+three A2A lookups and four remap refusals. The application implemented A2A
+task reads only. Peer write deduplication, attested retention and history,
+long-stream revocation, push delivery and multi-host failover remain open.
+This evidence covers only the tested subset of item 5 below.
+
 ## Validation and acceptance
 
 1. Freeze concrete issuer/subject-to-local-principal/tenant mapping, MCP key
@@ -425,8 +452,8 @@ or durable semantics require review under the RFC process before support claims.
 The baseline observations use the fixed local source; the selected A2A request
 facts are the additive experimental change described separately. External protocol
 conformance and a general authentication standard are not newly claimed here.
-The future stdio session is only the RFC-0024 proposal. This text alone adds no
-production policy, tests, credentials or platform capability.
+RFC-0024 covers an opt-in Linux session. Deployment of a durable stdio
+adapter remains outside that decision.
 
 - [MCP ingress](../../crates/stateknot-integrations/src/mcp_server.rs)
 - [MCP application policies](../../crates/stateknot-integrations/src/mcp_server_app.rs)
@@ -439,5 +466,5 @@ production policy, tests, credentials or platform capability.
 - [MCP authorization guide](../mcp-call-authorization.md)
 - [A2A client guide](../a2a-client.md)
 - [A2A server guide](../a2a-server.md)
-- [Draft stdio owner](0024-owned-bounded-mcp-stdio.md)
+- [Experimental Linux stdio owner](0024-owned-bounded-mcp-stdio.md)
 - [RFC process](README.md)

@@ -3,10 +3,25 @@
 
 use super::*;
 
+// Two external principals can map to the same tenant, local operator, scopes and generation.
+fn change_issuer(mapping: &mut Mapping) {
+    mapping.authenticated = PrincipalIdentity::new(
+        "https://other.example.test/bound-state".parse().unwrap(),
+        mapping.authenticated.subject().clone(),
+    );
+}
+
 #[tokio::test]
 async fn three_consumers_round_trip_over_tcp_and_refuse_rebound_state_before_business() {
     for consumer in Mount::CONSUMERS {
-        for change in ["tenant", "effective", "generation", "aba", "scope"] {
+        for change in [
+            "tenant",
+            "effective",
+            "generation",
+            "aba",
+            "scope",
+            "issuer",
+        ] {
             let host = Host::new();
             let original = host.current();
             let server = Server::start(host.clone(), Mount::Composite, true, false, false).await;
@@ -39,6 +54,10 @@ async fn three_consumers_round_trip_over_tcp_and_refuse_rebound_state_before_bus
                 "tenant" => rebound.tenant = TenantId::new("bound-network-b").unwrap(),
                 "effective" => rebound.effective = identity("different-local-operator"),
                 "generation" => {}
+                "issuer" => {
+                    rebound.generation = original.generation;
+                    change_issuer(&mut rebound);
+                }
                 "scope" => {
                     rebound = original.clone();
                     rebound.scopes = vec!["bound:use".to_owned()];
@@ -52,19 +71,18 @@ async fn three_consumers_round_trip_over_tcp_and_refuse_rebound_state_before_bus
                 }
                 _ => unreachable!(),
             }
-            // External issuer/subject remain identical; only the separate scope case narrows scopes.
-            assert_eq!(
-                original
-                    .principal()
-                    .host_binding()
-                    .unwrap()
-                    .authenticated_identity(),
-                rebound
-                    .principal()
-                    .host_binding()
-                    .unwrap()
-                    .authenticated_identity()
-            );
+            if change == "issuer" {
+                assert_ne!(
+                    original.authenticated.issuer(),
+                    rebound.authenticated.issuer()
+                );
+                assert_eq!(
+                    original.authenticated.subject(),
+                    rebound.authenticated.subject()
+                );
+            } else {
+                assert_eq!(original.authenticated, rebound.authenticated);
+            }
             if change == "scope" {
                 assert_eq!(
                     original.principal().host_binding(),
@@ -296,7 +314,14 @@ async fn private_pages_share_binding_scope_and_refuse_remaps_scope_changes_and_l
                 .get("error")
                 .is_some()
         );
-        for change in ["tenant", "effective", "generation", "scope", "aba"] {
+        for change in [
+            "tenant",
+            "effective",
+            "generation",
+            "scope",
+            "aba",
+            "issuer",
+        ] {
             // Mint under the current mapping each time; generations never roll back or get reused.
             let page = server.invoke(method, json!({})).await;
             let old = page
@@ -314,6 +339,7 @@ async fn private_pages_share_binding_scope_and_refuse_remaps_scope_changes_and_l
                     rebound.effective = identity("page-local-b");
                     rebound.generation += 1;
                 }
+                "issuer" => change_issuer(&mut rebound),
                 "generation" => rebound.generation += 1,
                 "scope" => rebound.scopes = vec!["bound:use".to_owned()],
                 "aba" => {
