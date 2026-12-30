@@ -710,6 +710,12 @@ impl JsonSchema for TextContent {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        // The reader accepts null as absence. The writer omits absent tags.
+        let language = if generator.contract().is_serialize() {
+            generator.subschema_for::<LanguageTag>()
+        } else {
+            generator.subschema_for::<Option<LanguageTag>>()
+        };
         json_schema!({
             "type": "object",
             "properties": {
@@ -719,7 +725,7 @@ impl JsonSchema for TextContent {
                     "maxLength": 262_144,
                     "description": "Exact UTF-8 text. maxLength is a necessary code-point ceiling; StateKnot separately enforces the 262144-byte ceiling and rejects disallowed controls and Unicode noncharacters at runtime."
                 },
-                "language": generator.subschema_for::<LanguageTag>(),
+                "language": language,
                 "metadata": generator.subschema_for::<ContentMetadata>()
             },
             "required": ["text", "metadata"],

@@ -173,8 +173,10 @@ fn verify_reader<T: DeserializeOwned + Serialize + JsonSchema>(name: &str) {
                 );
             }
         }
-        // Raw JSON maps keep duplicate keys; Value alone would discard them.
-        // The bounded JSON value and extension map have intentionally open keys.
+        object_fields::reject_duplicate_members(name, wire, |raw| {
+            serde_json::from_slice::<T>(raw).is_ok()
+        });
+        // Bounded JSON and extension maps permit new keys but not duplicates.
         if let Some(object) = wire
             .as_object()
             .filter(|_| name != "BoundedJson" && name != "Extensions")
@@ -211,19 +213,6 @@ fn verify_reader<T: DeserializeOwned + Serialize + JsonSchema>(name: &str) {
                 serde_json::from_value::<T>(Value::Object(extra)).is_err(),
                 "{name} accepted an unknown field"
             );
-            let encoded = serde_json::to_string(wire).unwrap();
-            for (key, value) in object {
-                let duplicate = format!(
-                    "{{{}:{},{}",
-                    serde_json::to_string(key).unwrap(),
-                    serde_json::to_string(value).unwrap(),
-                    &encoded[1..]
-                );
-                assert!(
-                    serde_json::from_str::<T>(&duplicate).is_err(),
-                    "{name} accepted duplicate {key}"
-                );
-            }
         }
     }
 }

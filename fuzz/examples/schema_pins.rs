@@ -48,7 +48,7 @@ fn main() {
             .insert("BudgetRemaining", pin::<BudgetRemaining>(deserialize))
             .is_none()
     );
-    assert_eq!(types.len(), 314);
+    assert_eq!(types.len(), 315);
     println!("{}", serde_json::to_string_pretty(&json!({
         "schema": if deserialize { "https://stateknot.github.io/schema/test-fixture/core-public-input-schema-candidates/1.0.0" } else { "https://stateknot.github.io/schema/test-fixture/core-public-output-schema-inventory/1.0.0" },
         "contract": if deserialize { "deserialize" } else { "serialize" },

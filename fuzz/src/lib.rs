@@ -274,9 +274,45 @@ pub fn schema_registry(data: &[u8]) -> bool {
 }
 
 #[cfg(test)]
+#[path = "../../crates/stateknot-core/tests/support/wire_members.rs"]
+mod wire_members;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{collections::BTreeSet, path::Path};
+
+    #[derive(Debug, Default, Eq, PartialEq)]
+    struct FieldCoverage {
+        members: usize,
+        omitted: usize,
+        null: usize,
+    }
+
+    impl FieldCoverage {
+        fn check(&mut self, name: &str, wire: &Value) {
+            let (raw, members) = wire_members::encode(wire);
+            // Exercise the real reader first. Optional fields may be absent
+            // without accepting null, and defaults can change the output.
+            let accepted = |bytes: &[u8]| {
+                let input = BoundedJson::from_slice(bytes).expect("valid bounded mutation");
+                dispatch(name, bytes, input.as_value())
+            };
+            for field in members {
+                self.members += 1;
+                let mut omitted = raw.clone();
+                // Remove exactly one adjacent comma, unless this is the only member.
+                let first = field.key_start == field.object_start;
+                let start = field.key_start - usize::from(!first);
+                let end = field.end + usize::from(first && raw[field.end] == b',');
+                omitted.drain(start..end);
+                self.omitted += usize::from(accepted(&omitted));
+                let mut null = raw.clone();
+                null.splice(field.value_start..field.end, *b"null");
+                self.null += usize::from(accepted(&null));
+            }
+        }
+    }
 
     #[test]
     fn all_inventory_vectors_reach_the_matching_reader() {
@@ -288,6 +324,7 @@ mod tests {
         .unwrap();
         let mut names = BTreeSet::new();
         let mut failures = Vec::new();
+        let mut coverage = FieldCoverage::default();
         for (name, entry) in inventory["types"].as_object().unwrap() {
             if entry["mode"] != "read_write" {
                 continue;
@@ -304,10 +341,19 @@ mod tests {
                 if !matches!(std::panic::catch_unwind(|| core_readers(&data)), Ok(true)) {
                     failures.push(name.clone());
                 }
+                coverage.check(name, wire);
             }
         }
         assert_eq!(names, READERS.iter().copied().collect());
         assert!(failures.is_empty(), "reader/schema failures: {failures:?}");
+        assert_eq!(
+            coverage,
+            FieldCoverage {
+                members: 5988,
+                omitted: 141,
+                null: 155
+            }
+        );
     }
 
     #[test]
@@ -317,17 +363,73 @@ mod tests {
         ))
         .unwrap();
         let mut tested = 0;
+        let mut coverage = FieldCoverage::default();
         for (name, vectors) in fixture["types"].as_object().unwrap() {
             assert!(READERS.contains(&name.as_str()));
             for vector in vectors.as_array().unwrap() {
                 let mut frame = format!("{name}\n").into_bytes();
                 frame.extend(serde_json::to_vec(&vector["wire"]).unwrap());
                 assert!(core_readers(&frame), "{name} {}", vector["case"]);
+                coverage.check(name, &vector["wire"]);
                 tested += 1;
             }
         }
         assert_eq!(fixture["types"].as_object().unwrap().len(), 71);
         assert_eq!(tested, 298);
+        assert_eq!(
+            coverage,
+            FieldCoverage {
+                members: 1116,
+                omitted: 46,
+                null: 56
+            }
+        );
+    }
+
+    #[test]
+    fn matching_array_elements_have_distinct_member_offsets() {
+        let wire = serde_json::json!([{"a\"b": 1}, {"a\"b": 1}]);
+        let (raw, fields) = wire_members::encode(&wire);
+        assert_eq!(fields.len(), 2);
+        for (index, field) in fields.iter().enumerate() {
+            assert_eq!(&raw[field.key_start..field.end], br#""a\"b":1"#);
+            let mut changed = raw.clone();
+            changed.splice(field.value_start..field.end, *b"null");
+            let mut expected = wire.clone();
+            expected[index]["a\"b"] = Value::Null;
+            assert_eq!(serde_json::from_slice::<Value>(&changed).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn null_language_is_an_input_only_spelling_of_absence() {
+        let frame = include_bytes!("../seeds/core_readers/TextContent-null-language");
+        assert!(core_readers(frame));
+        let body = frame.strip_prefix(b"TextContent\n").unwrap();
+        let input: Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(input.get("language"), Some(&Value::Null));
+        let value: TextContent = serde_json::from_slice(body).unwrap();
+        assert_eq!(value.language(), None);
+        let mut omitted = input.clone();
+        omitted.as_object_mut().unwrap().remove("language");
+        assert_eq!(serde_json::to_value(&value).unwrap(), omitted);
+        assert_eq!(
+            serde_json::from_value::<TextContent>(omitted).unwrap(),
+            value
+        );
+        assert!(!output_validator::<TextContent>().is_valid(&input));
+
+        let validator = input_validator::<TextContent>();
+        for invalid in [Value::Bool(true), Value::from(""), Value::from("en_US")] {
+            let mut malformed = input.clone();
+            malformed["language"] = invalid;
+            assert!(!validator.is_valid(&malformed));
+            assert!(serde_json::from_value::<TextContent>(malformed).is_err());
+        }
+        let mut missing = input;
+        missing.as_object_mut().unwrap().remove("metadata");
+        assert!(!validator.is_valid(&missing));
+        assert!(serde_json::from_value::<TextContent>(missing).is_err());
     }
 
     #[test]

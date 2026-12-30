@@ -294,7 +294,7 @@ fn compact_result_head_retains_its_context_bound_validation_contract() {
 }
 
 #[test]
-fn empty_variant_schema_baseline_allows_only_reviewed_media_input_changes() {
+fn empty_variant_schema_baseline_allows_only_reviewed_input_changes() {
     // These fingerprints were captured on a312b0c2 before changing readers.
     // The map visitor preserved all seven pins. RFC-0023 later corrects three
     // nested media input schemas; retain the actual old pins and require the
@@ -303,7 +303,11 @@ fn empty_variant_schema_baseline_allows_only_reviewed_media_input_changes() {
         "fixtures/core-media-type-input-schemas-v1.json"
     ))
     .unwrap();
-    let mut reviewed = 0;
+    let text: Value = serde_json::from_str(include_str!(
+        "fixtures/core-text-language-input-schemas-v1.json"
+    ))
+    .unwrap();
+    let mut reviewed = [0, 0];
     macro_rules! unchanged_schema {
         ($($ty:ty),+) => { $(
             let bounded = BoundedJson::try_from_value_with_limits(
@@ -312,11 +316,14 @@ fn empty_variant_schema_baseline_allows_only_reviewed_media_input_changes() {
             ).unwrap();
             let canonical = CanonicalJson::new(&bounded).unwrap();
             let old = FIXTURE["schema_pins"][stringify!($ty)].as_str().unwrap();
-            let expected = if let Some(change) = media["changes"].get(stringify!($ty)) {
-                assert_eq!(change["before"].as_str().unwrap(), old);
-                reviewed += 1;
-                change["after"].as_str().unwrap()
-            } else { old };
+            let mut expected = old;
+            for (index, profile) in [&media, &text].into_iter().enumerate() {
+                if let Some(change) = profile["changes"].get(stringify!($ty)) {
+                    assert_eq!(change["before"].as_str().unwrap(), expected);
+                    reviewed[index] += 1;
+                    expected = change["after"].as_str().unwrap();
+                }
+            }
             assert_eq!(
                 canonical.digest().to_string(),
                 expected,
@@ -333,5 +340,5 @@ fn empty_variant_schema_baseline_allows_only_reviewed_media_input_changes() {
         ModelInvocationState,
         ToolInvocationState
     );
-    assert_eq!(reviewed, 3);
+    assert_eq!(reviewed, [3, 1]);
 }
