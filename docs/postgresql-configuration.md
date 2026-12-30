@@ -453,6 +453,33 @@ qualify reference-topology throughput, fencing trials, failover or soak; those
 remain R6 requirements. Missing test database configuration is a hard failure
 when `STATEKNOT_REQUIRE_POSTGRES_TESTS=1`.
 
+## Activation when the commit response is lost
+
+Use an isolated PostgreSQL 16 or 17 database. Set `STATEKNOT_TEST_DATABASE_URL`
+to its loopback TCP endpoint. This [test](../crates/stateknot-runtime/tests/postgres/journal_activation.rs)
+uses the Runtime suite's existing single-connection test proxy. Do not
+use a production database or production credentials.
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-runtime \
+  --test postgres -- --exact journal_activation::activation_recovers_the_original_event_after_commit_response_loss \
+  --nocapture --test-threads=1
+```
+
+Expect one passing test and two `JOURNAL_ACTIVATION_RECOVERY` records.
+Both writers see a commit error. Recovery opens a new pool and reuses the
+same event ID, empty head expectation and Pending to Active transition.
+
+| Cut | State before retry | Required outcome |
+| --- | --- | --- |
+| `BeforeCommit` | The proxy never forwards COMMIT. The original Run row and empty journal remain. | `Committed` with sequence 1 |
+| `CommitResponse` | PostgreSQL has confirmed COMMIT to the proxy. The client receives no acknowledgement. | `Idempotent` with the complete original event |
+
+The test compares the lifecycle bytes and head, then replays the request.
+It checks the stored rows and their `xmin` values during this short test
+to detect redundant writes. Recovery uses the public Store API. The test
+does not establish failover or cross-cluster durability.
+
 ## Atomic outbox enqueue under writer loss
 
 Use a disposable PostgreSQL 16 or 17 database with migration and test DDL
