@@ -5,9 +5,10 @@ SPDX-License-Identifier: Apache-2.0
 
 # RFC-0029: Nullable language on TextContent input
 
-- Status: Draft
+- Status: Accepted
 - Authors: StateKnot contributors
 - Created: 2026-12-30
+- Accepted: 2026-12-30 (source input schema only, subject to the merge gates below)
 - Tracking: [#149](https://github.com/StateKnot/StateKnot/issues/149), [R1 C2/C4](../r1-contract-gap-ledger.zh-CN.md)
 - Supersedes: None
 - Superseded by: None
@@ -47,6 +48,16 @@ The change grants no authority. Text, source, trust, classification and
 redaction requirements remain in effect. Malformed tags, duplicate keys
 and unknown fields still fail. No Rust API, wire encoding, storage migration,
 dependency, MSRV, credential or published package changes.
+
+## Maintainer review
+
+The maintainer self-review in [#250](https://github.com/StateKnot/StateKnot/pull/250)
+accepts the existing reader behavior. A boolean, an empty string and
+`en_US` still fail both schema validation and decoding. A null tag cannot
+substitute for required metadata. The Tool test confirms that retaining the
+old pin prevents startup and that the new pin admits the case once. The
+operational cost is a new version for affected registrations. This decision
+does not provide independent security review or approve a release.
 
 ## Validation and rollout
 

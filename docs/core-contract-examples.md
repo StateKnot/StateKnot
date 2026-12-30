@@ -279,27 +279,6 @@ vectors, and raw duplicate known keys. Bounded JSON and extension maps retain
 open-key semantics. New exports, missing typed evidence, and accidental Serde
 implementations fail CI until explicitly reviewed.
 
-### Nested fields and optional language
-
-The [field traversal](../crates/stateknot-core/tests/support/wire_members.rs)
-records the encoded location of each object member, including objects inside
-arrays. The type inventory covers 5,988 positions across 315 vectors, including
-5,199 nested positions. The enum inventory covers 1,116 across 298 alternatives,
-including 897 nested positions. The two corpora overlap. At each position the
-typed reader rejects an exact duplicate even when a permissive parser would
-preserve the original value. The [schema tests](../fuzz/src/lib.rs) separately
-omit the member and replace its value with null. Every accepted input must
-match the input schema and round-trip through the output profile.
-
-[RFC-0029](rfcs/0029-text-content-language-input.md) corrects a mismatch found
-by these tests. An absent or null `TextContent.language` decodes to `None`.
-The producer omits the field in both cases. [Twenty input schemas](../crates/stateknot-core/tests/fixtures/core-text-language-input-schemas-v1.json)
-change, including 19 enclosing types. All 315 output pins remain unchanged.
-Use a new immutable input schema URI, schema version and Tool version.
-Keep the original registry and executable for admitted work and rollback.
-The [registration test](../crates/stateknot-runtime/tests/tool_registration.rs)
-verifies that a stale input pin fails before a Tool call.
-
 The unreleased `AgentTerminalValidationInputs` captures the original trusted
 descriptor identity/input/output schemas, complete `AgentRequest` and
 `ResolvedBudget`. `AgentResult::validate_for_terminal_inputs` runs the same
@@ -395,6 +374,27 @@ exhaustive enumeration of variant combinations or historical versions. C2
 optional/nested combination review, C3 composite/property auditing and C6 actual N-1/N-2 qualification
 remain separate acceptance work. The bounded C4 gate below runs independently;
 RFC-0001 remains Draft.
+
+### Nested fields and optional language
+
+The [field traversal](../crates/stateknot-core/tests/support/wire_members.rs)
+records the encoded location of each object member, including objects inside
+arrays. The type inventory covers 5,988 positions across 315 vectors, including
+5,199 nested positions. The enum inventory covers 1,116 across 298 alternatives,
+including 897 nested positions. The two corpora overlap. At each position the
+typed reader rejects an exact duplicate even when a permissive parser would
+preserve the original value. The [schema tests](../fuzz/src/lib.rs) separately
+omit the member and replace its value with null. Every accepted input must
+match the input schema and round-trip through the output profile.
+
+[RFC-0029](rfcs/0029-text-content-language-input.md) corrects a mismatch found
+by these tests. An absent or null `TextContent.language` decodes to `None`.
+The producer omits the field in both cases. [Twenty input schemas](../crates/stateknot-core/tests/fixtures/core-text-language-input-schemas-v1.json)
+change, including 19 enclosing types. All 315 output pins remain unchanged.
+Use a new immutable input schema URI, schema version and Tool version.
+Keep the original registry and executable for admitted work and rollback.
+The [registration test](../crates/stateknot-runtime/tests/tool_registration.rs)
+verifies that a stale input pin fails before a Tool call.
 
 ### Closed public enum alternatives
 

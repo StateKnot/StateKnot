@@ -387,6 +387,21 @@ mod tests {
     }
 
     #[test]
+    fn matching_array_elements_have_distinct_member_offsets() {
+        let wire = serde_json::json!([{"a\"b": 1}, {"a\"b": 1}]);
+        let (raw, fields) = wire_members::encode(&wire);
+        assert_eq!(fields.len(), 2);
+        for (index, field) in fields.iter().enumerate() {
+            assert_eq!(&raw[field.key_start..field.end], br#""a\"b":1"#);
+            let mut changed = raw.clone();
+            changed.splice(field.value_start..field.end, *b"null");
+            let mut expected = wire.clone();
+            expected[index]["a\"b"] = Value::Null;
+            assert_eq!(serde_json::from_slice::<Value>(&changed).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn null_language_is_an_input_only_spelling_of_absence() {
         let frame = include_bytes!("../seeds/core_readers/TextContent-null-language");
         assert!(core_readers(frame));
@@ -403,6 +418,18 @@ mod tests {
             value
         );
         assert!(!output_validator::<TextContent>().is_valid(&input));
+
+        let validator = input_validator::<TextContent>();
+        for invalid in [Value::Bool(true), Value::from(""), Value::from("en_US")] {
+            let mut malformed = input.clone();
+            malformed["language"] = invalid;
+            assert!(!validator.is_valid(&malformed));
+            assert!(serde_json::from_value::<TextContent>(malformed).is_err());
+        }
+        let mut missing = input;
+        missing.as_object_mut().unwrap().remove("metadata");
+        assert!(!validator.is_valid(&missing));
+        assert!(serde_json::from_value::<TextContent>(missing).is_err());
     }
 
     #[test]
