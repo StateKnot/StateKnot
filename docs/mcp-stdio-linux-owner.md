@@ -119,6 +119,22 @@ whether a write was attempted. Reconcile uncertain external effects before
 dispatching another write. If shutdown reports pending cleanup, retain the
 generation and use the recovery procedure above.
 
+Use this profile for short sessions. The owner has a **35 second hard
+lifetime**. Renewal extends the five second control lease only. The client
+counts conservatively from before launch. When ten seconds or less remain,
+it refuses a new call with `Deadline` and `NotSent` and retires the session.
+For new work, finish shutdown and admit a fresh generation. A reply at or
+after the call deadline cannot keep the session open, including a JSON-RPC
+error. If dispatch was possible, the phase remains `MayHaveBeenSent`.
+
+The client locks both the control and recovery directories. A rejected
+preflight or failed process spawn leaves this session with nothing to
+reap. Its successful shutdown says nothing about an existing generation.
+After launch, automatic recovery requires the invocation bound to this
+control connection. Without that evidence, retain the records and investigate
+`CleanupPending` using the original generation. Never infer ownership from
+a record found in a shared directory alone.
+
 A Tool can decline an operation with `Ok` and a complete result whose
 `is_error()` is true. Its `content()` carries the Tool's diagnostic. A valid
 JSON-RPC error for the outstanding call returns `McpStdioFailure::Remote`
@@ -133,7 +149,7 @@ Reconcile the original call before retrying any external write.
 ### Reproduce the standalone Cargo consumer
 
 The [consumer manifest](../examples/mcp-stdio-consumer/Cargo.toml) pins
-StateKnot to Git revision `817fee441d04a090a518c7c3c1bbb9387f3933b9`.
+StateKnot to Git revision `3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c`.
 The standalone [lockfile](../examples/mcp-stdio-consumer/Cargo.lock) fixes the
 resolved dependencies. From the repository root on Linux, compile the test
 as an ordinary user.
@@ -150,6 +166,10 @@ test binary and owner launcher, then provisions the private directories and
 the root-owned systemd fixture described above. The privileged step runs the
 exact staged test binary directly to exercise discovery, a pinned Tool call,
 and verified shutdown. The workflow result records the native outcome.
+
+In the successful case a second session attempts to start the same
+generation. Its refusal and shutdown must leave the first session able to
+complete all four calls and retire its process tree.
 
 The Rust host receives a synthetic parent-only variable. The fixture checks
 that it never arrives, that a literal argument containing spaces and shell

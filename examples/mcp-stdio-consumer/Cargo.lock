@@ -2534,7 +2534,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "stateknot-core"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/StateKnot/StateKnot.git?rev=817fee441d04a090a518c7c3c1bbb9387f3933b9#817fee441d04a090a518c7c3c1bbb9387f3933b9"
+source = "git+https://github.com/StateKnot/StateKnot.git?rev=3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c#3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c"
 dependencies = [
  "fluent-uri",
  "futures-core",
@@ -2553,7 +2553,7 @@ dependencies = [
 [[package]]
 name = "stateknot-integrations"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/StateKnot/StateKnot.git?rev=817fee441d04a090a518c7c3c1bbb9387f3933b9#817fee441d04a090a518c7c3c1bbb9387f3933b9"
+source = "git+https://github.com/StateKnot/StateKnot.git?rev=3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c#3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c"
 dependencies = [
  "a2a-lf",
  "a2a-server-lf",
@@ -2603,7 +2603,7 @@ dependencies = [
 [[package]]
 name = "stateknot-runtime"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/StateKnot/StateKnot.git?rev=817fee441d04a090a518c7c3c1bbb9387f3933b9#817fee441d04a090a518c7c3c1bbb9387f3933b9"
+source = "git+https://github.com/StateKnot/StateKnot.git?rev=3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c#3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c"
 dependencies = [
  "futures-core",
  "futures-util",
@@ -2623,7 +2623,7 @@ dependencies = [
 [[package]]
 name = "stateknot-store-postgres"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/StateKnot/StateKnot.git?rev=817fee441d04a090a518c7c3c1bbb9387f3933b9#817fee441d04a090a518c7c3c1bbb9387f3933b9"
+source = "git+https://github.com/StateKnot/StateKnot.git?rev=3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c#3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c"
 dependencies = [
  "serde",
  "serde_json",
