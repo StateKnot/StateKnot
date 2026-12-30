@@ -161,7 +161,7 @@ jobs:
                   or root["name"] != "stateknot-mcp-stdio-consumer"
                   or root["manifest_path"] != str(staged / "Cargo.toml") or root["source"] is not None):
               raise ValueError("consumer metadata does not identify the staged standalone crate")
-          revision = "b1fc22ea899881385e843c65a44efe09ee83403b"
+          revision = "817fee441d04a090a518c7c3c1bbb9387f3933b9"
           source = f"git+https://github.com/StateKnot/StateKnot.git?rev={revision}#{revision}"
           stateknot_names = {"stateknot-core", "stateknot-integrations", "stateknot-runtime"}
           nodes = {node["id"]: node for node in resolve["nodes"]}

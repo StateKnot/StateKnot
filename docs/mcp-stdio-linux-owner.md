@@ -133,7 +133,7 @@ Reconcile the original call before retrying any external write.
 ### Reproduce the standalone Cargo consumer
 
 The [consumer manifest](../examples/mcp-stdio-consumer/Cargo.toml) pins
-StateKnot to Git revision `b1fc22ea899881385e843c65a44efe09ee83403b`.
+StateKnot to Git revision `817fee441d04a090a518c7c3c1bbb9387f3933b9`.
 The standalone [lockfile](../examples/mcp-stdio-consumer/Cargo.lock) fixes the
 resolved dependencies. From the repository root on Linux, compile the test
 as an ordinary user.
