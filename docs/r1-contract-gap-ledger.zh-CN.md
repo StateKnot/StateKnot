@@ -10,8 +10,22 @@ SPDX-License-Identifier: Apache-2.0
 本清单逐条对应 RFC 的验收项，记录已有证据、仍需实现或验证的边界及负责阶段。
 “已有证据”表示限定路径存在可执行验证，不表示对应完整条目或 RFC 已验收。
 RFC-0001 至 RFC-0004 继续保持 Draft。
-公开类型 fixture/property/fuzz 的具体补齐工作由
-[#149](https://github.com/StateKnot/StateKnot/issues/149) 跟踪。
+
+## 2026-12-30 主线核对
+
+本次以 `090725f` 为基线，先核对公开契约和外部消费者，再验证 P3 的写入中断。
+
+- [#149](https://github.com/StateKnot/StateKnot/issues/149) 已随 [#250](https://github.com/StateKnot/StateKnot/pull/250)
+  关闭。[该提交的 CI](https://github.com/StateKnot/StateKnot/actions/runs/52661767753)
+  通过 22 项检查，三个 ASan 目标合计重放 2,305 个种子，各完成 10,000 次变异。
+  该结果覆盖 C2 至 C4 的既定样本及属性模型，历史升级仍按 C6 验收。
+- [#251](https://github.com/StateKnot/StateKnot/pull/251) 的[原生测试](https://github.com/StateKnot/StateKnot/actions/runs/52668974843)
+  使用固定在 `817fee4` 的外部消费者，10 个所有者用例和 16 个消费者用例通过，
+  共核实 79 个原进程已回收。服务在发现阶段退出时未派发 Tool，调用后退出则保留
+  `MayHaveBeenSent`。此证据仅适用于实验性 Linux 配置。RFC-0024 的权限、
+  限额和恢复机制仍待独立审阅，[#140](https://github.com/StateKnot/StateKnot/issues/140) 保持开放。
+- P3 分别验证生命周期投影随日志头原子变更和生命周期不变时的 Outbox 入队。
+  延迟检查发生在事务提交成功之前。提交成功后丢失响应的证据须来自实际切断响应的测试。
 
 ## RFC-0001：公开核心类型
 
