@@ -466,16 +466,19 @@ STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-runtime \
   --nocapture --test-threads=1
 ```
 
-Expect one passing test and two `JOURNAL_ACTIVATION_RECOVERY` records.
-Both writers see a commit error. Recovery opens a new pool and reuses the
-same event ID, empty head expectation and Pending to Active transition.
+Expect one passing test and four `JOURNAL_ACTIVATION_RECOVERY` records.
+Each cut runs once with a plain append and once with two Outbox deliveries.
+The writer sees a commit error in every case. Recovery opens a new pool
+and reuses the same event ID, empty head expectation, Pending to Active
+transition and delivery intents.
 
 | Cut | State before retry | Required outcome |
 | --- | --- | --- |
-| `BeforeCommit` | The proxy never forwards COMMIT. The original Run row and empty journal remain. | `Committed` with sequence 1 |
-| `CommitResponse` | PostgreSQL has confirmed COMMIT to the proxy. The client receives no acknowledgement. | `Idempotent` with the complete original event |
+| `BeforeCommit` | The proxy never forwards COMMIT. Only the original Run row remains. The journal and delivery set are empty. | `Committed` with sequence 1 and the exact delivery set |
+| `CommitResponse` | PostgreSQL confirmed COMMIT to the proxy. The original event and all requested deliveries are present. | `Idempotent` with the complete original event and deliveries |
 
-The test compares the lifecycle bytes and head, then replays the request.
+The test compares the lifecycle bytes, head, delivery IDs and origin
+bindings, then replays the request. It never dispatches a notification.
 It checks the stored rows and their `xmin` values during this short test
 to detect redundant writes. Recovery uses the public Store API. The test
 does not establish failover or cross-cluster durability.
