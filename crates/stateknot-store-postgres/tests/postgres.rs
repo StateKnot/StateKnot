@@ -3,6 +3,8 @@
 
 //! Real `PostgreSQL` migration, transaction, idempotency, and fencing tests.
 
+#[path = "postgres/append_interruption.rs"]
+mod append_interruption;
 #[path = "postgres/child_upgrade.rs"]
 mod child_upgrade;
 #[path = "postgres/frame_application_replay.rs"]
@@ -33,8 +35,6 @@ mod frame_scope;
 mod frame_transactions;
 #[path = "postgres/frame_waits.rs"]
 mod frame_waits;
-#[path = "postgres/outbox_interruption.rs"]
-mod outbox_interruption;
 #[path = "postgres/proof_base_reuse.rs"]
 mod proof_base_reuse;
 #[path = "postgres/result_namespace_corruption.rs"]
@@ -5260,11 +5260,11 @@ async fn outbox_destination_and_atomic_enqueue_are_fail_closed_and_idempotent() 
             11,
         )
     };
-    outbox_interruption::verify_rollback(
+    append_interruption::verify_rollback(
         &administration,
         &store,
-        enqueue(),
-        [first_intent.clone(), second_intent.clone()],
+        &enqueue(),
+        append_interruption::Write::Outbox(&first_intent, &second_intent),
     )
     .await;
     let committed = store
@@ -9809,11 +9809,23 @@ async fn migrations_admission_projection_idempotency_and_pages() {
         JournalExpectation::empty(),
         1,
     );
+    let projection =
+        RunProjection::transition(admitted_lifecycle.revision(), start_transition.clone());
+    let administration = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&database_url)
+        .await
+        .unwrap();
+    append_interruption::verify_rollback(
+        &administration,
+        &store,
+        &first,
+        append_interruption::Write::Start(&projection),
+    )
+    .await;
+    administration.close().await;
     let committed = store
-        .append_control_plane(
-            first,
-            RunProjection::transition(admitted_lifecycle.revision(), start_transition.clone()),
-        )
+        .append_control_plane(first, projection)
         .await
         .expect("first event and lifecycle must commit atomically");
     assert!(matches!(committed, AppendOutcome::Committed(_)));
@@ -9833,6 +9845,13 @@ async fn migrations_admission_projection_idempotency_and_pages() {
         .await
         .expect("lost acknowledgement retry must converge before projection checks");
     assert!(matches!(retry, AppendOutcome::Idempotent(_)));
+
+    assert_eq!(retry.event(), committed.event());
+    let activated = store.load_run(&tenant_id, run_id).await.unwrap();
+    assert!(
+        serde_json::to_vec(activated.lifecycle()).unwrap() == serde_json::to_vec(&active).unwrap()
+    );
+    assert_eq!(activated.journal_head(), Some(&committed.event().head()));
 
     let projection_conflict = store
         .append_control_plane(
