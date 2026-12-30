@@ -105,7 +105,8 @@ impl Owner {
         if stop.is_cancelled() || tokio::runtime::Handle::try_current().is_err() {
             return Err(OwnerError::Configuration);
         }
-        let paths = Paths::new(helper, control, recovery, generation)?;
+        let paths = Paths::new(helper, control, recovery, generation)
+            .map_err(|_| OwnerError::Configuration)?;
         let mut command = paths.command("launch-generation", &paths.control);
         command
             .stdin(Stdio::piped())
@@ -143,7 +144,7 @@ impl Owner {
             // If it nevertheless vanished, retire only our direct child.
             let mut child = error.0;
             let _ = reap_launcher(&mut child);
-            return Err(OwnerError::Launch);
+            return Err(OwnerError::Recovery);
         }
         let (stdin, stdout, stderr) = convert_pipes(raw.0, raw.1, raw.2)?;
         let _ = startup_guard.disarm();
@@ -193,12 +194,12 @@ fn convert_pipes(
     stdout: Option<std::process::ChildStdout>,
     stderr: Option<std::process::ChildStderr>,
 ) -> Result<(ChildStdin, ChildStdout, ChildStderr)> {
-    let stdin =
-        ChildStdin::from_std(stdin.ok_or(OwnerError::Launch)?).map_err(|_| OwnerError::Launch)?;
-    let stdout =
-        ChildStdout::from_std(stdout.ok_or(OwnerError::Launch)?).map_err(|_| OwnerError::Launch)?;
-    let stderr =
-        ChildStderr::from_std(stderr.ok_or(OwnerError::Launch)?).map_err(|_| OwnerError::Launch)?;
+    let stdin = ChildStdin::from_std(stdin.ok_or(OwnerError::Recovery)?)
+        .map_err(|_| OwnerError::Recovery)?;
+    let stdout = ChildStdout::from_std(stdout.ok_or(OwnerError::Recovery)?)
+        .map_err(|_| OwnerError::Recovery)?;
+    let stderr = ChildStderr::from_std(stderr.ok_or(OwnerError::Recovery)?)
+        .map_err(|_| OwnerError::Recovery)?;
     Ok((stdin, stdout, stderr))
 }
 
@@ -210,6 +211,22 @@ struct Paths {
     boot_id: String,
     control_fd: OwnedFd,
     recovery_fd: OwnedFd,
+}
+
+fn lock_launch(control_fd: &OwnedFd, recovery_fd: &OwnedFd) -> Result<()> {
+    // Different control directories can still point to the same generation.
+    // Paths keeps both descriptions open until the worker finishes recovery.
+    for directory in [control_fd, recovery_fd] {
+        unix::flock(directory, FlockOperation::NonBlockingLockExclusive)
+            .map_err(|_| OwnerError::Configuration)?;
+    }
+    for name in ["broker-ready.json", "helper-ready.json", "control.sock"] {
+        require_absent(control_fd, name)?;
+    }
+    for name in ["generation.json", "launch-intent.json"] {
+        require_absent(recovery_fd, name)?;
+    }
+    Ok(())
 }
 
 impl Paths {
@@ -225,15 +242,7 @@ impl Paths {
         verify_helper(helper)?;
         let control_fd = private_directory(control)?;
         let recovery_fd = private_directory(recovery)?;
-        // Separate library callers may not compete for the same control path.
-        unix::flock(&control_fd, FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| OwnerError::Configuration)?;
-        for name in ["broker-ready.json", "helper-ready.json", "control.sock"] {
-            require_absent(&control_fd, name)?;
-        }
-        for name in ["generation.json", "launch-intent.json"] {
-            require_absent(&recovery_fd, name)?;
-        }
+        lock_launch(&control_fd, &recovery_fd)?;
         let boot_id = String::from_utf8(read_small(
             File::open("/proc/sys/kernel/random/boot_id").map_err(|_| OwnerError::Configuration)?,
             64,
@@ -513,7 +522,11 @@ fn run_owner(
     let expected = connection.ok().map(|connected| connected.record);
 
     let _ = wait_child(&mut launcher, Instant::now() + GRACE);
-    let (verified, pending) = recover(paths, expected.as_ref());
+    // A competing launcher can publish a valid record in the same directory.
+    // Only the invocation bound to our control connection belongs to us.
+    let (verified, pending) = expected
+        .as_ref()
+        .map_or((false, None), |record| recover(paths, record));
     let reaped = reap_launcher(&mut launcher);
     let _ = done.send(if verified && reaped {
         Ok(())
@@ -618,12 +631,12 @@ fn wait_child(child: &mut Child, deadline: Instant) -> std::io::Result<Option<Ex
     }
 }
 
-fn recover(paths: &Paths, expected: Option<&Generation>) -> (bool, Option<Child>) {
+fn recover(paths: &Paths, expected: &Generation) -> (bool, Option<Child>) {
     let Ok(Some(record)) = paths.generation_record() else {
         // An intent alone is never sufficient to report clean retirement.
         return (false, None);
     };
-    if expected.is_some_and(|expected| *expected != record)
+    if *expected != record
         || !paths.same_recovery_directory()
         || verify_helper(&paths.helper).is_err()
     {
@@ -671,4 +684,36 @@ fn reap_pending(mut children: [Option<Child>; 2]) {
             thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+#[test]
+fn missing_pipes_after_launch_require_recovery() {
+    assert!(matches!(
+        convert_pipes(None, None, None),
+        Err(OwnerError::Recovery)
+    ));
+}
+
+#[test]
+fn a_generation_has_one_launcher_even_across_distinct_controls() {
+    let root = std::env::temp_dir().join(format!("stateknot-stdio-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for name in ["control-a", "control-b", "generation"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    let open = |name: &str| -> OwnedFd { File::open(root.join(name)).unwrap().into() };
+    let first = open("control-a");
+    let held = open("generation");
+    lock_launch(&first, &held).unwrap();
+    let second = open("control-b");
+    let other = open("generation");
+    let refusal = lock_launch(&second, &other);
+    drop(held);
+    drop(first);
+    lock_launch(&second, &other).unwrap();
+    for name in ["control-a", "control-b", "generation"] {
+        fs::remove_dir(root.join(name)).unwrap();
+    }
+    fs::remove_dir(root).unwrap();
+    assert!(matches!(refusal, Err(OwnerError::Configuration)));
 }
