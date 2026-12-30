@@ -453,6 +453,36 @@ qualify reference-topology throughput, fencing trials, failover or soak; those
 remain R6 requirements. Missing test database configuration is a hard failure
 when `STATEKNOT_REQUIRE_POSTGRES_TESTS=1`.
 
+## Activation when the commit response is lost
+
+Use an isolated PostgreSQL 16 or 17 database. Set `STATEKNOT_TEST_DATABASE_URL`
+to its loopback TCP endpoint. This [test](../crates/stateknot-runtime/tests/postgres/journal_activation.rs)
+uses the Runtime suite's existing single-connection test proxy. Do not
+use a production database or production credentials.
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-runtime \
+  --test postgres -- --exact journal_activation::activation_recovers_the_original_event_after_commit_response_loss \
+  --nocapture --test-threads=1
+```
+
+Expect one passing test and four `JOURNAL_ACTIVATION_RECOVERY` records.
+Each cut runs once with a plain append and once with two Outbox deliveries.
+The writer sees a commit error in every case. Recovery opens a new pool
+and reuses the same event ID, empty head expectation, Pending to Active
+transition and delivery intents.
+
+| Cut | State before retry | Required outcome |
+| --- | --- | --- |
+| `BeforeCommit` | The proxy never forwards COMMIT. Only the original Run row remains. The journal and delivery set are empty. | `Committed` with sequence 1 and the exact delivery set |
+| `CommitResponse` | PostgreSQL confirmed COMMIT to the proxy. The original event and all requested deliveries are present. | `Idempotent` with the complete original event and deliveries |
+
+The test compares the lifecycle bytes, head, delivery IDs and origin
+bindings, then replays the request. It never dispatches a notification.
+It checks the stored rows and their `xmin` values during this short test
+to detect redundant writes. Recovery uses the public Store API. The test
+does not establish failover or cross-cluster durability.
+
 ## Atomic outbox enqueue under writer loss
 
 Use a disposable PostgreSQL 16 or 17 database with migration and test DDL

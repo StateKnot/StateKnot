@@ -364,6 +364,31 @@ pool；100 个并发应用 appender 不等于 100 个同时持有锁的数据库
 吞吐、fencing 竞态、failover 和 soak 仍归 R6 验收。设置
 `STATEKNOT_REQUIRE_POSTGRES_TESTS=1` 后，缺少测试数据库配置会直接失败。
 
+## 激活事务丢失提交响应后的恢复
+
+将 `STATEKNOT_TEST_DATABASE_URL` 指向隔离的 PostgreSQL 16 或 17 本机回环 TCP
+端点。[该测试](../crates/stateknot-runtime/tests/postgres/journal_activation.rs)
+复用 Runtime 测试套件的单连接代理。请勿使用生产库或生产凭据。
+
+```sh
+STATEKNOT_REQUIRE_POSTGRES_TESTS=1 cargo test --locked -p stateknot-runtime \
+  --test postgres -- --exact journal_activation::activation_recovers_the_original_event_after_commit_response_loss \
+  --nocapture --test-threads=1
+```
+
+应看到一个通过的测试和四条 `JOURNAL_ACTIVATION_RECOVERY` 记录。每个中断点分别测试
+普通追加和同一事务内附带两条 Outbox 投递的追加。写入方均收到提交错误。
+恢复时新建连接池，复用原事件 ID、空日志头预期、Pending 到 Active 的原始转换与投递意图。
+
+| 中断点 | 重试前的状态 | 必须返回的结果 |
+| --- | --- | --- |
+| `BeforeCommit` | 代理尚未转发 COMMIT，原 Run 行保留，日志和投递均为空 | `Committed`，序号为 1，投递集合与请求一致 |
+| `CommitResponse` | PostgreSQL 已向代理确认提交，原事件和请求的全部投递已存在 | `Idempotent`，返回完整原事件和投递 |
+
+测试核对生命周期字节、日志头、投递 ID 与来源绑定，再重放原请求。全程不发送通知。
+通过比较短期测试内的行内容和
+`xmin` 检测重复写入。实际恢复仅使用公开 Store API。主库故障切换和跨集群持久性另行验收。
+
 ## 写入连接中断时的 Outbox 原子入队
 
 将 `STATEKNOT_TEST_DATABASE_URL` 指向具有迁移和测试 DDL 权限的一次性 PostgreSQL 16

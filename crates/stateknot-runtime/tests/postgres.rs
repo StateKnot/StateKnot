@@ -24,6 +24,9 @@ mod process_harness;
 #[path = "postgres/commit_proxy.rs"]
 mod commit_proxy;
 
+#[path = "postgres/journal_activation.rs"]
+mod journal_activation;
+
 #[path = "postgres/ordinary_root.rs"]
 mod ordinary_root;
 

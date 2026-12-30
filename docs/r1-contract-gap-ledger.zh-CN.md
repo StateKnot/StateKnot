@@ -13,7 +13,7 @@ RFC-0001 至 RFC-0004 继续保持 Draft。
 
 ## 2026-12-30 主线核对
 
-本次以 `090725f` 为基线，先核对公开契约和外部消费者，再验证 P3 的写入中断。
+从 `090725f` 核对公开契约和外部消费者，随后在 `76067b0` 上补验 P3 的提交响应丢失。
 
 - [#149](https://github.com/StateKnot/StateKnot/issues/149) 已随 [#250](https://github.com/StateKnot/StateKnot/pull/250)
   关闭。[该提交的 CI](https://github.com/StateKnot/StateKnot/actions/runs/52661767753)
@@ -24,8 +24,11 @@ RFC-0001 至 RFC-0004 继续保持 Draft。
   共核实 79 个原进程已回收。服务在发现阶段退出时未派发 Tool，调用后退出则保留
   `MayHaveBeenSent`。此证据仅适用于实验性 Linux 配置。RFC-0024 的权限、
   限额和恢复机制仍待独立审阅，[#140](https://github.com/StateKnot/StateKnot/issues/140) 保持开放。
-- P3 分别验证生命周期投影随日志头原子变更和生命周期不变时的 Outbox 入队。
-  延迟检查发生在事务提交成功之前。提交成功后丢失响应的证据须来自实际切断响应的测试。
+- P3 的 [#252](https://github.com/StateKnot/StateKnot/pull/252) 在提交成功前中断写入，
+  [22 项 CI 通过](https://github.com/StateKnot/StateKnot/actions/runs/52673502380)。
+  另在 PostgreSQL 16.15 和 17.11 分别验证普通激活与带两条投递的激活。
+  代理拦截 COMMIT 时，重试写入序号 1。代理确认数据库已提交后切断响应时，
+  新连接池读回原事件和全部投递，重试未改写行。该测试不涉及实际通知发送或主库切换。
 
 ## RFC-0001：公开核心类型
 
@@ -158,7 +161,7 @@ blob checkpoint 若引入须另立 RFC，并先依赖 R2 的 Artifact 生命周�
 | --- | --- | --- | --- |
 | P1 | core canonical、strict Serde、bounded schema、redacted diagnostics 与部分 proptest | 完整类型映射和随机状态验证，复用 C2/C3/C4 的交付 | R1 |
 | P2 | PostgreSQL 16/17 append/renewal/expiry/revocation/fencing 测试 | 10,000 forced stale-worker trials，接受的过期写入为 0 | R6 |
-| P3 | 多组业务事务的 COMMIT 请求/响应丢失及 post-commit kill profile。另有[日志投影与 Outbox 的写入中断测试](postgresql-configuration.zh-CN.md#写入连接中断时的-outbox-原子入队)，分别覆盖 5 和 9 个中断点，重试后核对原回执 | 每个 insert/projection/head/commit/ack 的完整故障矩阵 | R1 矩阵；R6 完整验证 |
+| P3 | 多组业务事务的 COMMIT 请求/响应丢失及 post-commit kill profile。[日志投影与 Outbox 的写入中断测试](postgresql-configuration.zh-CN.md#写入连接中断时的-outbox-原子入队)分别覆盖 5 和 9 个中断点。[激活事务的提交与恢复](postgresql-configuration.zh-CN.md#激活事务丢失提交响应后的恢复)覆盖有无投递时的两种提交结果 | 每个 insert/projection/head/commit/ack 的完整故障矩阵 | R1 矩阵；R6 完整验证 |
 | P4 | 100 个同步 appender 的真实 PostgreSQL 16/17 专项已通过：固定 intent/projection、1,024 次重试上限、60 秒并发 join 期限、完整事件身份和前序摘要链、最终 head、真实 Pending → Active 投影、竞争中/后的原请求重放及 projection 替换拒绝；中英 PostgreSQL 配置 guide 提供强制复现命令 | 本项有界 Journal 并发条件已补齐，保留完整 CI 回归；48-connection fixture pool 及本机执行不能替代 R6 参考拓扑、fencing、failover 和 soak | R1 回归；R6 独立验收 |
 | P5 | 同 ID lost-ack 重放和真实 lease takeover | primary failover 后同 ID 收敛以及同步复制确认边界 | R6 |
 | P6 | payload/intent/event/predecessor/checkpoint/graph corruption 隔离测试 | 完整 blob 与跨存储恢复组合；新增执行路径继续先校验再派发 | R1；R6 |

@@ -43,6 +43,7 @@ pub(super) enum TransactionTarget {
     LeaseRelease,
     RunQuarantine,
     GraphFrameCancellationConfirmation,
+    JournalActivation,
     ToolInvocationOutcome,
 }
 
@@ -70,7 +71,7 @@ impl TransactionTarget {
             Self::LeaseRenewal => b"\nUPDATE stateknot.runs\nSET lease_renewed_at = $5,",
             Self::LeaseRelease => b"\nUPDATE stateknot.runs\nSET lease_attempt_id = NULL,",
             Self::RunQuarantine => b"\nINSERT INTO stateknot.run_quarantines (",
-            Self::GraphFrameCancellationConfirmation => {
+            Self::GraphFrameCancellationConfirmation | Self::JournalActivation => {
                 b"
 UPDATE stateknot.runs
 SET journal_sequence = $3,
@@ -469,6 +470,7 @@ async fn commit_proxy_rejects_truncated_oversized_and_malformed_frames() {
         TransactionTarget::ChildJoinConsumption,
         TransactionTarget::AgentDeadlineCancellation,
         TransactionTarget::GraphFrameCancellationConfirmation,
+        TransactionTarget::JournalActivation,
         TransactionTarget::ToolInvocationOutcome,
     ] {
         assert!(!target.parse_prefix().is_empty());
