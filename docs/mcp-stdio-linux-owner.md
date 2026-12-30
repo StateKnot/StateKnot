@@ -151,6 +151,17 @@ the root-owned systemd fixture described above. The privileged step runs the
 exact staged test binary directly to exercise discovery, a pinned Tool call,
 and verified shutdown. The workflow result records the native outcome.
 
+The Rust host receives a synthetic parent-only variable. The fixture checks
+that it never arrives, that a literal argument containing spaces and shell
+metacharacters remains intact, and that a trailing empty argument survives.
+In `startup-exit` the host also passes one explicit variable. The server
+checks its exact value and exits during `server/discover`, leaving a descendant
+holding the pipes. The client must expose no catalog, report `NotSent` for
+Tool dispatch, verify retirement and reject a second start. Compare this
+with `target-exit` after dispatch, which requires `MayHaveBeenSent`.
+Failure reports can record the presence of five launch and control files
+before fallback. These hints alone cannot establish successful cleanup.
+
 The workflow also requires a blocked handshake, an unsupported protocol
 version, malformed and oversized replies, an unexpected response ID, a valid
 `input_required` reply and a cancelled in-flight call. Each request checks

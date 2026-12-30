@@ -249,7 +249,7 @@ jobs:
           consumer_cases = ["happy", "handshake-timeout", "malformed", "oversized",
                             "wrong-version", "wrong-id", "input-required", "cancelled", "shutdown-in-flight",
                             "duplicate-reply", "partial-write", "stderr-limit", "target-exit",
-                            "changed-pin", "stdout-log"]
+                            "changed-pin", "stdout-log", "startup-exit"]
           if qualified:
               # Stage verified copies on a root-owned path. Execute the test
               # binary directly so the privileged step never invokes Cargo.
@@ -274,6 +274,7 @@ jobs:
               "target-exit": {"id": 3, "exit": 17},
               "changed-pin": {"id": 2, "description": "Revised echo."},
               "stdout-log": {"id": 3, "line": "fixture log"},
+              "startup-exit": {"id": 1, "method": "server/discover", "exit": 17},
           }
           cases = ("happy", "handshake-timeout", "malformed", "oversized",
                    "wrong-version", "wrong-id", "input-required", "cancelled", "shutdown-in-flight", *fault_witnesses)
@@ -401,6 +402,7 @@ jobs:
                       "target_uid": uid, "target_gid": uid, "recovery_directory": str(recovery),
                   }, True)
                   env = dict(probe["ENV"], STATEKNOT_STDIO_TEST_WORK=str(work),
+                             STATEKNOT_STDIO_TEST_PARENT_ONLY="parent-only",
                              STATEKNOT_STDIO_TEST_GENERATION=generation, STATEKNOT_STDIO_TEST_CASE=case)
                   argv = [str(test_binary), "--exact", "--ignored", "--nocapture",
                           "owned_session_discovers_calls_and_retires"]
@@ -456,12 +458,13 @@ jobs:
                   wait_for(lambda: all(identity.exited_and_reaped() for identity in identities), (), 5,
                            "original consumer init or target tree remains live or zombie")
                   final = probe["unit_properties"](directory, unit, 1)
-                  exit_case = "target-exit" if case == "target-exit" else "L0"
+                  target_exited = case in ("target-exit", "startup-exit")
+                  exit_case = "target-exit" if target_exited else "L0"
                   probe["validate_manager_exit"](final, record["invocation_id"], record["main_pid"], exit_case, observed)
                   require(int(final["MainPID"]) == 0, "manager still reports a live original init")
                   removed = cgroup_retired(cg, record["cgroup_identity"])
                   terminal = json.loads(probe["journal_snapshot"](control / "helper-terminal.json")[0])
-                  reasons = ("target-exited",) if case == "target-exit" else ("owner-stop", "owner-eof")
+                  reasons = ("target-exited",) if target_exited else ("owner-stop", "owner-eof")
                   require(terminal["target_spawns"] == 1 and terminal["reason"] in reasons
                           and terminal["terminal_monotonic_ns"] >= observed,
                           "consumer generation did not retire for the expected reason")
@@ -476,6 +479,16 @@ jobs:
                   answer["passed"] = True
               except Exception as exc:
                   answer["error"] = type(exc).__name__ + ": " + str(exc)
+                  if process is not None:
+                      # Before fallback, retain only marker presence in root-owned directories.
+                      # These hints cannot satisfy the live identity or retirement checks.
+                      answer["markers_at_failure"] = {
+                          path.name: os.path.lexists(path) for path in (
+                              recovery / probe["LAUNCH_INTENT_NAME"], recovery / probe["RECORD_NAME"],
+                              control / "helper-ready.json", control / "broker-ready.json",
+                              control / "helper-terminal.json",
+                          )
+                      }
               finally:
                   if process is not None and process.poll() is None:
                       answer["fallback_used"] = True
