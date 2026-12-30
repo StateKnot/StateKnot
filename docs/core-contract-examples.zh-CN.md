@@ -235,9 +235,27 @@ fixture 证据；N-1/N-2 迁移、剩余类型族/变体组合及完整 C2/C3 �
 fixture 文件/JSON pointer、规范 wire 摘要和生成的 JSON Schema 摘要；
 `BudgetRemaining` 提供第 315 个 schema pin；独立输出清单另固定全部 315 个
 序列化 profile，已变更 pin 必须显式审查。319 项矩阵检查拒绝不匹配的
-标量/集合形状、188 个封闭对象向量的未知字段及原始重复已知键。
+标量/集合形状、189 个封闭对象向量的未知字段及原始重复已知键。
 Bounded JSON 与扩展 map 保留开放 key 语义。新增导出、缺少逐型证据和意外
 引入的 Serde 实现会使 CI 失败，直至完成明确审查。
+
+### 嵌套字段与可选语言标签
+
+[字段遍历程序](../crates/stateknot-core/tests/support/wire_members.rs)按实际编码位置
+定位每个对象成员，包括数组中的对象。类型清单的 315 份样本包含 5,988 个字段位置，
+其中 5,199 个位于嵌套对象中。298 个枚举分支包含 1,116 个位置，其中 897 个位于
+嵌套对象中。两组语料有重叠。每个位置分别重复一次原字段，即使宽松解析器仍能
+读出原值，类型读取器也须拒绝重复键。[schema 回归](../fuzz/src/lib.rs)另行逐个
+省略字段和替换为 null。读取器接受的输入必须符合输入 schema，重新编码后还要
+通过输出 schema 验证和往返检查。
+
+[RFC-0029](rfcs/0029-text-content-language-input.md)修正了上述检查发现的偏差。
+`TextContent.language` 省略或为 null 时均读作 `None`，写出时均省略该字段。
+[20 个输入 schema](../crates/stateknot-core/tests/fixtures/core-text-language-input-schemas-v1.json)
+发生变化，其中 19 个属于外层类型。全部 315 个输出摘要不变。升级时分配新的不可变
+输入 schema URI、schema 版本和 Tool 版本。为已准入的任务和回滚保留原注册表及
+执行器。[注册测试](../crates/stateknot-runtime/tests/tool_registration.rs)核实了
+新执行器遇到旧输入摘要时会在调用工具之前拒绝启动。
 
 未发布的 `AgentTerminalValidationInputs` 保存真实可信 descriptor 的身份、
 输入/输出 schema、完整 `AgentRequest` 与 `ResolvedBudget`。
