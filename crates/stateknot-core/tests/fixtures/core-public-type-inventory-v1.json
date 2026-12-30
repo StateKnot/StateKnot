@@ -13,7 +13,7 @@
           "canonical_digest": "sha256:f81f9aebe817786e6b6b313d8d2b120662407d31f9a7b849a38a7163ca018bca"
         }
       ],
-      "schema_digest": "sha256:b69e9f6e427a4d09a4d0e56b1e8428388f1fc74b86572e8f98cfe9d883f1a79b"
+      "schema_digest": "sha256:536f0fc1617aedea37291769acc6e86425317691c2d83cd028f0cf74c0d76565"
     },
     "AgentAdmissionAuthority": {
       "module": "agent_admission",
@@ -79,7 +79,7 @@
           "canonical_digest": "sha256:1c89e959186c184a72cba6f9f545e9e868457639a6618a9476a608df96a26237"
         }
       ],
-      "schema_digest": "sha256:e787f25a3f408ca55ec8af5d7a9e13eca838a19ede8d06e91417dd951bc2c854"
+      "schema_digest": "sha256:bb2721a900d33d805d8ff4ae938d8aabf029dad70cf5f8230e76c8a99a412619"
     },
     "AgentAdmissionIntentError": {
       "module": "agent_admission",
@@ -123,7 +123,7 @@
           "canonical_digest": "sha256:ec297fcf338acaaecff17a5b6aa1c96e8db0ed1f5187f04dfeb5e14fe4780859"
         }
       ],
-      "schema_digest": "sha256:698f7e6cbd68bbfbb52ed15d6189c20b433bd2234bfac82b4c3b1e9cc860dc8d"
+      "schema_digest": "sha256:c2193d676d0f8b28cecce7f6a9c97136430a755606879711414f21a14cf8cb26"
     },
     "AgentDescriptorError": {
       "module": "agent",
@@ -167,7 +167,7 @@
           "canonical_digest": "sha256:68ee7dd55cf7b381dc5aa84dd53558216f26fe027dddccde6d55e595ae9e7b20"
         }
       ],
-      "schema_digest": "sha256:50cabdde52a6938b43944c65f30e968c43328a3a449e60bf0efe24d3db3dd0dc"
+      "schema_digest": "sha256:0dc6fbbccb987cb9b1380120890baaafe814c84243f031fb0ea18f6fdb92b8ff"
     },
     "AgentInstructionsError": {
       "module": "agent",
@@ -1081,7 +1081,7 @@
           "canonical_digest": "sha256:b6367f28c25109c5a7db995b0c300f8d17c12247c750c0711f5d610fb2ce2104"
         }
       ],
-      "schema_digest": "sha256:6241c04df84720285b6cdec5f2288110f10c695f98fc8b2852d42435b5c983de"
+      "schema_digest": "sha256:c837ecfc3b76ab238ecf884c7ac01a3303fd7d35bdf2a25043a78ada71714674"
     },
     "ChildRunAdmissionIntentError": {
       "module": "child_run_admission",
@@ -1308,7 +1308,7 @@
           "canonical_digest": "sha256:ba947deb316a6359f84f3670c3134f4b50ffb5933a206b4154d92d04c27e5390"
         }
       ],
-      "schema_digest": "sha256:66177927da63733c6b173dd9c7115488f655b7e37d9c7f28e0011dda8217d529"
+      "schema_digest": "sha256:60049a44abfd8067d414052b00149ba924d892e9f456c0d3f842c1a1736e20d2"
     },
     "ContentSource": {
       "module": "content",
@@ -2254,7 +2254,7 @@
           "canonical_digest": "sha256:3eafcb86536ae4a231460307ff011c74dfda0bd9446b744d37d327b1094703c7"
         }
       ],
-      "schema_digest": "sha256:60eeabbd4dc55cb34eeca3741427b76d3990edb6d26ffa69982e5961bbb45747"
+      "schema_digest": "sha256:cf5550e172775afd37e24a1858743ac6fca4bde1aa5c9a402d1a39da96d96b9b"
     },
     "InstructionContent": {
       "module": "message",
@@ -2268,7 +2268,7 @@
           "canonical_digest": "sha256:345aaba938990385c0009f31829e72b56af8b6340c2ec15cde9a3e1a149be1f0"
         }
       ],
-      "schema_digest": "sha256:cc8c5f6ab460134b7974f7009633e0c9384762b78d28100b09271b634fc21fa6"
+      "schema_digest": "sha256:109c895f8f404096bf5f57e868b73426f385dc4fa49f9ff8b524a19612143ee9"
     },
     "InstructionError": {
       "module": "message",
@@ -2798,7 +2798,7 @@
           "canonical_digest": "sha256:22b05dd5d63f95766e7d1040eddc7cf0ec6a8d5754226e3458ac68fec4acaf8f"
         }
       ],
-      "schema_digest": "sha256:059518dc0fd83d43e1771f2ef93662c9c929646ccc1db970ebdd5964ad06b8ce"
+      "schema_digest": "sha256:a3160e786d1180d22b5f0902d281b8f75e72b6c856fbff907868ecf65863b487"
     },
     "MessageError": {
       "module": "message",
@@ -2834,7 +2834,7 @@
           "canonical_digest": "sha256:75eccd055ab2de2e26c542f5eb2ffc1ed2b295556c125bcf6eb9653ea0da2563"
         }
       ],
-      "schema_digest": "sha256:f98ed495eda162d2d5d8f833daf5e4355f65ab687b4818e24194e569e4646d0f"
+      "schema_digest": "sha256:43859c0fec31abf4541f2f66df156a3d91c7e72bd5881975d4a4ce9d2ac316cb"
     },
     "MessagePartsError": {
       "module": "message",
@@ -3124,7 +3124,7 @@
           "canonical_digest": "sha256:b7daa0b75bb1af794eea9a65ae7229e85ba9503a1efc957e5686cc7e1debe3e6"
         }
       ],
-      "schema_digest": "sha256:0bce1b827fbaf60a658c8349d6b7e4486bb0070804f28c473f88f7f390a71177"
+      "schema_digest": "sha256:c73a680cbd98d8a5c1041583654cdeb3123f88891ce7c998b3fb0168ea5890ea"
     },
     "ModelInvocationError": {
       "module": "model_invocation",
@@ -3192,7 +3192,7 @@
           "canonical_digest": "sha256:6a90fa652796f057b200311f21a90db135ba793e4058b6cab73c4fe893ab8430"
         }
       ],
-      "schema_digest": "sha256:724ee207acdbbedfe70afbf4631da67e5e4b4330061b4b9e606bbb80481244aa"
+      "schema_digest": "sha256:a8b8d2323ab9ff71855113dd5c2f933893f8242596475daad3f4349740ad6ab8"
     },
     "ModelInvocationIntentError": {
       "module": "model_invocation",
@@ -3236,7 +3236,7 @@
           "canonical_digest": "sha256:9fe7805f1ce2cfa8d589ce9d5592c3cd338cc7e393f9380de9698ae336d6874f"
         }
       ],
-      "schema_digest": "sha256:fa9ee9c14e6b6b068a4255a345f498772de3d88a2c0b8aff822864772992d0d1"
+      "schema_digest": "sha256:7332be6a3aec67806c1d2e254ec9e6d83f6768ff04089b0e260337d29b90160c"
     },
     "ModelInvocationStatus": {
       "module": "model_invocation",
@@ -3264,7 +3264,7 @@
           "canonical_digest": "sha256:1d8702588c852d586b0e41bed3d99d644e9c9107a646e624d76d0dcf87205e45"
         }
       ],
-      "schema_digest": "sha256:91fb54e1acf9a8e8af976ac7b97353b2387028df4f5de50f27798e59fa017914"
+      "schema_digest": "sha256:309994deb0e0ddaac4e4237c94ca2a3cbf90ca3da23a11f1a0739cba164e24e7"
     },
     "ModelInvocationTransitionKind": {
       "module": "model_invocation",
@@ -3356,7 +3356,7 @@
           "canonical_digest": "sha256:7e0f075339e999406ab4de78f2617f17b1e1c7bcbfdbb08b8504b31ae64399ce"
         }
       ],
-      "schema_digest": "sha256:c5d04afa12807931d601be28ff7ccac032b6638675520f822f7878790a2944c0"
+      "schema_digest": "sha256:ecdd216df65531a4e9fc1ca5f56f089ddec2a63b27a948cfb91a9e1eaf102974"
     },
     "ModelOutputItemError": {
       "module": "model_response",
@@ -3508,7 +3508,7 @@
           "canonical_digest": "sha256:35290e22ddc6b0f7be086783e1e3c3373874f2a31dc1da757d8e8d540327cf2a"
         }
       ],
-      "schema_digest": "sha256:d6cab3478c84780daf0d58c469260178c7bc2a3da07c6b4f45d2b0824c478cc8"
+      "schema_digest": "sha256:2b5f00657d1036332ed1b2f568bb301ab0412d18db311dbd0b144c3bdb603d45"
     },
     "ModelRequestBuilder": {
       "module": "model_request",
@@ -3582,7 +3582,7 @@
           "canonical_digest": "sha256:ba25fb6a39c1c6c150ce7b64e83cc65a29c7f5383676218f2729d8cb452c1086"
         }
       ],
-      "schema_digest": "sha256:8267390d71b86a4a5fd0da45c6ff942cf10aa8674762ecbf2478e05a4d4bbeb1"
+      "schema_digest": "sha256:28e83f192c3e113ea8f01723c7580679e829636b4b230fd64f459ddb5abd65de"
     },
     "ModelResponseError": {
       "module": "model_response",
@@ -3886,7 +3886,7 @@
           "canonical_digest": "sha256:f98e7e36f6234a75e94ba31dcae505ec7da1e0891de69af25e94eec8e4a7dd77"
         }
       ],
-      "schema_digest": "sha256:bf01a2f0602035123c70e76c9d75b70fa82b0f6616a1a08f520e2b9929ad80c0"
+      "schema_digest": "sha256:f5ed4cc0be41a65892e1200fdda1080ab232e694faf0146fd3011fa1f853cdcf"
     },
     "ModelTranscriptError": {
       "module": "model_transcript",
@@ -3908,7 +3908,7 @@
           "canonical_digest": "sha256:26f31b1ad0fc8894ac21cc09ae4b1f7addbf44b36bb2f9cbb9dc857230dd4635"
         }
       ],
-      "schema_digest": "sha256:19df7dcb994c9540f4fdbba6ad956e29e897c7648e532ad467374478a743a698"
+      "schema_digest": "sha256:a8226850c6f8de2d036fc7422c52bea2d379bb8e0378d0aaedc44045edc3dbd5"
     },
     "ModelTranscriptTurnError": {
       "module": "model_transcript",
@@ -5488,7 +5488,7 @@
           "canonical_digest": "sha256:347009f714fc2eb8e491d01381b728ba9fe0051f06ed89f4666b62bf1d949919"
         }
       ],
-      "schema_digest": "sha256:7cc4429248391e436bfb826abd419f37a4cb628fab3476e3384a968f98592cb0"
+      "schema_digest": "sha256:ab10a328e38adc9f297849803c23324d4a4d9cd1239274d6cc9abd05317aa2f2"
     },
     "TextContentError": {
       "module": "content",

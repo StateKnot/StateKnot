@@ -10,6 +10,7 @@ use serde_json::Value;
 use stateknot_core::{
     ArtifactDescription, ArtifactName, ArtifactParents, ArtifactRef, ArtifactRepresentation,
     BoundedJson, CanonicalJson, ContentPart, Digest, JsonLimits, MediaType, RetentionClass,
+    TextContent,
 };
 
 const FIXTURE_SCHEMA: &str = "https://stateknot.github.io/schema/test-fixture/core-artifact/1.0.0";
@@ -108,13 +109,22 @@ struct MediaTypeInputSchemas {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct TextInputSchemas {
+    schema: String,
+    source_commit: String,
+    changes: BTreeMap<String, SchemaChange>,
+    text_input_document: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SchemaChange {
     before: Digest,
     after: Digest,
 }
 
 #[test]
-fn media_type_input_correction_retains_actual_prior_schema_and_reviewed_pins() {
+fn media_and_text_input_corrections_retain_prior_schemas_and_reviewed_pins() {
     let baseline: MediaTypeInputSchemas = serde_json::from_str(include_str!(
         "fixtures/core-media-type-input-schemas-v1.json"
     ))
@@ -129,8 +139,35 @@ fn media_type_input_correction_retains_actual_prior_schema_and_reviewed_pins() {
     );
     let inventory: Value =
         serde_json::from_str(include_str!("fixtures/core-public-type-inventory-v1.json")).unwrap();
+    let text: TextInputSchemas = serde_json::from_str(include_str!(
+        "fixtures/core-text-language-input-schemas-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        text.schema,
+        "https://stateknot.github.io/schema/test-fixture/core-text-language-input-schemas/1.0.0"
+    );
+    assert_eq!(
+        text.source_commit,
+        "319c34320598b3a5e7997073d982a0564f5a9017"
+    );
+    // Nineteen enclosing types carry both corrections. Verify the intermediate
+    // digest too, so a later correction cannot silently replace an earlier one.
     assert_eq!(baseline.changes.len(), 35);
     for (name, change) in &baseline.changes {
+        assert_ne!(change.before, change.after, "{name}");
+        if let Some(next) = text.changes.get(name) {
+            assert_eq!(next.before, change.after, "{name}");
+        } else {
+            assert_eq!(
+                inventory["types"][name]["schema_digest"],
+                change.after.to_string()
+            );
+        }
+    }
+    assert_eq!(text.changes.len(), 20);
+    for (name, change) in &text.changes {
+        assert!(name == "TextContent" || baseline.changes.contains_key(name));
         assert_ne!(change.before, change.after, "{name}");
         assert_eq!(
             inventory["types"][name]["schema_digest"],
@@ -154,6 +191,20 @@ fn media_type_input_correction_retains_actual_prior_schema_and_reviewed_pins() {
         .for_serialize()
         .into_generator()
         .into_root_schema_for::<ArtifactRepresentation>();
+    assert_eq!(
+        digest(serde_json::to_value(output).unwrap()),
+        expected.before
+    );
+    let expected = &text.changes["TextContent"];
+    assert_eq!(digest(text.text_input_document), expected.before);
+    assert_eq!(
+        digest(serde_json::to_value(schemars::schema_for!(TextContent)).unwrap()),
+        expected.after
+    );
+    let output = schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<TextContent>();
     assert_eq!(
         digest(serde_json::to_value(output).unwrap()),
         expected.before

@@ -1,0 +1,215 @@
+{
+  "schema": "https://stateknot.github.io/schema/test-fixture/core-text-language-input-schemas/1.0.0",
+  "source_commit": "319c34320598b3a5e7997073d982a0564f5a9017",
+  "changes": {
+    "AgentAdmission": {
+      "before": "sha256:b69e9f6e427a4d09a4d0e56b1e8428388f1fc74b86572e8f98cfe9d883f1a79b",
+      "after": "sha256:536f0fc1617aedea37291769acc6e86425317691c2d83cd028f0cf74c0d76565"
+    },
+    "AgentAdmissionIntent": {
+      "before": "sha256:e787f25a3f408ca55ec8af5d7a9e13eca838a19ede8d06e91417dd951bc2c854",
+      "after": "sha256:bb2721a900d33d805d8ff4ae938d8aabf029dad70cf5f8230e76c8a99a412619"
+    },
+    "AgentDescriptor": {
+      "before": "sha256:698f7e6cbd68bbfbb52ed15d6189c20b433bd2234bfac82b4c3b1e9cc860dc8d",
+      "after": "sha256:c2193d676d0f8b28cecce7f6a9c97136430a755606879711414f21a14cf8cb26"
+    },
+    "AgentInstructions": {
+      "before": "sha256:50cabdde52a6938b43944c65f30e968c43328a3a449e60bf0efe24d3db3dd0dc",
+      "after": "sha256:0dc6fbbccb987cb9b1380120890baaafe814c84243f031fb0ea18f6fdb92b8ff"
+    },
+    "ChildRunAdmissionIntent": {
+      "before": "sha256:6241c04df84720285b6cdec5f2288110f10c695f98fc8b2852d42435b5c983de",
+      "after": "sha256:c837ecfc3b76ab238ecf884c7ac01a3303fd7d35bdf2a25043a78ada71714674"
+    },
+    "ContentPart": {
+      "before": "sha256:66177927da63733c6b173dd9c7115488f655b7e37d9c7f28e0011dda8217d529",
+      "after": "sha256:60049a44abfd8067d414052b00149ba924d892e9f456c0d3f842c1a1736e20d2"
+    },
+    "Instruction": {
+      "before": "sha256:60eeabbd4dc55cb34eeca3741427b76d3990edb6d26ffa69982e5961bbb45747",
+      "after": "sha256:cf5550e172775afd37e24a1858743ac6fca4bde1aa5c9a402d1a39da96d96b9b"
+    },
+    "InstructionContent": {
+      "before": "sha256:cc8c5f6ab460134b7974f7009633e0c9384762b78d28100b09271b634fc21fa6",
+      "after": "sha256:109c895f8f404096bf5f57e868b73426f385dc4fa49f9ff8b524a19612143ee9"
+    },
+    "Message": {
+      "before": "sha256:059518dc0fd83d43e1771f2ef93662c9c929646ccc1db970ebdd5964ad06b8ce",
+      "after": "sha256:a3160e786d1180d22b5f0902d281b8f75e72b6c856fbff907868ecf65863b487"
+    },
+    "MessageParts": {
+      "before": "sha256:f98ed495eda162d2d5d8f833daf5e4355f65ab687b4818e24194e569e4646d0f",
+      "after": "sha256:43859c0fec31abf4541f2f66df156a3d91c7e72bd5881975d4a4ce9d2ac316cb"
+    },
+    "ModelInvocation": {
+      "before": "sha256:0bce1b827fbaf60a658c8349d6b7e4486bb0070804f28c473f88f7f390a71177",
+      "after": "sha256:c73a680cbd98d8a5c1041583654cdeb3123f88891ce7c998b3fb0168ea5890ea"
+    },
+    "ModelInvocationIntent": {
+      "before": "sha256:724ee207acdbbedfe70afbf4631da67e5e4b4330061b4b9e606bbb80481244aa",
+      "after": "sha256:a8b8d2323ab9ff71855113dd5c2f933893f8242596475daad3f4349740ad6ab8"
+    },
+    "ModelInvocationState": {
+      "before": "sha256:fa9ee9c14e6b6b068a4255a345f498772de3d88a2c0b8aff822864772992d0d1",
+      "after": "sha256:7332be6a3aec67806c1d2e254ec9e6d83f6768ff04089b0e260337d29b90160c"
+    },
+    "ModelInvocationTransition": {
+      "before": "sha256:91fb54e1acf9a8e8af976ac7b97353b2387028df4f5de50f27798e59fa017914",
+      "after": "sha256:309994deb0e0ddaac4e4237c94ca2a3cbf90ca3da23a11f1a0739cba164e24e7"
+    },
+    "ModelOutputItem": {
+      "before": "sha256:c5d04afa12807931d601be28ff7ccac032b6638675520f822f7878790a2944c0",
+      "after": "sha256:ecdd216df65531a4e9fc1ca5f56f089ddec2a63b27a948cfb91a9e1eaf102974"
+    },
+    "ModelRequest": {
+      "before": "sha256:d6cab3478c84780daf0d58c469260178c7bc2a3da07c6b4f45d2b0824c478cc8",
+      "after": "sha256:2b5f00657d1036332ed1b2f568bb301ab0412d18db311dbd0b144c3bdb603d45"
+    },
+    "ModelResponse": {
+      "before": "sha256:8267390d71b86a4a5fd0da45c6ff942cf10aa8674762ecbf2478e05a4d4bbeb1",
+      "after": "sha256:28e83f192c3e113ea8f01723c7580679e829636b4b230fd64f459ddb5abd65de"
+    },
+    "ModelTranscript": {
+      "before": "sha256:bf01a2f0602035123c70e76c9d75b70fa82b0f6616a1a08f520e2b9929ad80c0",
+      "after": "sha256:f5ed4cc0be41a65892e1200fdda1080ab232e694faf0146fd3011fa1f853cdcf"
+    },
+    "ModelTranscriptTurn": {
+      "before": "sha256:19df7dcb994c9540f4fdbba6ad956e29e897c7648e532ad467374478a743a698",
+      "after": "sha256:a8226850c6f8de2d036fc7422c52bea2d379bb8e0378d0aaedc44045edc3dbd5"
+    },
+    "TextContent": {
+      "before": "sha256:7cc4429248391e436bfb826abd419f37a4cb628fab3476e3384a968f98592cb0",
+      "after": "sha256:ab10a328e38adc9f297849803c23324d4a4d9cd1239274d6cc9abd05317aa2f2"
+    }
+  },
+  "text_input_document": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "TextContent",
+    "type": "object",
+    "properties": {
+      "language": {
+        "description": "A well-formed RFC 5646 language tag serialized in lowercase. Decoding accepts ASCII case variants; StateKnot also rejects duplicate variants and extension singletons at runtime without consulting the mutable IANA registry.",
+        "type": "string",
+        "maxLength": 255,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$"
+      },
+      "metadata": {
+        "$ref": "#/$defs/ContentMetadata"
+      },
+      "text": {
+        "description": "Exact UTF-8 text. maxLength is a necessary code-point ceiling; StateKnot separately enforces the 262144-byte ceiling and rejects disallowed controls and Unicode noncharacters at runtime.",
+        "type": "string",
+        "maxLength": 262144,
+        "minLength": 1
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "text",
+      "metadata"
+    ],
+    "$defs": {
+      "ContentMetadata": {
+        "description": "Security and source metadata carried by each content value.\n\nThe fields are explicit so adapters cannot silently discard trust-boundary\ninformation. This object is an auditable claim only: it does not authorize\nexecution, declassification, logging, or conversion into an instruction.",
+        "type": "object",
+        "properties": {
+          "redaction": {
+            "$ref": "#/$defs/RedactionState"
+          },
+          "security_label": {
+            "description": "An opaque, case-sensitive policy label; it conveys no authorization by itself.",
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+          },
+          "source": {
+            "$ref": "#/$defs/ContentSource"
+          },
+          "trust": {
+            "$ref": "#/$defs/ContentTrust"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "trust",
+          "security_label",
+          "redaction"
+        ]
+      },
+      "ContentSource": {
+        "description": "The immediate domain source from which content entered `StateKnot`.\n\nThis is attribution metadata, not an identity or authorization decision.",
+        "oneOf": [
+          {
+            "description": "Application-owned configuration or code.",
+            "type": "string",
+            "const": "application"
+          },
+          {
+            "description": "Direct user input.",
+            "type": "string",
+            "const": "user"
+          },
+          {
+            "description": "Model-generated output.",
+            "type": "string",
+            "const": "model"
+          },
+          {
+            "description": "Tool output or MCP-provided content.",
+            "type": "string",
+            "const": "tool"
+          },
+          {
+            "description": "Content received from a remote agent, including A2A peers.",
+            "type": "string",
+            "const": "remote_agent"
+          },
+          {
+            "description": "Content resolved from a registered artifact.",
+            "type": "string",
+            "const": "artifact"
+          }
+        ]
+      },
+      "ContentTrust": {
+        "description": "An asserted content trust classification.\n\nThis field supports policy evaluation and audit. Deserializing\n[`ContentTrust::ApplicationControlled`] never grants authority and cannot by\nitself construct a trusted instruction; that requires an application-owned\nprovenance and policy path outside this metadata type.",
+        "oneOf": [
+          {
+            "description": "The application asserts control over the content's authorship.",
+            "type": "string",
+            "const": "application_controlled"
+          },
+          {
+            "description": "The content must be handled as untrusted data.",
+            "type": "string",
+            "const": "untrusted"
+          }
+        ]
+      },
+      "RedactionState": {
+        "description": "The redaction transformation recorded for this representation.\n\n`NotApplied` means no redaction transformation was recorded; it does not\nmean the content is non-sensitive or safe to log.",
+        "oneOf": [
+          {
+            "description": "No redaction transformation was applied to this representation.",
+            "type": "string",
+            "const": "not_applied"
+          },
+          {
+            "description": "Some policy-selected content was replaced or removed.",
+            "type": "string",
+            "const": "partial"
+          },
+          {
+            "description": "The policy-selected sensitive content was fully replaced or removed.",
+            "type": "string",
+            "const": "full"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -12,6 +12,13 @@ and released versions will follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- Align `TextContent` input schemas with the existing reader for
+  `"language": null`. Serializers continue to omit absent language tags.
+  Version affected input schemas and Tools before upgrading. See
+  [RFC-0029](docs/rfcs/0029-text-content-language-input.md).
+  修正 `TextContent` 及其外层类型的输入 schema，显式 `null` 与省略语言标签
+  均按未指定处理。输出保持不变，升级时为受影响的输入 schema 和工具分配新版本。
+
 - Fix a stack overflow when cancelling a parent after its scoped Join has
   been published and before the parent consumes it. The Store verifies the
   closed frames and the Join in separate steps within the same transaction.

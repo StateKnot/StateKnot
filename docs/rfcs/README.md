@@ -40,6 +40,7 @@ security, or operational commitments.
 | [0026](0026-a2a-timestamp.md) | Draft | A2A timestamp migration for the next preview |
 | [0027](0027-provider-native-tool-charge-recovery.md) | Draft | Provider Native Tools charge attribution across cold recovery |
 | [0028](0028-run-retention-and-legal-hold.md) | Draft | Tenant Run retention policy, legal holds and retirement markers |
+| [0029](0029-text-content-language-input.md) | Accepted | Nullable language on TextContent input |
 
 ## When an RFC is required
 
