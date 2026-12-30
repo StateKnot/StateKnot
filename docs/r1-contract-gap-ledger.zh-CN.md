@@ -22,8 +22,12 @@ RFC-0001 至 RFC-0004 继续保持 Draft。
 - [#251](https://github.com/StateKnot/StateKnot/pull/251) 的[原生测试](https://github.com/StateKnot/StateKnot/actions/runs/52668974843)
   使用固定在 `817fee4` 的外部消费者，10 个所有者用例和 16 个消费者用例通过，
   共核实 79 个原进程已回收。服务在发现阶段退出时未派发 Tool，调用后退出则保留
-  `MayHaveBeenSent`。此证据仅适用于实验性 Linux 配置。RFC-0024 的权限、
-  限额和恢复机制仍待独立审阅，[#140](https://github.com/StateKnot/StateKnot/issues/140) 保持开放。
+  `MayHaveBeenSent`。此证据仅适用于实验性 Linux 配置。
+- [#254](https://github.com/StateKnot/StateKnot/pull/254) 修复代际竞争、清理误报及临近到期的准入，
+  [原生测试](https://github.com/StateKnot/StateKnot/actions/runs/52691782043)确认重复启动被拒绝后
+  原会话仍能完成四次调用。按授权自审后接受 [RFC-0024](rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md)
+  的实验性 Linux 配置和 [RFC-0026](rfcs/0026-a2a-timestamp.md) 的下一预览版源码迁移。
+  前者覆盖 [#140](https://github.com/StateKnot/StateKnot/issues/140) 的限定接入需求。
 - P3 的 [#252](https://github.com/StateKnot/StateKnot/pull/252) 在提交成功前中断写入，
   [22 项 CI 通过](https://github.com/StateKnot/StateKnot/actions/runs/52673502380)。
   另在 PostgreSQL 16.15 和 17.11 分别验证普通激活与带两条投递的激活。
@@ -199,7 +203,7 @@ profile 的限定证据继续有效，但不能合并成未经执行的完整矩
 | 不确定外部副作用 | Tool 的 `Unknown + ReconcileFirst`、MCP 授权 result/known-error reconciliation 和 A2A exact-task 查询路径已实现；不自动重复 uncertain business send | 补齐 provider effect 与子任务会计/终结组合；授权处置、不可证明结果保留 Unknown，重启后相同决定 |
 | MCP/A2A 安全映射 | 现有两协议 guide、scope/resource 授权、租户上下文、URL/credential 约束和协议测试分散存在；[RFC-0025 草案](rfcs/0025-protocol-identity-and-authority.zh-CN.md)已独立映射 ingress/egress、远端与本地租户、audience、descriptor/Agent Card 信任和恢复授权。新增 A2A prepared method/URL/body 事实接口已有[限定采用记录](qualification/experimental-a2a-request-facts-2026-10-15.zh-CN.md)：26 项真实网络、双版各 6 项 durable 用例和完整严格静态门禁通过，拒绝及原回执恢复均核对实际发送次数 | 可信宿主数据释放/当前 consent 策略、MCP 绑定状态的真实部署/当前映射资格（组件证据见下行）、实际 verifier/持久 backend、部署与独立安全资格仍须验收；事实访问器不自动执行策略，Anonymous/旧 provider 不获得参数授权，RFC-0004 和本草案均不能替代完整资格 |
 | MCP principal绑定状态数值修复候选 | [新限定记录](qualification/experimental-mcp-lossless-bound-state-2026-10-16.zh-CN.md)绑定928文件`69af3a0f…`/536输入`ded1a866…`，六门禁2098/0/6、48doc通过；fresh default-feature opt0双PG16.15/17.11各完整串行15/0/0/0和唯一marker通过。三ADv3、cursorv2、envelope1独立，旧v2无fallback；真实数值反例Tool可达、Prompt仍字符串schema。旧eedd/14项成功与反例并存，旧候选不能按exact argument binding采用 | 新Ubuntu/test-opt1 MCP/完整CI、宿主当前mapping/verifier/不复用generation及排队后检查的部署资格继续验收；fixture账本不代表全部表/backend，workspace条件分支/旧916不转授；Private不扩大应用Public内容保密，不关闭RFC-0025/R1，不交付stdio/backend |
-| Issue 140 MCP stdio | `McpClient` 仍走 HTTP，另有独立的[实验性 Linux Session](mcp-stdio-linux-owner.zh-CN.md)。单个在途调用，只接受完整结果。[RFC-0024 草案](rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md)限定身份、目录、限额和退役证据 | 核对每次提交对应的原生工作流，评审 Linux 所有者、权限、限额和恢复边界。持久化对账与其他平台另行验收 |
+| Issue 140 MCP stdio | [RFC-0024](rfcs/0024-owned-bounded-mcp-stdio.zh-CN.md)已接受[实验性 Linux Session](mcp-stdio-linux-owner.zh-CN.md)。单个在途调用，只接受完整结果。HTTP 仍由 `McpClient` 处理 | 后续变更复跑固定消费者和原生 owner。其他平台、持久化对账和部署资格另验 |
 | 外部消费者 | [独立清单](../examples/mcp-stdio-consumer/Cargo.toml)固定 SDK 提交及锁文件。Ubuntu 工作流在工作区外构建，检查目录准入、调用、交错通知、故障和进程树回收 | 升级 SDK 时重新固定并复测。只按实际提交及已验证平台声明，已发布的 alpha.1 不包含这项后续能力 |
 
 MCP stdio 验收必须包括启动失败、握手阻塞、版本不匹配、畸形/超大帧、stdout

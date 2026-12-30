@@ -9,6 +9,7 @@ pub(super) const SCOPES: [&str; 2] = ["bound:use", "bound:extra"];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Mapping {
+    pub authenticated: PrincipalIdentity,
     pub tenant: TenantId,
     pub effective: PrincipalIdentity,
     pub generation: u64,
@@ -25,6 +26,7 @@ pub(super) fn identity(subject: &str) -> PrincipalIdentity {
 impl Mapping {
     pub(super) fn new(tenant: TenantId) -> Self {
         Self {
+            authenticated: identity("same-external-subject"),
             tenant,
             effective: identity("local-operator"),
             generation: 1,
@@ -35,7 +37,7 @@ impl Mapping {
         McpServerPrincipal::from_host_binding(
             McpServerHostBinding::new(
                 "bound-state-fixture",
-                identity("same-external-subject"),
+                self.authenticated.clone(),
                 self.tenant.clone(),
                 self.effective.clone(),
                 NonZeroU64::new(self.generation).unwrap(),

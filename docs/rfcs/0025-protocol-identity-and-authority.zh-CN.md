@@ -19,7 +19,7 @@ SPDX-License-Identifier: Apache-2.0
 
 固定本地持久执行与 MCP/A2A peer 之间的信任映射。认证识别调用者，本地策略另行授权具体操作与资源。远端路由租户、descriptor pin、Agent Card、关联 ID 和发现成功都不授予本地权限；入站凭据不自动成为出站凭据。恢复必须具备当前授权，并绑定原先冻结的持久化身份。
 
-本草案独立于 RFC-0004 的子 Run 契约及 RFC-0024 的拟议 stdio owner。现有策略 trait 不因此成为随包交付的身份提供方，A2A TCK 内存夹具也不成为持久化 task backend。接受仍须完成下列具体身份/策略组合及证据。
+本草案独立于 RFC-0004 的子 Run 契约及 RFC-0024 的实验性 Linux stdio owner。现有策略 trait 不因此成为随包交付的身份提供方，A2A TCK 内存夹具也不成为持久化 task backend。接受仍须完成下列具体身份/策略组合及证据。
 
 ## 固定源码事实
 
@@ -29,7 +29,7 @@ SPDX-License-Identifier: Apache-2.0
 | A2A 入站 | `A2aServerPrincipal` 含 `TenantId`、完整 `PrincipalIdentity` 和 scopes；`A2aServerAuthorizer` 在 backend 查询前运行 | 验证身份和可信租户绑定；提供资源策略、共享准入及持久化 `A2aTaskService` |
 | MCP 持久 HTTP 出站 | `connect_authorized` 固定完整原始 descriptor，在持久 attempt start 之后调用 `McpToolAuthorizer` | discovery 凭据绑定已配置 endpoint；每个新 attempt 检查实际输入、可信 Run 身份和目的地 |
 | A2A 出站 | 不可变 client 固定发现/interface/security；token provider 收到 operation、card digest、binding、remote tenant/task、required scopes 与可选本地 attempt tuple | provider 绑定精确 endpoint，从宿主持有的来源记录解析当前主体/同意 |
-| MCP stdio | RFC-0024 为 Draft，没有 session Implementation | 发布 Tool 前选定并验证 OS owner 与冻结的本地进程安全作用域 |
+| MCP stdio | RFC-0024 限定实验性 Linux 会话 | 发布 Tool 前选定并验证 OS owner 与冻结的本地进程安全作用域 |
 
 这些是固定基线的事实，不表示任意自定义 trait 实现满足本 RFC。兼容入口、直接协议 client 与持久 dispatch 继续明确区分。
 
@@ -69,7 +69,7 @@ A2A remote tenant 来自已选 interface，属于远端路由命名空间，与�
 
 MRTR state 绑定已认证 principal、operation 与配置好的 codec/keyring。Sampling/Roots/Elicitation 是请求宿主行动的未可信输入，不自动授予文件、模型或 UI 访问。宿主逐次批准响应；continuation 不能切换身份或扩大权限。stdio 的进程代次与凭据作用域另见 RFC-0024。
 
-保留真实 effect mapping，不能声称某个通用协议错误证明没有写入。对 write-risk，MCP HTTP transport 丢失、incomplete/isError 与 A2A 发送后歧义保留现有 Unknown 处理；MCP ReadOnly 对应 `NotApplicable`，其中 protocol loss 为 `SafeAfter(250ms)`、incomplete/isError 为 `Never`，不能将其误称为不确定写入。当前 MCP HTTP 完整但无效结果的 write 路径使用 `Applied + Never`，RFC-0024 对 stdio 拟议 `Unknown + ReconcileFirst`。本草案记录差别，不修改任一路径；接受前必须明确审阅，不能由共享 helper 静默选择。
+保留真实 effect mapping，不能声称某个通用协议错误证明没有写入。对 write-risk，MCP HTTP transport 丢失、incomplete/isError 与 A2A 发送后歧义保留现有 Unknown 处理；MCP ReadOnly 对应 `NotApplicable`，其中 protocol loss 为 `SafeAfter(250ms)`、incomplete/isError 为 `Never`，不能将其误称为不确定写入。当前 MCP HTTP 完整但无效结果的 write 路径使用 `Applied + Never`，RFC-0024 要求后续持久化 stdio 适配器使用 `Unknown + ReconcileFirst`。本草案记录差别，不修改任一路径；接受前必须明确审阅，不能由共享 helper 静默选择。
 
 MCP result/known-error reconciliation 需要单独授权、绑定原 endpoint/descriptor/持久 attempt 的证据，不重发写入。A2A 恢复另行配置：Disabled 无 provider I/O；ContextTaskHistory 仅有界查询原始精确历史；durable artifact 使用已固定精确 task handle；MessageIdReplay 只有在明确持久去重 attestation 和匹配 delivery profile 下才可重发。Agent Card 或重复 message ID 不是该 attestation。恢复权限不来自原 attempt 当时有效的凭据。宿主无法认证完整权威证据时，Unknown 保持 Unknown。
 
@@ -79,7 +79,7 @@ token、grant、live client、request context、process credential 不成为持�
 
 A2A 生产 server 仍须交付持久幂等、租户隔离投影、稳定 cursor、已提交 stream/cancellation、加密 push secret、具 SSRF 约束的 egress 与事务 outbox；router/TCK 不提供这些。容量与跨副本准入需要真实部署测量。MCP/A2A 服务路由也不建立 Worker-only 数据库隔离，后者属于独立部署契约。
 
-审计保留有界本地 decision/evidence 标识、精确已审绑定和策略 generation、operation、disposition 与恢复结果；身份审计有访问/保留规则。普通 metric/log 省略凭据、参数/结果、request state、原始远端错误。现有 MCP raw response 的 Debug derive 并非已脱敏；RFC-0024 的拟议修改还需实现和回归。Readiness 必须包含实际 verifier、新鲜租户/资源策略、共享额度与持久 backend，发现探针成功不够。
+审计保留有界本地 decision/evidence 标识、精确已审绑定和策略 generation、operation、disposition 与恢复结果；身份审计有访问/保留规则。普通 metric/log 省略凭据、参数/结果、request state、原始远端错误。[MCP 响应回归](../../crates/stateknot-integrations/tests/mcp_client_contract.rs)检查 Debug 省略载荷。原始访问器仍返回这些值。Readiness 必须包含实际 verifier、新鲜租户/资源策略、共享额度与持久 backend，发现探针成功不够。
 
 ## 选定的 A2A 请求事实 Interface
 
@@ -176,6 +176,26 @@ Identity/Policy/Durable A2A Backend 或 R1 资格。
 [Server 合约](../a2a-server.zh-CN.md#请求准备期限)。此变更收紧原先无界的准备路径，
 不代表 RFC25、Deployment 或 R1 已接受。
 
+## 双副本部署核验（2026-12-30）
+
+在同一台 Linux 主机上，基于 [4b8d8dc](https://github.com/StateKnot/StateKnot/commit/4b8d8dc3e42ceaaefa9f3e0ad1c3047cdc3a6fa5)
+及测试专用应用分别新建两次部署。两个副本均使用 Keycloak 内省，按协议区分受众和
+作用域，使用 OpenBao KV 只读策略和 PostgreSQL 17.11 受限角色，数据库启用完整 TLS
+校验。各自的 HTTPS 入口在副本内终止 TLS。
+
+- MCP 私有游标和 Tool 续接均可跨副本使用。改绑租户后两个旧值被拒绝，
+  新代际改回原租户后仍拒绝。两个副本均拒绝已撤权的 A2A 访问，业务行保持不变。
+- 两个 A2A 任务读取请求并发争用一个名额。一个返回调用者的任务，另一个收到
+  REST 绑定明确的限流错误（HTTP 500）。共享余额归零，仅查询一次。
+  进程本地请求容量耗尽另用 HTTP 429。
+- 逻辑恢复测试 schema、轮换登录口令和状态密钥、重建副本后，原观测行保持一致。
+  旧密钥签发的待续接状态被拒绝，新续接成功。
+
+运维记录保留源码、二进制及两次 `STATEKNOT_R1_AUTHORITY_OK` 标记。每轮有两次
+MCP 完成、三次 A2A 查询和四次改绑拒绝。部署中的 A2A 只开放任务读取。
+对端写入去重、保留期限和历史承诺、长流撤权、推送及多机切换仍待验收。
+此处只覆盖下方第 5 项的部分路径。
+
 ## 验证与接受
 
 1. 冻结 issuer/subject 到本地主体/租户、MCP key、audience/resource/scopes、策略 lease 与撤销规则。通过公开 Interface 验证同 subject 不同 issuer 不混同，同一外部 pair/相同 scopes 改绑本地 tenant/effective principal 后旧 cursor/MRTR 拒绝，以及恶意 routing/body/metadata 不改变存储租户。
@@ -195,7 +215,7 @@ Identity/Policy/Durable A2A Backend 或 R1 资格。
 
 ## 源码映射与声明范围
 
-基线事实来自固定本地源码，选定的 A2A 请求事实另行说明为新增实验性 Interface；没有新增外部协议认证或通用身份标准支持声明。未来 stdio 仍只是 RFC-0024 提案。本文本不添加生产策略、测试、凭据或平台能力。
+基线事实来自固定本地源码，选定的 A2A 请求事实另行说明为新增实验性 Interface；没有新增外部协议认证或通用身份标准支持声明。RFC-0024 仅覆盖按需启用的 Linux 会话，持久化 stdio 适配器仍须另验。
 
 - [MCP ingress](../../crates/stateknot-integrations/src/mcp_server.rs)
 - [MCP application policies](../../crates/stateknot-integrations/src/mcp_server_app.rs)
@@ -208,5 +228,5 @@ Identity/Policy/Durable A2A Backend 或 R1 资格。
 - [MCP authorization guide](../mcp-call-authorization.md)
 - [A2A client guide](../a2a-client.md)
 - [A2A server guide](../a2a-server.md)
-- [stdio 草案](0024-owned-bounded-mcp-stdio.zh-CN.md)
+- [实验性 Linux stdio owner](0024-owned-bounded-mcp-stdio.zh-CN.md)
 - [RFC process](README.md)

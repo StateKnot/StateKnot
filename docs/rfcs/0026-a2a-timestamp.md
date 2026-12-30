@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # RFC-0026 — A2A timestamp migration for the next preview
 
-- Status: Draft
+- Status: Accepted
+- Accepted: 2026-12-30 (next preview source migration only)
 - Authors: StateKnot contributors
 - Created: 2026-11-26
 - Review: [PR #200](https://github.com/StateKnot/StateKnot/pull/200)
@@ -26,7 +27,7 @@ Introduce `stateknot_integrations::A2aTimestamp` as a copyable, ordered UTC
 instant. An application can parse a timestamp received from a peer, pass it to
 either API, compare returned values, and serialize the result in UTC.
 
-| Method | Published alpha.1 timestamp | Proposed timestamp |
+| Method | Published alpha.1 timestamp | Next preview timestamp |
 | --- | --- | --- |
 | `A2aTaskStatus::new(state, message, timestamp)` | `Option<DateTime<Utc>>` | `Option<A2aTimestamp>` |
 | `A2aTaskStatus::timestamp()` | `Option<DateTime<Utc>>` | `Option<A2aTimestamp>` |
@@ -131,5 +132,29 @@ microsecond timestamp would lose A2A nanosecond values and change task order.
    Compare writes and reads of historical values through PostgreSQL 16 and 17,
    including a pre-epoch microsecond, supported endpoints and an out-of-range row.
 3. Run the locked workspace and fuzz dependency policies, conformance and
-   release-package checks on the integrated commit. Submit the compatibility
-   decision for independent review before marking it accepted or publishing.
+   release-package checks on the integrated commit. Preserve the separate
+   review, compatibility and release gates before publishing.
+
+## Maintainer decision
+
+The project owner authorized maintainer self-review for this draft's R1
+compatibility decision in place of the proposed external review. The
+maintainer worked on the integrated change. This review does not count as
+independent approval for a release.
+
+- **Caller.** Accept a source break in the four signatures for the next
+  preview. The existing alpha remains unchanged. Explicit conversions keep
+  the migration visible and avoid another public calendar dependency.
+- **Protocol.** Keep a distinct UTC value. Two A2A instants can differ by a
+  nanosecond, and legacy leap seconds must remain ordered. Rounding through
+  Core would silently change task filtering. Keep the inclusive lower bound.
+- **Storage.** Keep the historical Core encoding and PostgreSQL precision.
+  No backfill or stored timestamp rewrite is needed. The SDK's indirect
+  calendar dependency remains and must still be tracked.
+
+The Rust 1.88 example above, SDK wire fixtures, and both eleven-operation
+bindings were exercised on [4b8d8dc](https://github.com/StateKnot/StateKnot/commit/4b8d8dc3e42ceaaefa9f3e0ad1c3047cdc3a6fa5).
+PostgreSQL 16.15 and 17.11 preserved historical microseconds and rejected
+out-of-range values. See the [workspace, conformance and packaging checks](https://github.com/StateKnot/StateKnot/actions/runs/52691782170)
+and [dependency checks](https://github.com/StateKnot/StateKnot/actions/runs/52691782049).
+These results cover source adoption only. They do not publish a new version.

@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0
 
 # RFC-0024: Owned, bounded MCP stdio sessions
 
-- Status: Draft
+- Status: Accepted
+- Accepted: 2026-12-30 (experimental Linux profile only)
 - Authors: StateKnot contributors
 - Created: 2026-10-15
 - Tracking issue: [#140](https://github.com/StateKnot/StateKnot/issues/140)
@@ -15,8 +16,8 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Summary
 
-Propose an opt-in Linux MCP stdio session that starts a configured executable
-and owns retirement of its process tree. The session admits a complete,
+The opt-in Linux MCP stdio session starts a configured executable and owns
+retirement of its process tree. The session admits a complete,
 bounded catalog of reviewed Tools before publication. A cloneable client
 borrows the generation's authority to dispatch one request at a time and
 receives an explicit send phase on failure. The initial protocol scope is
@@ -33,14 +34,14 @@ where the stdio contract agrees. [Issue #140](https://github.com/StateKnot/State
 
 ## User-facing design
 
-The candidate exports `McpStdioSession`, `McpStdioClient`,
+The Linux profile exports `McpStdioSession`, `McpStdioClient`,
 `McpStdioOwnerProfile`, `McpStdioCommand`, `McpStdioConfig`,
 `McpStdioToolPin` and the typed errors behind the Linux feature
 `experimental-mcp-stdio-linux-owner`. The host configures the owner launcher,
 a fresh generation, absolute executable and working directory, literal Unix
 arguments, explicit environment, the expected server name and version, a
 local schema registry and reviewed Tool pins. Configuration validates these
-inputs before spawn. The candidate API uses its own payload-free
+inputs before spawn. The API uses its own payload-free
 `McpStdioError` with a failure kind and independent send phase.
 
 The controller constructs the session and awaits `start()`. Once admission
@@ -68,6 +69,19 @@ protocol violation initiates generation retirement. `begin_shutdown()`
 closes admission synchronously so that an existing stop does not need an
 available request slot. Dropping a cleanup wait leaves ownership intact.
 Reopening requires a new generation, fresh configuration and fresh admission.
+
+Lock the control and generation directories before the launch checks. Keep
+the launch intent as the durable reservation across process replacement.
+Preflight or spawn refusal starts no process. Successful cleanup in that
+case covers only the refused session. After spawn, automatic recovery
+requires the exact invocation observed through this session's control
+connection. Missing evidence leaves cleanup pending.
+
+The controller counts 35 seconds from before launch, conservatively ahead
+of namespace init. A renewal extends the five-second control lease only.
+With ten seconds or less remaining, retire and refuse the call with
+`Deadline` and `NotSent`. A complete result or remote RPC error at or after
+the deadline cannot keep the session open. Preserve the send phase.
 
 If a generation launched, successful live shutdown requires the original
 owner's retirement evidence, reaping the launcher, and stdout and stderr
@@ -110,10 +124,10 @@ Unassociated notifications still consume the notification and output budgets.
 
 ### Reference limits
 
-These are the constants in the reviewed candidate. Capacity and alternate
+These are the constants in the reviewed profile. Capacity and alternate
 deployment profiles require separate evidence.
 
-| Resource | Candidate limit |
+| Resource | Profile limit |
 |---|---:|
 | Startup and discovery | 10 s |
 | Tool call | 10 s |
@@ -227,17 +241,17 @@ memory guarantee follows from the reference limits.
 
 ## Compatibility and alternatives
 
-The Linux feature uses Rust 1.88 and the candidate's pinned optional
+The Linux feature uses Rust 1.88 and the pinned optional
 `nix` 0.31.3 and `rustix` 1.1.6 dependencies. Keep the HTTP interface and
 failure mapping independent, including its interactive result continuation.
 A separately reviewed profile is required before adding another platform,
 concurrent calls, MRTR, credential rebinding, restart or automatic replay.
 The repository's published preview is `0.1.0-alpha.1`. The reviewed stdio API
-and the separate A2A timestamp proposal are exercised at Git revisions.
+and the A2A timestamp migration are exercised at Git revisions.
 
 SDK child transport alone leaves process-tree ownership and recovery to each
 host. A process group can lose descendants and a recursive PID scan races
-with reparenting. The proposed owner binds containment before execution.
+with reparenting. The owner binds containment before execution.
 Future Windows ownership requires verified Job membership before resume,
 handle and alternate-parent restrictions, complete reaping and crash evidence.
 A macOS native or VM/container design requires its own execution and
@@ -270,19 +284,40 @@ shutdown. All 21 original consumer processes were accounted for. On the same
 candidate all 13 standard CI jobs and the workspace and fuzz dependency
 gates passed. [Standalone qualification](https://github.com/StateKnot/StateKnot/pull/203) · [Standard CI](https://github.com/StateKnot/StateKnot/actions/runs/45927194040) · [Dependency policy](https://github.com/StateKnot/StateKnot/actions/runs/45927193997)
 
-Review the limits, authority separation, exact helper/profile deployment,
-and supported claims before adoption. Audit recovery proof and remaining
-fault cuts including partial writes, owner or host replacement, stale
-generation and containment under the final target policy. Exercise actual
-Tool dispatch and retirement on the exact adopted tree, rerun mandatory CI
-and preserve immutable deployment and consumer evidence. Any durable stdio
-Adapter requires its own Unknown/reconciliation evidence. The final support
-statement names only the accepted and verified operating profile.
+## Maintainer decision for the experimental profile
+
+The project owner authorized maintainer self-review for this draft's R1
+decision. The maintainer also worked on the implementation. This decision
+uses that disclosed review in place of the draft's proposed outside review.
+It grants no independent approval, deployment qualification or release.
+
+- **Integration.** One in-flight Tool and complete results meet the original
+  discovery and call requirement. Keep the existing HTTP continuation path.
+  Adding a second continuation engine, automatic installation or a generic
+  transport interface has no demonstrated benefit for this caller.
+- **Operations.** The owner requires root-managed provisioning, a non-root target
+  and systemd resource limits. Accept that cost on the verified
+  Linux profile because cleanup must cover descendants after the caller exits.
+  Unproven cleanup stays pending. A new generation cannot resolve a prior write.
+- **Limits.** Keep the fixed catalog and output budgets as ceilings for this
+  short session. A hard stop can otherwise interrupt a late dispatch. The
+  controller now reserves the full call window before allowing a write.
+  These values carry no production capacity guarantee.
+
+[PR #254](https://github.com/StateKnot/StateKnot/pull/254) fixed competing
+launches, false pending cleanup before spawn and deadline handling. The
+[Ubuntu 26.04 run](https://github.com/StateKnot/StateKnot/actions/runs/52691782043)
+covered ten owner and sixteen external consumer scenarios, including the
+original four calls after a duplicate was refused. All 79 original processes
+were accounted for. The [pinned SDK](https://github.com/StateKnot/StateKnot/commit/3557b8d423967a7bd2e7aa5f7c9b8ebe70d2d75c)
+and the [CI tree](https://github.com/StateKnot/StateKnot/actions/runs/52691782170)
+have identical product sources. An [earlier initialization failure](https://github.com/StateKnot/StateKnot/actions/runs/52630638531/job/162867827656)
+did not recur in the accepted run. Its cause is unknown.
 
 ## Open decisions
 
-- Independent review and acceptance of the Linux owner, privilege policy,
-  public interface, limits and recovery behavior.
+- Any durable stdio adapter needs separate Unknown and reconciliation
+  evidence. Qualify target policy and recovery on the actual deployment.
 - Final release integration. [#191](https://github.com/StateKnot/StateKnot/pull/191)
   carries the implementation, with the dependency policy repair exercised
   by [#203](https://github.com/StateKnot/StateKnot/pull/203) through the

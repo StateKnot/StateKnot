@@ -35,9 +35,9 @@ security, or operational commitments.
 | [0021](0021-core-object-readers.md) | Accepted | Core object reader shapes |
 | [0022](0022-namespaced-graph-frames.md) | Draft | Namespaced same-Run graph frames and durable parent continuation |
 | [0023](0023-media-type-input-schema.md) | Draft | Case-insensitive media type input schemas |
-| [0024](0024-owned-bounded-mcp-stdio.md) / [中文](0024-owned-bounded-mcp-stdio.zh-CN.md) | Draft | Owned, bounded MCP stdio sessions |
+| [0024](0024-owned-bounded-mcp-stdio.md) / [中文](0024-owned-bounded-mcp-stdio.zh-CN.md) | Accepted | Experimental Linux MCP stdio session and owner |
 | [0025](0025-protocol-identity-and-authority.md) / [中文](0025-protocol-identity-and-authority.zh-CN.md) | Draft | MCP/A2A identity, local authority, data release and recovery mapping |
-| [0026](0026-a2a-timestamp.md) | Draft | A2A timestamp migration for the next preview |
+| [0026](0026-a2a-timestamp.md) | Accepted | A2A timestamp migration for the next preview |
 | [0027](0027-provider-native-tool-charge-recovery.md) | Draft | Provider Native Tools charge attribution across cold recovery |
 | [0028](0028-run-retention-and-legal-hold.md) | Draft | Tenant Run retention policy, legal holds and retirement markers |
 | [0029](0029-text-content-language-input.md) | Accepted | Nullable language on TextContent input |
