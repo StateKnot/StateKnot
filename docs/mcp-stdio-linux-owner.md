@@ -133,7 +133,7 @@ Reconcile the original call before retrying any external write.
 ### Reproduce the standalone Cargo consumer
 
 The [consumer manifest](../examples/mcp-stdio-consumer/Cargo.toml) pins
-StateKnot to Git revision `b1fc22ea899881385e843c65a44efe09ee83403b`.
+StateKnot to Git revision `817fee441d04a090a518c7c3c1bbb9387f3933b9`.
 The standalone [lockfile](../examples/mcp-stdio-consumer/Cargo.lock) fixes the
 resolved dependencies. From the repository root on Linux, compile the test
 as an ordinary user.
@@ -150,6 +150,17 @@ test binary and owner launcher, then provisions the private directories and
 the root-owned systemd fixture described above. The privileged step runs the
 exact staged test binary directly to exercise discovery, a pinned Tool call,
 and verified shutdown. The workflow result records the native outcome.
+
+The Rust host receives a synthetic parent-only variable. The fixture checks
+that it never arrives, that a literal argument containing spaces and shell
+metacharacters remains intact, and that a trailing empty argument survives.
+In `startup-exit` the host also passes one explicit variable. The server
+checks its exact value and exits during `server/discover`, leaving a descendant
+holding the pipes. The client must expose no catalog, report `NotSent` for
+Tool dispatch, verify retirement and reject a second start. Compare this
+with `target-exit` after dispatch, which requires `MayHaveBeenSent`.
+Failure reports can record the presence of five launch and control files
+before fallback. These hints alone cannot establish successful cleanup.
 
 The workflow also requires a blocked handshake, an unsupported protocol
 version, malformed and oversized replies, an unexpected response ID, a valid

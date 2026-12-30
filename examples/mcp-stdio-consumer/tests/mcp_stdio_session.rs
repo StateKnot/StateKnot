@@ -43,8 +43,16 @@ assert os.getresuid() == (65534, 65534, 65534)
 assert os.getresgid() == (65534, 65534, 65534)
 assert not os.getgroups()
 assert "NOTIFY_SOCKET" not in os.environ
+assert "STATEKNOT_STDIO_TEST_PARENT_ONLY" not in os.environ
 tool = json.loads(sys.argv[1])
 case = sys.argv[2]
+assert sys.argv[3:] == ["literal $HOME; $(false) *", ""]
+# CPython can set LC_CTYPE during interpreter initialization.
+if case == "startup-exit":
+    assert os.environ.get("STATEKNOT_OWNER_FIXTURE") == "value ${HOME}; no expansion"
+    assert set(os.environ) <= {"LC_CTYPE", "STATEKNOT_OWNER_FIXTURE"}
+else:
+    assert set(os.environ) <= {"LC_CTYPE"}
 
 def idle():
     while True:
@@ -91,6 +99,9 @@ for request_id, line in enumerate(sys.stdin.buffer, 1):
     result = {"resultType": "complete"}
     response = {"jsonrpc": "2.0", "id": request_id, "result": result}
     if method == "server/discover":
+        if case == "startup-exit":
+            witness("fault.json", {"id": request_id, "method": method, "exit": 17})
+            os._exit(17)
         if case == "handshake-timeout":
             witness("discovery.json", {"id": request_id, "method": method})
             idle()
@@ -239,6 +250,13 @@ fn configured_session(work: &Path, case: &str) -> McpStdioSession {
         env::var("STATEKNOT_STDIO_TEST_GENERATION").unwrap(),
     )
     .unwrap();
+    let mut environment = BTreeMap::new();
+    if case == "startup-exit" {
+        environment.insert(
+            OsString::from("STATEKNOT_OWNER_FIXTURE"),
+            OsString::from("value ${HOME}; no expansion"),
+        );
+    }
     let command = McpStdioCommand::new(
         Path::new("/usr/bin/python3"),
         work,
@@ -247,8 +265,10 @@ fn configured_session(work: &Path, case: &str) -> McpStdioSession {
             server.into_os_string(),
             OsString::from(descriptor.to_string()),
             OsString::from(case),
+            OsString::from("literal $HOME; $(false) *"),
+            OsString::new(),
         ],
-        &BTreeMap::new(),
+        &environment,
     )
     .unwrap();
     let config = McpStdioConfig::new(
@@ -355,25 +375,38 @@ async fn owned_session_discovers_calls_and_retires() {
     use McpStdioSendPhase::{MayHaveBeenSent, NotSent};
 
     let work = path_from_env("STATEKNOT_STDIO_TEST_WORK");
+    assert!(env::var("STATEKNOT_STDIO_TEST_PARENT_ONLY").as_deref() == Ok("parent-only"));
     let case = env::var("STATEKNOT_STDIO_TEST_CASE").expect("native fixture case");
-    let start_failure = match case.as_str() {
-        "handshake-timeout" => Some(Deadline),
-        "wrong-version" | "changed-pin" => Some(Admission),
+    let start_failures: &[McpStdioFailure] = match case.as_str() {
+        // The owner closing admission and the pipe reporting EOF can race.
+        "startup-exit" => &[Closed, McpStdioFailure::Transport],
+        "handshake-timeout" => &[Deadline],
+        "wrong-version" | "changed-pin" => &[Admission],
         "happy" | "malformed" | "oversized" | "wrong-id" | "input-required" | "cancelled"
         | "duplicate-reply" | "partial-write" | "stderr-limit" | "target-exit" | "stdout-log"
-        | "shutdown-in-flight" => None,
+        | "shutdown-in-flight" => &[],
         _ => panic!("unknown native fixture case: {case}"),
     };
     let mut session = configured_session(&work, &case);
     assert!(session.client().is_none());
     let start = session.start().await;
-    if let Some(expected) = start_failure {
-        assert_fault(start.expect_err("discovery must fail"), expected, NotSent);
+    if !start_failures.is_empty() {
+        let error = start.expect_err("discovery must fail");
+        assert!(
+            start_failures.contains(&error.failure()),
+            "{case}: {error:?}"
+        );
+        assert_eq!(error.send_phase(), NotSent);
         assert!(session.client().is_none());
         session
             .wait()
             .await
             .expect("verified retirement after failed discovery");
+        assert_fault(
+            session.start().await.expect_err("generation is single-use"),
+            Closed,
+            NotSent,
+        );
         if case == "handshake-timeout" {
             let (_, discovery) = read_witness(&work.join("witness/discovery.json"));
             assert_eq!(discovery, json!({"id": 1, "method": "server/discover"}));
