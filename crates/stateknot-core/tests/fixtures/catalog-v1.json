@@ -200,7 +200,7 @@
     {
       "path": "core-public-type-inventory-v1.json",
       "schema": "https://stateknot.github.io/schema/test-fixture/core-public-type-inventory/1.0.0",
-      "content_digest": "sha256:b28e71269d82f5102007dac30119cfb39f5168e6edd07915fcdc0316c4e1d277"
+      "content_digest": "sha256:fd82e386256f89f186ba0b59c9eeba46db2f36eef85babb3a4b6364a9f1a6f20"
     },
     {
       "path": "core-run-lifecycle-v1.json",
@@ -221,6 +221,11 @@
       "path": "core-skill-authorization-v1.json",
       "schema": "https://stateknot.github.io/schema/test-fixture/core-skill-authorization/1.0.0",
       "content_digest": "sha256:f51a140c8d53cd18e2de0191418c504a28e324a0f155f7ee8f27023b47bc0537"
+    },
+    {
+      "path": "core-text-language-input-schemas-v1.json",
+      "schema": "https://stateknot.github.io/schema/test-fixture/core-text-language-input-schemas/1.0.0",
+      "content_digest": "sha256:980c0b1aa55959c6841f2889f239372b152de05ef2c1de036c5cd67ad2fba60b"
     },
     {
       "path": "core-time-v1.json",
@@ -253,5 +258,5 @@
       "content_digest": "sha256:009dd22d4deeb72b6129bc42d863e0191ad1a804479fa5f6833d0002336ad20d"
     }
   ],
-  "root_digest": "sha256:89693496a2a25001d1cdd1e7dde89c0a716f069ad636f714272a4c018e0f8ad9"
+  "root_digest": "sha256:dac41d22525791bde54011516ff52ab3575b863ff125e8666d8e747a10eeffb3"
 }

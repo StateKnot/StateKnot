@@ -105,7 +105,7 @@ Tool 拒绝业务操作时，调用可返回 `Ok`，完整结果的 `is_error()`
 ### 复现独立 Cargo 消费者
 
 [消费者清单](../examples/mcp-stdio-consumer/Cargo.toml) 将 StateKnot 固定到 Git 提交
-`b1fc22ea899881385e843c65a44efe09ee83403b`。
+`817fee441d04a090a518c7c3c1bbb9387f3933b9`。
 独立的[锁文件](../examples/mcp-stdio-consumer/Cargo.lock)固定解析后的依赖。在 Linux 上，
 以普通用户身份从仓库根目录编译测试。
 
@@ -118,6 +118,15 @@ cargo +1.88.0 test --locked --manifest-path examples/mcp-stdio-consumer/Cargo.to
 二进制和所有者启动程序，再按上述要求配备私有目录及 root 拥有的 systemd 验收环境。
 提权步骤直接运行这份已暂存的测试二进制，验证发现、
 已固定的 Tool 调用和可核验的关闭。原生运行结果以工作流记录为准。
+
+Rust 宿主收到一个仅供父进程使用的测试变量。服务端检查该变量没有传入，
+带空格及 shell 特殊字符的参数保持原样，末尾的空参数也完整保留。
+`startup-exit` 用例显式传入一个变量，服务端核实其值后在
+`server/discover` 阶段退出，后代仍持有管道。客户端不得暴露工具目录，
+Tool 派发阶段必须为 `NotSent`，核实回收后须拒绝再次启动。同样的退出发生在
+派发后的 `target-exit` 用例时，必须返回 `MayHaveBeenSent`。
+失败记录可在兜底前标明五个启动及控制文件是否存在，仅用于定位问题，
+不能据此认定回收成功。
 
 工作流还要求验证握手阻塞、协议版本不匹配、畸形和超大响应、响应 ID 不匹配、
 合法的 `input_required` 响应和取消已发送的调用。测试逐请求核验元数据，

@@ -84,6 +84,9 @@ fn verify<T: DeserializeOwned + Serialize + JsonSchema>(name: &str) {
         assert_eq!(expected.digest(), digest);
         let restored: T = serde_json::from_slice(expected.as_bytes()).unwrap();
         assert_eq!(canonical(serde_json::to_value(restored).unwrap()), expected);
+        object_fields::reject_duplicate_members(name, wire, |raw| {
+            serde_json::from_slice::<T>(raw).is_ok()
+        });
         if let Some(object) = wire.as_object() {
             let fields: ObjectFieldValues =
                 serde_json::from_slice(&serde_json::to_vec(&typed).unwrap()).unwrap();
@@ -97,16 +100,6 @@ fn verify<T: DeserializeOwned + Serialize + JsonSchema>(name: &str) {
                     .is_none()
             );
             assert!(serde_json::from_value::<T>(Value::Object(extra)).is_err());
-            for (key, value) in object {
-                let key = serde_json::to_string(key).unwrap();
-                let value = serde_json::to_string(value).unwrap();
-                let raw = serde_json::to_string(wire).unwrap();
-                let duplicate = format!("{{{key}:{value},{}", &raw[1..]);
-                assert!(
-                    serde_json::from_str::<T>(&duplicate).is_err(),
-                    "{name} duplicate key {key}"
-                );
-            }
         }
     }
 }

@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use stateknot_core::{
     ArtifactRepresentation, BoundedJson, BudgetUsage, CancellationSignal, CapabilityLifecycle,
-    Digest, DurationMillis, Failure, ResolvedBudget, SchemaReference, TenantId, Timestamp, Tool,
-    ToolAdapter, ToolAdapterBuildError, ToolContext, ToolDescriptor, ToolError, ToolInput,
-    ToolOutput, ToolSchemaRole, Version,
+    Digest, DurationMillis, Failure, ResolvedBudget, SchemaReference, TenantId, TextContent,
+    Timestamp, Tool, ToolAdapter, ToolAdapterBuildError, ToolContext, ToolDescriptor, ToolError,
+    ToolInput, ToolOutput, ToolSchemaRole, Version,
 };
 use stateknot_runtime::{
     JsonSchemaRegistry, JsonSchemaRegistryBuilder, JsonSchemaRegistryError,
@@ -494,10 +494,64 @@ fn output_pinned_with_the_legacy_input_generator_is_rejected_before_dispatch() {
 
 #[tokio::test]
 async fn mixed_case_media_type_dispatches_and_actual_old_input_pin_fails_at_startup() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-artifact-v1.json"
+    ))
+    .unwrap();
+    let mut wire = fixture["representations"]["valid"][0].clone();
+    wire["media_type"] = json!("Application/PDF");
+    // Generated from the exact previous source, not fabricated by weakening
+    // the corrected schema. Core also verifies the original document pin.
+    let baseline: Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-media-type-input-schemas-v1.json"
+    ))
+    .unwrap();
+    check_input_revision::<ArtifactRepresentation>(
+        "artifact",
+        wire,
+        baseline["artifact_input_document"].clone(),
+        |artifact| artifact.media_type().as_str().to_owned(),
+        "application/pdf",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn null_language_dispatches_and_actual_old_input_pin_fails_at_startup() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-content-v1.json"
+    ))
+    .unwrap();
+    let mut wire = fixture["text_content"]["valid"][0].clone();
+    wire["language"] = Value::Null;
+    let baseline: Value = serde_json::from_str(include_str!(
+        "../../stateknot-core/tests/fixtures/core-text-language-input-schemas-v1.json"
+    ))
+    .unwrap();
+    check_input_revision::<TextContent>(
+        "text",
+        wire,
+        baseline["text_input_document"].clone(),
+        |content| {
+            assert!(content.language().is_none());
+            content.text().to_owned()
+        },
+        "Investigate incident 42",
+    )
+    .await;
+}
+
+async fn check_input_revision<T: DeserializeOwned + JsonSchema + Send + 'static>(
+    kind: &str,
+    wire: Value,
+    mut old: Value,
+    handler: fn(T) -> String,
+    expected: &str,
+) {
     let mut builder = JsonSchemaRegistryBuilder::default();
     let input = builder
-        .register_rust_type::<ArtifactRepresentation>(
-            "https://schemas.example.com/artifact/input/2.0.0"
+        .register_rust_type::<T>(
+            format!("https://schemas.example.com/{kind}/input/2.0.0")
                 .parse()
                 .unwrap(),
             Version::new(2, 0, 0),
@@ -505,7 +559,7 @@ async fn mixed_case_media_type_dispatches_and_actual_old_input_pin_fails_at_star
         .unwrap();
     let output = builder
         .register_rust_output_type::<String>(
-            "https://schemas.example.com/artifact/output/1.0.0"
+            format!("https://schemas.example.com/{kind}/output/1.0.0")
                 .parse()
                 .unwrap(),
             Version::new(1, 0, 0),
@@ -514,22 +568,16 @@ async fn mixed_case_media_type_dispatches_and_actual_old_input_pin_fails_at_star
     let schemas = builder.build().unwrap();
     let correct = descriptor(input.clone(), output.clone());
     let calls = Arc::new(AtomicUsize::new(0));
-    let make_tool = |descriptor, calls| FixtureTool::<ArtifactRepresentation, String> {
+    let make_tool = |descriptor, calls| FixtureTool::<T, String> {
         descriptor,
         calls,
-        output: |artifact| artifact.media_type().as_str().to_owned(),
+        output: handler,
     };
     let adapter = ToolAdapter::new(
         make_tool(correct.clone(), Arc::clone(&calls)),
         schemas.clone(),
     )
     .unwrap();
-    let fixture: Value = serde_json::from_str(include_str!(
-        "../../stateknot-core/tests/fixtures/core-artifact-v1.json"
-    ))
-    .unwrap();
-    let mut wire = fixture["representations"]["valid"][0].clone();
-    wire["media_type"] = json!("Application/PDF");
     let context = context(&correct);
     let result = stateknot_core::ErasedTool::call(
         &adapter,
@@ -539,16 +587,9 @@ async fn mixed_case_media_type_dispatches_and_actual_old_input_pin_fails_at_star
     .await
     .unwrap();
     result.validate_for(&context, &correct).unwrap();
-    assert_eq!(result.output().as_value(), &json!("application/pdf"));
+    assert_eq!(result.output().as_value(), &json!(expected));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    // Generated from the exact previous source, not fabricated by weakening
-    // the corrected schema. Core also verifies the original document pin.
-    let baseline: Value = serde_json::from_str(include_str!(
-        "../../stateknot-core/tests/fixtures/core-media-type-input-schemas-v1.json"
-    ))
-    .unwrap();
-    let mut old = baseline["artifact_input_document"].clone();
     old["$id"] = json!(input.id().as_str());
     let legacy = SchemaReference::new(
         input.id().clone(),
