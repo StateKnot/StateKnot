@@ -10,8 +10,22 @@ SPDX-License-Identifier: Apache-2.0
 本清单逐条对应 RFC 的验收项，记录已有证据、仍需实现或验证的边界及负责阶段。
 “已有证据”表示限定路径存在可执行验证，不表示对应完整条目或 RFC 已验收。
 RFC-0001 至 RFC-0004 继续保持 Draft。
-公开类型 fixture/property/fuzz 的具体补齐工作由
-[#149](https://github.com/StateKnot/StateKnot/issues/149) 跟踪。
+
+## 2026-12-30 主线核对
+
+本次以 `090725f` 为基线，先核对公开契约和外部消费者，再验证 P3 的写入中断。
+
+- [#149](https://github.com/StateKnot/StateKnot/issues/149) 已随 [#250](https://github.com/StateKnot/StateKnot/pull/250)
+  关闭。[该提交的 CI](https://github.com/StateKnot/StateKnot/actions/runs/52661767753)
+  通过 22 项检查，三个 ASan 目标合计重放 2,305 个种子，各完成 10,000 次变异。
+  该结果覆盖 C2 至 C4 的既定样本及属性模型，历史升级仍按 C6 验收。
+- [#251](https://github.com/StateKnot/StateKnot/pull/251) 的[原生测试](https://github.com/StateKnot/StateKnot/actions/runs/52668974843)
+  使用固定在 `817fee4` 的外部消费者，10 个所有者用例和 16 个消费者用例通过，
+  共核实 79 个原进程已回收。服务在发现阶段退出时未派发 Tool，调用后退出则保留
+  `MayHaveBeenSent`。此证据仅适用于实验性 Linux 配置。RFC-0024 的权限、
+  限额和恢复机制仍待独立审阅，[#140](https://github.com/StateKnot/StateKnot/issues/140) 保持开放。
+- P3 分别验证生命周期投影随日志头原子变更和生命周期不变时的 Outbox 入队。
+  延迟检查发生在事务提交成功之前。提交成功后丢失响应的证据须来自实际切断响应的测试。
 
 ## RFC-0001：公开核心类型
 
@@ -144,7 +158,7 @@ blob checkpoint 若引入须另立 RFC，并先依赖 R2 的 Artifact 生命周�
 | --- | --- | --- | --- |
 | P1 | core canonical、strict Serde、bounded schema、redacted diagnostics 与部分 proptest | 完整类型映射和随机状态验证，复用 C2/C3/C4 的交付 | R1 |
 | P2 | PostgreSQL 16/17 append/renewal/expiry/revocation/fencing 测试 | 10,000 forced stale-worker trials，接受的过期写入为 0 | R6 |
-| P3 | 多组业务事务的 COMMIT 请求/响应丢失及 post-commit kill profile | 每个 insert/projection/head/commit/ack 的完整故障矩阵 | R1 矩阵；R6 完整验证 |
+| P3 | 多组业务事务的 COMMIT 请求/响应丢失及 post-commit kill profile。另有[日志投影与 Outbox 的写入中断测试](postgresql-configuration.zh-CN.md#写入连接中断时的-outbox-原子入队)，分别覆盖 5 和 9 个中断点，重试后核对原回执 | 每个 insert/projection/head/commit/ack 的完整故障矩阵 | R1 矩阵；R6 完整验证 |
 | P4 | 100 个同步 appender 的真实 PostgreSQL 16/17 专项已通过：固定 intent/projection、1,024 次重试上限、60 秒并发 join 期限、完整事件身份和前序摘要链、最终 head、真实 Pending → Active 投影、竞争中/后的原请求重放及 projection 替换拒绝；中英 PostgreSQL 配置 guide 提供强制复现命令 | 本项有界 Journal 并发条件已补齐，保留完整 CI 回归；48-connection fixture pool 及本机执行不能替代 R6 参考拓扑、fencing、failover 和 soak | R1 回归；R6 独立验收 |
 | P5 | 同 ID lost-ack 重放和真实 lease takeover | primary failover 后同 ID 收敛以及同步复制确认边界 | R6 |
 | P6 | payload/intent/event/predecessor/checkpoint/graph corruption 隔离测试 | 完整 blob 与跨存储恢复组合；新增执行路径继续先校验再派发 | R1；R6 |
