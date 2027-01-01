@@ -30,7 +30,7 @@
     "@astrojs/check": "0.9.12",
     "@axe-core/playwright": "4.13.0",
     "@playwright/test": "1.64.0",
-    "@types/node": "24.19.4",
+    "@types/node": "24.19.5",
     "cross-env": "10.1.0",
     "prettier": "3.9.9",
     "prettier-plugin-astro": "0.14.1",
